@@ -1,22 +1,14 @@
 # STATE
 
-- Начато: 2026-12-14
-- Фаза: реализация завершена, verify зелёный
-- Что уже работает:
-  - Движок FastAPI: L0–L2 конвейер, YAML-правила на pymorphy3, детектор ссылок, LLM-судья (кеш, маскирование ПДн, таймаут, откат), инциденты, статистика, команды, панель, суперадминка, API-ключи, вебхуки с HMAC, интеграции VK/Max.
-  - Telegram Модератор, Конфигуратор, Поддержка; адаптеры VK и Max.
-  - Веб: лендинг, Playground, панель, суперадминка; типы сгенерированы из OpenAPI.
-  - Alembic: upgrade → downgrade → upgrade.
-- Метрики holdout (`engine/corpus/holdout.jsonl`, 190 сообщений, 40 безопасных):
-  - FP на безопасных: 0/40 (0.0%)
-  - recall: PHISHING 1.00, RECRUITMENT 1.00, SCAM 1.00, SPAM 1.00, TOXICITY 1.00
-- Тесты: engine 23 passed, bots 15 passed; ruff/format/basedpyright/biome/tsc/vite build — зелёные; smoke через xh — block/allow.
-- Последний зелёный коммит: см. git log
-- Следующий шаг: заполнить `.env` токенами трёх ботов и LLM, проверить живой Telegram (privacy mode off, права админа) и при необходимости поднять пороги в `corpus/thresholds.json`.
-- Блокеры: нет; живые токены и тестовая супергруппа — на стороне владельца.
-
-## Заметки
-- Локальный Postgres 18 поднят через `ws db start postgres` (localhost:5432, postgres без пароля).
-- Python 3.12 в `hacaton/.venv` (uv); драйвер runtime — asyncpg, Alembic — psycopg (Windows Proactor + psycopg async несовместимы).
-- LLM по умолчанию NanoGPT/OpenAI-совместимый; ключ задаётся в `.env` или в панели (шифруется в БД).
-- RDAP/раскрытие сокращателей — с таймаутами и кешем; RDAP выключен флагом `ENABLE_RDAP`.
+- Дата: 2026-12-14
+- Фаза: Этап 1 (Bootstrap) завершён; вертикальный срез этапов 2–5 ещё не реализован.
+- Ветка / remote: `main` ↔ `origin/main` (`https://github.com/WackFlow/projects.git`), история сохранена (`617fe81` и последующие коммиты). Существующие файлы предыдущей реализации не удалялись.
+- Основа плана: `.kilo/plans/1797269829401-chat-shield-vertical-slice.md` (сохранён на диске; `.kilo/` игнорируется git, содержание перенесено в `SPEC.md`/`PLAN.md`).
+- Последний коммит: bootstrap вертикального среза (см. `git log -1`). Рабочее дерево после него чистое.
+- `verify.ps1`: начальная версия намеренно красная (`exit 1`, 3 ошибки) — отсутствуют обязательные артефакты вертикального среза `engine/tests/test_vertical_slice.py` и `bots/tests/test_moderator_mvp.py` (и их pytest-запуски, код 4). Остальные проверки текущего состояния проходят: PostgreSQL и Alembic `upgrade head` на `chat_shield_verify` + `upgrade/downgrade/upgrade` на одноразовой БД, Ruff, старые pytest, holdout-eval, bots, Biome/tsc/vite build, smoke API (`block/PHISHING`, `allow`), `ws scan` и проверка `.env`. Это ожидаемое состояние bootstrap, не регрессия.
+- PostgreSQL: локальный сервер PostgreSQL 18.7 принимает подключения на `localhost:5432` (проверено `psql`; базы `chat_shield`, `chat_shield_test`, `postgres`). База стенда `chat_shield` не изменялась; `verify` использует отдельные тестовые БД. `ws db start postgres` при уже запущенном сервере выдаёт `Permission denied` на `W:\data\postgres.log`, но сервер доступен.
+- Секреты: корневой `.env` и `hacaton/.env` игнорируются, в индексе только `.env.example` с плейсхолдерами. Токены трёх ботов, обнаруженные в рабочем `hacaton/.env.example`, перенесены в игнорируемый корневой `.env` без вывода значений; `.env.example` восстановлен. LLM-ключ не задан. Токены, побывавшие в рабочем файле, рекомендуется перевыпустить у BotFather перед реальным запуском.
+- Готово по этапу 1: `.gitignore` ужесточён; `.gitattributes` переводит текст в LF (Biome на Windows); docs актуализированы; `verify.ps1` написан; PostgreSQL проверен; bootstrap-коммит сделан.
+- Следующий шаг: Этап 2 — ядро с нуля и корпус, включая независимый закрытый holdout от субагента без доступа к правилам и отчёт метрик по категориям.
+- Ожидания от владельца: тестовая супергруппа для живого прогона; проверить/перевыпустить токены ботов и при необходимости добавить LLM-ключ в `.env`. Живой прогон фиксируется отдельно от локального, моки его не заменяют.
+- Блокеры: нет.
