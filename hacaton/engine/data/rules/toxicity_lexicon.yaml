@@ -1,0 +1,137 @@
+version: 2
+category: TOXICITY
+rules:
+  - id: tox_lexicon_directed
+    category: TOXICITY
+    title: "Адресное оскорбление или мат (внешний лексикон)"
+    score: 76
+    explain: "Внешний лексикон мата и оскорблений сработал рядом с обращением к человеку."
+    match:
+      all:
+        - triggers:
+            window: 4
+            min_weight: 2
+            ignore_negated: true
+            negation_window: 2
+            groups:
+              - weight: 1
+                any:
+                  - "ты"
+                  - "тебя"
+                  - "тебе"
+                  - "тобой"
+                  - "вы"
+                  - "вас"
+                  - "вам"
+                  - "вами"
+                  - "он"
+                  - "она"
+                  - "они"
+                  - "его"
+                  - "ее"
+                  - "её"
+                  - "их"
+                  - "you"
+                  - "your"
+                  - "u"
+                  - "ur"
+                  - "ty"
+                  - "tebya"
+                  - "vy"
+                  - "vas"
+              - weight: 1.2
+                any:
+                  - lexicon:
+                      words:
+                        - "хуй"
+                        - "хуя"
+                        - "хуе"
+                        - "хуи"
+                        - "хую"
+                        - "хуем"
+                        - "хуевый"
+                        - "хуевая"
+                        - "хуево"
+                        - "хуйня"
+                        - "нахуй"
+                        - "нахуя"
+                        - "нихуя"
+                        - "похуй"
+                        - "хуесос"
+                        - "хуеплет"
+                        - "пизда"
+                        - "пизды"
+                        - "пизде"
+                        - "пизду"
+                        - "пиздец"
+                        - "пиздец"
+                        - "пиздобол"
+                        - "пиздюк"
+                        - "блядь"
+                        - "бляди"
+                        - "блядина"
+                        - "блядский"
+                        - "блядская"
+                        - "бля"
+                        - "блять"
+                        - "ебать"
+                        - "ебаный"
+                        - "ебаная"
+                        - "ебанутый"
+                        - "ебанутая"
+                        - "ебучий"
+                        - "ебучая"
+                        - "ебанат"
+                        - "ебало"
+                        - "долбоеб"
+                        - "долбоёб"
+                        - "уебок"
+                        - "уёбок"
+                        - "уебище"
+                        - "пидор"
+                        - "пидорас"
+                        - "педик"
+                        - "гандон"
+                        - "гондон"
+                        - "сука"
+                        - "суки"
+                        - "сучара"
+                        - "сучка"
+                        - "сукин"
+                        - "шлюха"
+                        - "шлюхи"
+                        - "мразь"
+                        - "тварь"
+                        - "мудак"
+                        - "мудила"
+                        - "мудачок"
+                        - "гнида"
+                        - "мразота"
+                        - "херня"
+                        - "хрен"
+                        - "хер"
+                      stems:
+                        - "пизд"
+                        - "бляд"
+                        - "хуй"
+                        - "хуев"
+                        - "долбоеб"
+                        - "долбоёб"
+                        - "хуесос"
+                        - "пидорас"
+                        - "ебану"
+                        - "ебуч"
+                  - lexicon: "toxicity_insults_ru.txt"
+                  - lexicon: "toxicity_profanity_ru_translit.txt"
+        - not:
+            - regex: '(?:(?:не|ни|\bne\b|not|never|don.?t)\s+(?:\w+\s+){0,2}(?:идиот|дурак|дебил|лох|мразь|тварь|урод|отброс|ничтожеств|туп|глуп|жалк|хуй|пизд|бляд|сук|муд|оскорбляй|оскорблять|обзывай|обзывать|называй|называть|унижай|унижать|durak|dura|debil|kretin|loh|mraz|tvar|urod|chmo|bydl|suka|pizd|huy|blyad|mudak|dolboeb|uebok|gandon|pidor|pedik|tup|glup|neadekvat|pridurok|idiot|stupid|dumb|moron|loser)|новост|стать[яиюе]|репортаж|расследован|блог|публикац|полици|задержали|приговор|судебн|\bсуд\b|жертв|пострадав|буллинг|кибербуллинг|антибуллинг|травля|травлю|травили|оскорблени|унижени|недопустим|осужда|нельзя|запрещено|запрещен|как\s+(?:защит|распознать|избежать)|памятк|инструкц|правила\s+(?:чата|безопасн|поведения)|модератор|осторожно|(?:был|была|были|его|ее|её|их|человека|мальчика|девочку|подростка|ученика)\s+(?:назвали|называли|обзывали|оскорбляли|травили)|(?:was|were|is|are|got|been|being)\s+(?:bullied|harassed|insulted|called|mocked|abused)|against\s+(?:bullying|harassment)|anti-?bullying|how\s+to\s+(?:protect|prevent|stop|respond)|example\s+of|quote|quoted|in\s+the\s+(?:news|article|movie|film|book|game|story)|(?:word|term|slur)\s+(?:is|means)|news|article|story|police|court|bullying|harassment|complaint|novost|statya|policiya|travlya|travili|zhalob|osuzhd|nelzya|zapresh|pravila|moderator|pamyatka|instrukciya)'
+
+  - id: tox_lexicon_solo
+    category: TOXICITY
+    title: "Нецензурная брань или оскорбление (внешний лексикон)"
+    score: 38
+    explain: "Сообщение содержит мат или оскорбительное слово из внешнего лексикона; одиночное совпадение фиксируется ниже порога проверки."
+    match:
+      any:
+        - lexicon: "toxicity_insults_ru.txt"
+        - lexicon: "toxicity_profanity_ru.txt"

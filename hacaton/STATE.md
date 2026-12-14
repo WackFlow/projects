@@ -1,14 +1,24 @@
 # STATE
 
 - Дата: 2026-12-14
-- Фаза: Этап 1 (Bootstrap) завершён; вертикальный срез этапов 2–5 ещё не реализован.
+- Фаза: Этап 2 (ядро L1 с нуля + независимый закрытый holdout) завершён и закоммичен. Этапы 3–5 вертикального среза ещё не реализованы.
 - Ветка / remote: `main` ↔ `origin/main` (`https://github.com/WackFlow/projects.git`), история сохранена (`617fe81` и последующие коммиты). Существующие файлы предыдущей реализации не удалялись.
 - Основа плана: `.kilo/plans/1797269829401-chat-shield-vertical-slice.md` (сохранён на диске; `.kilo/` игнорируется git, содержание перенесено в `SPEC.md`/`PLAN.md`).
-- Последний коммит: bootstrap вертикального среза (см. `git log -1`). Рабочее дерево после него чистое.
-- `verify.ps1`: начальная версия намеренно красная (`exit 1`, 3 ошибки) — отсутствуют обязательные артефакты вертикального среза `engine/tests/test_vertical_slice.py` и `bots/tests/test_moderator_mvp.py` (и их pytest-запуски, код 4). Остальные проверки текущего состояния проходят: PostgreSQL и Alembic `upgrade head` на `chat_shield_verify` + `upgrade/downgrade/upgrade` на одноразовой БД, Ruff, старые pytest, holdout-eval, bots, Biome/tsc/vite build, smoke API (`block/PHISHING`, `allow`), `ws scan` и проверка `.env`. Это ожидаемое состояние bootstrap, не регрессия.
-- PostgreSQL: локальный сервер PostgreSQL 18.7 принимает подключения на `localhost:5432` (проверено `psql`; базы `chat_shield`, `chat_shield_test`, `postgres`). База стенда `chat_shield` не изменялась; `verify` использует отдельные тестовые БД. `ws db start postgres` при уже запущенном сервере выдаёт `Permission denied` на `W:\data\postgres.log`, но сервер доступен.
-- Секреты: корневой `.env` и `hacaton/.env` игнорируются, в индексе только `.env.example` с плейсхолдерами. Токены трёх ботов, обнаруженные в рабочем `hacaton/.env.example`, перенесены в игнорируемый корневой `.env` без вывода значений; `.env.example` восстановлен. LLM-ключ не задан. Токены, побывавшие в рабочем файле, рекомендуется перевыпустить у BotFather перед реальным запуском.
-- Готово по этапу 1: `.gitignore` ужесточён; `.gitattributes` переводит текст в LF (Biome на Windows); docs актуализированы; `verify.ps1` написан; PostgreSQL проверен; bootstrap-коммит сделан.
-- Следующий шаг: Этап 2 — ядро с нуля и корпус, включая независимый закрытый holdout от субагента без доступа к правилам и отчёт метрик по категориям.
-- Ожидания от владельца: тестовая супергруппа для живого прогона; проверить/перевыпустить токены ботов и при необходимости добавить LLM-ключ в `.env`. Живой прогон фиксируется отдельно от локального, моки его не заменяют.
-- Блокеры: нет.
+- Последний коммит: Этап 2 (см. `git log -1`). Рабочее дерево после него чистое; push не выполнялся.
+- Готово по этапу 2:
+  - L1 в `engine/app/pipeline/`: нормализация текста/ссылок, извлечение и проверка ссылок, безопасный SSRF-guard без открытия внешних URL, детекторы фишинга/вербовки/мошенничества/спама/токсичности, текстовые правила чата; LLM/сеть в L1 не вызываются.
+  - Морфология и словесные триггеры: русская лемматизация pymorphy3, английский стемминг, транслитерация RU↔EN с защитой от ложных EN→RU коллизий, компактный матчинг обфускации, оператор `triggers`, inline-лексиконы с `min`/`distinct`, EN/транслит контекстные маркеры.
+  - Внешние данные: PhishDestroy 214 439 доменов (`links_deny_phishing.txt.gz`, 1.37 МБ) + Phishing.Database 364 590 доменов (`links_deny_phishing_extra.txt.gz`, 3.39 МБ) = ~579 тыс. доменов; оба фида читаются потоково через `gzip`, `load_link_lists()` кэшируется (`@lru_cache(maxsize=4)`, frozen `LinkLists` с `frozenset`). Замер: первая загрузка ~0.35 с, повторная из кэша ~1.5 мкс, тот же объект; крупнейшие текстовые лексиконы < 1 МБ, все данные в git ~6.2 МБ. Лицензии и источники — в `engine/data/SOURCES.md` и `engine/data/licenses/`.
+  - Закрытый holdout: `engine/corpus/holdout.jsonl` (400 строк: 300 malicious + 100 safe, source `independent-holdout-v2`, независимый субагент без доступа к правилам), `rules_policy_cases.jsonl` (12 malicious + 12 safe), пороги в `thresholds.json`.
+  - `scripts/eval.py`: метрики по категориям, `safe_fp`, сводная бинарная метрика threat vs safe (precision/recall/F1/FP) и счётчик кросс-категорийных срабатываний (`cross_category`); отчёт перезаписывается в `corpus/holdout_report.json`.
+- Метрики L1 на holdout (`eval.py --enforce`, пороги пройдены):
+  - PHISHING: TP 59/60, recall 0.9833, precision 0.7284; RECRUITMENT: TP 52/60, recall 0.8667, precision 0.5361; SCAM: TP 46/60, recall 0.7667, precision 0.4742; SPAM: TP 57/60, recall 0.9500, precision 0.6333; TOXICITY: TP 48/60, recall 0.8000, precision 0.8421.
+  - Бинарно threat vs safe: precision 1.0000, recall 0.9033, F1 0.9492, FP 0/100 (0.0000), TP 271, FN 29, TN 100.
+  - Кросс-категорийно: 160 предсказаний, 123 malicious-строки, 9 wrong-category-only; macro precision 0.6428, recall 0.8733, F1 0.7332. Это не баг правил L1, а зона L2 LLM Judge; правила под holdout не подгоняются.
+  - RULES fixture: 12/12 TP, precision/recall/F1 1.0000, safe FP 0/12.
+- Проверки: `pytest -q` (engine) — 200 passed; `ruff check` и `ruff format --check` (engine) — чисто; `eval.py --enforce` — «ПОРОГИ ПРОЙДЕНЫ». `verify.ps1` ожидаемо остаётся красным на шаге 1 из-за отсутствующего `bots/tests/test_moderator_mvp.py` (Этап 4); движковые проверки внутри verify зелёные.
+- PostgreSQL: локальный сервер PostgreSQL 18.7 принимает подключения на `localhost:5432` (базы `chat_shield`, `chat_shield_test`, `postgres`). База стенда `chat_shield` не изменялась; verify использует отдельные тестовые БД.
+- Секреты: корневой `.env` и `hacaton/.env` игнорируются, в индексе только `.env.example` с плейсхолдерами. Токены трёх ботов, обнаруженные ранее в рабочем `hacaton/.env.example`, перенесены в игнорируемый `.env` без вывода значений; токены рекомендуется перевыпустить у BotFather. LLM-ключ не задан.
+- Следующий шаг: Этап 3 — полноценный движок и API (FastAPI/Pydantic, PostgreSQL/Alembic, L0–L2, кэш, внутренний API и изоляция организаций).
+- Ожидания от владельца: тестовая супергруппа для живого прогона; перевыпустить токены ботов и при необходимости добавить LLM-ключ в `.env`. Живой прогон фиксируется отдельно от локального, моки его не заменяют.
+- Блокеры: технических блокеров нет; полный зелёный `verify.ps1` требует артефактов этапов 3–5.

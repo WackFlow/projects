@@ -115,7 +115,11 @@ def aggregate(
     items = tuple(findings)
     categories = tuple(sorted({f.category for f in items}, key=lambda c: c.value))
     base = max((f.score for f in items), default=0)
-    bonus = min(CROSS_CATEGORY_BONUS * max(0, len(categories) - 1), CROSS_CATEGORY_BONUS_CAP)
+    bonus_categories = {f.category for f in items if f.context is None}
+    bonus = min(
+        CROSS_CATEGORY_BONUS * max(0, len(bonus_categories) - 1),
+        CROSS_CATEGORY_BONUS_CAP,
+    )
     score = min(MAX_SCORE, base + bonus)
     forced = any(f.force_action == "block" for f in items)
     no_punish = bool(items) and all(f.sensitive for f in items)
@@ -149,6 +153,7 @@ class AnalysisInput:
     author_username: str | None = None
     author_id: str | None = None
     custom_rules_text: str = ""
+    rules_text: str = ""
     stop_words: list[str] = field(default_factory=list)
 
 

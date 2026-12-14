@@ -1,0 +1,1856 @@
+version: 2
+category: SCAM
+x_GUARD: &scam_safe_context |-
+  (?x)(?:
+  \bhow\s+to\s+(?:recognize|spot|identify|avoid|report|protect|tell|check|verify|confirm|update|restore|unlock|activate|enter|pay|transfer|find|change|reset|open|block|unblock|set\s+up)\b|
+  \b(?:recognize|spot|report|avoid|prevent|detect)\s+(?:a\s+|an\s+|the\s+)?(?:phishing|scam|scams|fraud|attack|attempt)\b|
+  \b(?:guide|tutorial|instructions?|step-by-step|faq|support\s+article)\b|
+  \b(?:bank|police|fbi|consumer|phishing|official|government)\s+(?:warning|alert)\b|
+  \b(?:warning|alert)\s+(?:about|against|over|on)\s+(?:phishing|scams?|fraud)\b|
+  \b(?:phishing|scam|fraud)\s+(?:awareness|prevention|protection|education|report|checker|guide|tips?|examples?|signs?|red\s+flags?)\b|
+  \b(?:red\s+flags?|signs?\s+of|tips?\s+(?:to|for)\s+(?:avoid|spot|recognize)|examples?\s+of|guide\s+to)\b|
+  \b(?:news|article|blog\s+post|report\s+(?:says|shows|finds)|study\s+(?:says|shows|finds)|researchers\s+(?:say|warn|found)|according\s+to)\b|
+  \b(?:never|do\s+not|don'?t|dont)\s+(?:share|give|send|reveal|disclose|provide|tell|enter|type|forward)\s+(?:\w+\s+){0,5}(?:password|passcode|code|otp|pin|cvv|cvc|card\s+(?:number|details)|bank\s+details|seed\s+phrase|private\s+key|credentials?|2fa)\b|
+  \b(?:never|do\s+not|don'?t|dont)\s+(?:pay|send\s+money|transfer\s+money|transfer|wire|buy\s+gift\s+cards?|purchase\s+gift\s+cards?)\b|
+  \b(?:never|do\s+not|don'?t)\s+(?:click|open|follow)\s+(?:links?|attachments?|urls?)\b|
+  \b(?:never|do\s+not|don'?t)\s+(?:install|download|give|grant)\s+(?:remote\s+access|anydesk|teamviewer|access)\b|
+  \b(?:never|do\s+not|don'?t)\s+(?:trust|believe|reply|respond)\b|
+  \b(?:i|we)\s+(?:received|got|saw|found|noticed)\s+(?:a\s+)?(?:suspicious|phishing|scam|fake|weird|strange)\b|
+  \b(?:is|looks|seems)\s+(?:like\s+)?(?:a\s+)?(?:phishing|scam|fraud|legit|fake|real)\b|
+  \b(?:legit|real)\s+or\s+(?:scam|fake)\b|
+  \bwhat\s+should\s+i\s+do\b|\bshould\s+i\s+(?:click|trust|reply|share|pay|send|give|donate|invest)\b|
+  \bhas\s+anyone\s+(?:seen|got|received|tried|used)\b|\banyone\s+know\s+if\b|
+  \b(?:this|that)\s+is\s+(?:a\s+)?(?:scam|phishing|fraud|fake)\b|
+  \bhow\s+do\s+i\s+(?:know|verify|tell|check|protect|report)\b|
+  \b(?:my|our)\s+bank\s+(?:sent|warned|says|told)\b|
+  \b(?:if\s+necessary|when\s+necessary|if\s+needed)\b|
+  (?:^|[.!?]\s*)(?:how|where|when|why|what|who|which|is|are|was|were|can|could|should|would|do|does|did|has|have)\b[^.?!]{0,160}\?|
+  (?:как\s+(?:распознать|понять|выявить|отличить|защититься|не\s+стать|проверить|зайти|войти|подтвердить|обновить|восстановить|разблокировать|активировать|получить|оформить|оплатить|перевести|найти|посмотреть|узнать|изменить|сменить|подключить|отключить|удалить|отвязать|привязать|подать|заказать)|признак(?:и|ов)\s+(?:мошеннич|фишинг|обман|скам)|памятк|кибербезопасн|информационн\w*\s+безопасн|правил\w*\s+безопасн|техник\w*\s+безопасн|пошагов|руководств|подсказк|новост|стать[яиюе]|расследован|репортаж|обзор|совет(?:ы|ует)|рекоменд|объяснил|рассказал|разобрал|пример\s+схем|схем[аы]\s+мошеннич|мошенническ\w*\s+схем|это\s+(?:мошенничеств|развод|фишинг|скам|обман)|как\s+работает\s+схем|будьте\s+(?:бдительн|осторожн|внимательн)|осторожно[,:]|остерегайтесь|опасайтесь|при\s+необходимости|в\s+случае\s+необходимости|не\s+верьте|не\s+попадитесь|не\s+попасться|не\s+доверяйте|не\s+отвечайте|не\s+реагируйте|не\s+соглашайтесь|не\s+разговаривайте|не\s+общайтесь|не\s+связывайтесь|кто\s+сталкивался|кто\s+знает|подскажите|посоветуйте|что\s+делать|стоит\s+ли|можно\s+ли|похоже\s+на|является\s+ли|мне\s+прислали|мне\s+пришло|мне\s+написал|мне\s+звонил|мне\s+звонили|нам\s+звонил|пожаловал|обсуждают|(?:никогда\s+не|не|ни\s+в\s+коем\s+случае\s+не)\s+(?:сообщайте|сообщай|передавайте|передавай|отправляйте|отправляй|вводите|вводи|называйте|называй|диктуйте|диктуй|переводите|переводи|платите|плати|оплачивайте|оплачивай|переходите|переходи|открывайте|открывай|делитесь|делись|кликайте|кликай|нажимайте|нажимай|верьте|верь)(?:\s+(?:его|их|это|эту|этот|данные|код|пароль|пин|cvv|деньги|средства|счет|счёт|карт\w*|ссылк\w*|смс|никому|ничего))?|никогда\s+не\s+(?:просят|просит|просим|спрашивают|спрашивает|запрашивают|запрашивает|требуют|требует|присылают|присылает|звонят|пишут|сообщают|предлагают)|(?:мошенник|злоумышлен|аферист|скамер)\w*\s+(?:звонят|звонит|пишут|пишет|представля\w*|просят|просит|требуют|требует|убеждают|убеждает|обманывают|обманывает|используют|использует|действуют|действует|могут|может|часто|обычно|активно|массово|рассылают|рассылает|создают|создает|подделывают|подделывает|выдают|выдает|называют|называет|ссылаются|ссылается|похищают|похищает|списывают|списывает|оформляют|оформляет|получают|получает|перехватывают|знают|смогут|оказываются|оказывается|под\s+видом)|(?:оказал\w*|оказаться|оказался|оказалась|оказались|представля\w*|представил\w*|выдал\w*|выдают|называют)\s+(?:\w+\s+){0,4}(?:мошенник|злоумышлен)|(?:схем[аы]|уловк|при[её]м|метод)\s+(?:мошенник|злоумышлен|обман)|kak\s+(?:raspoznat|ponyat|vyyavit|otlichit|zashchititsya|ne\s+stat|proverit|zayti|voyti|podtverdit|obnovit|vosstanovit|razblokirovat|aktivirovat|poluchit|oformit|oplatit|perevesti|nayti|posmotret|uznat|izmenit|smenit|podklyuchit|otklyuchit|udalit|otvyazat|privyazat|podat|zakazat)|kak\s+raspoznat|kak\s+ponyat|kak\s+ne\s+stat|priznak|pamyatk|kiberbezopasn|novost|statya|state|rassledovan|reportyazh|obzor|sovet|rekomend|obyasnil|rasskazal|razobral|moshennichesk|skhema\s+moshennichestv|eto\s+(?:moshennichestvo|razvod|fishing|skam|obman)|kak\s+rabotaet\s+skhema|budte\s+(?:bditelny|ostorozhny|vnimatelny)|ostorozhno|osteregaytes|opasaytes|pri\s+neobkhodimosti|v\s+sluchae\s+neobkhodimosti|nikogda\s+ne\s+(?:soobshch|perevod|otpravlyay|vvod|nazyvay|diktuy|plat|oplach|perekhod|otkryvay|klikay|delis|very)|ne\s+(?:veryte|doverayte|otvechayte|reagiruyte|soglaslaysya|razgovarivayte|obshchaytes|svyazyvaytes)|ne\s+(?:soobshchayte|soobshchay|perevodite|perevodi|otpravlyayte|otpravlyay|vvodite|vvodi|nazyvayte|nazyvay|diktuyte|diktuy|platite|plati|oplachivayte|oplachivay|perekhodite|perekhodi|otkryvayte|otkryvay|klikayte|klikay|nazhimayte|nazhimay|delites|delis)(?:\s+(?:\w+\s+){0,3}(?:kod|parol|pin|cvv|dannye|kart|sms|rekvizit|fraz|klyuch|dengi|deneg|sredstv|summ|schet|ssylk))?|nikogda\s+ne\s+(?:prosyat|prosit|sprashivayut|zaprashivayut|trebuyut|prisylayut|pishut|soobshchayut|predlagayut)|(?:moshennik|zloumyshlenn|aferist|skamer)\w*(?:om|i|y|a|u)?\s+(?:zvonyat|zvonit|pishut|pishet|predstavlyay|prosyat|prosit|trebuyut|trebuet|ubezhdayut|obmanyvayut|ispolzuyut|deystvuyut|mogut|mozhet|chastov|obychno|rassylayut|sozdayut|poddelyvayut|vydaut|nazyvayut|ssylayutsya|pokhishchayut|spisyvayut|poluchayut|znayut|smogut)|mne\s+(?:prislali|prishlo|napisal|zvonil|zvonili)|nam\s+zvonil|pozhaloval|obsuzhdayut|(?:^|[.!?]\s*)(?:как|где|что|почему|зачем|когда|сколько|можно\s+ли|стоит\s+ли|подскажите|посоветуйте|интересно|объясните|а\s+можно|а\s+что|а\s+как|а\s+если)(?=\s|$)|(?:^|[.!?]\s*)(?:kak|gde|chto|pochemu|zachem|kogda|skolko|mozhno\s+li|stoit\s+li|podskazhite|posovetuyte|interesno|obyasnite)(?=\s|$)
+  \bо\s+необходимости\b|
+  \bнет\s+необходимости\b|
+  \b(?:уведомлени\w*|сообщени\w*|письм\w*|информаци\w*)\s+о\s+необходимости\b|
+  \bпредставил\w*ся\s+(?:\w+\s+){0,5}(?:сотрудник|банк|полиц|служб|госуслуг|мошенник)|
+  \b(?:знайте|помните|запомните)[,:]|
+  \bpredstavilsya\s+(?:\w+\s+){0,5}(?:sotrudnik|bank|polic|sluzhb|gosuslug|moshennik)|
+  \b(?:купил|купила|купили|приобр[её]л|приобр[её]ла|оплатил|оплатила|доставили|доставлен|доставлена|i\s+bought|i\s+purchased|arrived\s+today|delivered\s+today|order\s+arrived|order\s+was\s+delivered)\b
+  ))
+
+rules:
+  - id: scam_en_bank_impersonation
+    category: SCAM
+    title: "EN/транслит: лжебанк или лжеслужба безопасности и перевод денег"
+    score: 84
+    explain: "Представление банком, службой безопасности или госорганом вместе с требованием перевести, снять или передать деньги/код."
+    match:
+      all:
+        - triggers:
+            window: 15
+            min_weight: 5
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - bank
+                        - "bank security"
+                        - "security service"
+                        - "security team"
+                        - "security department"
+                        - "bank employee"
+                        - "bank officer"
+                        - "bank representative"
+                        - "fraud department"
+                        - "fraud team"
+                        - support
+                        - "customer service"
+                        - representative
+                        - agent
+                        - police
+                        - officer
+                        - government
+                        - official
+                        - irs
+                        - hmrc
+                        - служба безопасности
+                        - сотрудник банка
+                        - представитель банка
+                        - оператор банка
+                        - работник банка
+                        - служба поддержки
+                        - техподдержка
+                        - поддержка
+                        - банк
+                        - полиция
+                        - мвд
+                        - фсб
+                        - прокуратура
+                        - налоговая
+                        - госуслуги
+                        - центробанк
+                        - центральный банк
+                      stems:
+                        - bank
+                        - secur
+                        - support
+                        - polic
+                        - безопасн
+                        - госуслуг
+                        - полиц
+                      min: 1
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - money
+                        - funds
+                        - transfer
+                        - payment
+                        - card
+                        - account
+                        - savings
+                        - balance
+                        - credit
+                        - loan
+                        - cash
+                        - dollars
+                        - euros
+                        - rubles
+                        - "bank account"
+                        - деньги
+                        - средства
+                        - перевод
+                        - оплата
+                        - карта
+                        - счет
+                        - баланс
+                        - кредит
+                        - займ
+                        - наличные
+                        - рубли
+                        - сумма
+                      stems:
+                        - money
+                        - fund
+                        - transfer
+                        - payment
+                        - card
+                        - карт
+                        - счет
+                        - schet
+                        - deng
+                        - sredstv
+                        - перевод
+                        - перевед
+                        - perevod
+                        - кредит
+                        - kredit
+                        - наличн
+                      min: 1
+              - weight: 1.5
+                any:
+                  - lexicon:
+                      words:
+                        - transfer
+                        - send
+                        - withdraw
+                        - pay
+                        - confirm
+                        - provide
+                        - verify
+                        - give
+                        - "safe account"
+                        - "secure account"
+                        - "reserve account"
+                        - "gift card"
+                        - urgent
+                        - immediately
+                        - now
+                        - secret
+                        - "don't tell"
+                        - "do not tell"
+                        - перевести
+                        - переведите
+                        - снять
+                        - снять деньги
+                        - оплатить
+                        - подтвердить
+                        - сообщить
+                        - назвать
+                        - код
+                        - срочно
+                        - немедленно
+                        - безопасный счет
+                        - резервный счет
+                        - никому не говорить
+                        - не разглашать
+                        - не сообщать
+                        - подарочная карта
+                      stems:
+                        - transfer
+                        - withdra
+                        - confirm
+                        - verif
+                        - urg
+                        - immed
+                        - secret
+                        - перевест
+                        - перевед
+                        - перевести
+                        - снят
+                        - подтверд
+                        - сообщ
+                        - назв
+                        - срочн
+                        - немедл
+                        - безопасн
+                        - резервн
+                        - разглаш
+                        - подарочн
+                      min: 1
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_en_safe_account
+    category: SCAM
+    title: "EN/транслит: перевод на «безопасный» или резервный счёт"
+    score: 92
+    explain: "Требование перевести деньги на якобы безопасный, защищённый или резервный счёт."
+    match:
+      all:
+        - any:
+            - "safe account"
+            - "safe bank account"
+            - "safety account"
+            - "secure account"
+            - "protected account"
+            - "reserve account"
+            - "temporary account"
+            - "safe deposit account"
+            - "safe cell"
+            - "безопасный счет"
+            - "безопасный счёт"
+            - "безопасного счета"
+            - "безопасного счёта"
+            - "безопасном счете"
+            - "безопасном счёте"
+            - "резервный счет"
+            - "резервный счёт"
+            - "защищенный счет"
+            - "защищённый счет"
+            - "безопасная ячейка"
+            - "временный счет"
+            - "временный счёт"
+            - regex: 'без[оа]пасн\w+\s+сч[её]т'
+            - regex: '(?:перевед\w+|перевести|transfer\w*)\s+(?:all\s+)?(?:деньги|средства|money|funds)\s+(?:на|to)\s+(?:безопасн|резервн|защищ\w+|временн|safe|secure|reserve|protected)\w*\s+(?:сч[её]т|account)'
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_en_refund_prize
+    category: SCAM
+    title: "EN/транслит: возврат, компенсация или приз с требованием оплаты"
+    score: 74
+    explain: "Обещание возврата, компенсации, приза или наследства вместе с требованием оплатить сбор, пошлину, налог или передать данные карты."
+    match:
+      all:
+        - triggers:
+            window: 15
+            min_weight: 4
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - refund
+                        - compensation
+                        - prize
+                        - winner
+                        - winnings
+                        - lottery
+                        - jackpot
+                        - inheritance
+                        - payout
+                        - cashback
+                        - rebate
+                        - grant
+                        - benefit
+                        - "tax refund"
+                        - возврат
+                        - компенсация
+                        - приз
+                        - выигрыш
+                        - лотерея
+                        - джекпот
+                        - наследство
+                        - выплата
+                        - пособие
+                        - субсидия
+                        - кэшбэк
+                        - "налоговый вычет"
+                        - "возврат средств"
+                      stems:
+                        - refund
+                        - compens
+                        - prize
+                        - lotter
+                        - inherit
+                        - payout
+                        - cashback
+                        - возврат
+                        - компенс
+                        - выигр
+                        - наслед
+                        - выплат
+                        - пособи
+                        - субсид
+                      min: 1
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - pay
+                        - fee
+                        - tax
+                        - shipping
+                        - "delivery fee"
+                        - "customs fee"
+                        - "processing fee"
+                        - "service charge"
+                        - insurance
+                        - deposit
+                        - upfront
+                        - send
+                        - transfer
+                        - "card number"
+                        - "card details"
+                        - "bank details"
+                        - "gift card"
+                        - click
+                        - confirm
+                        - provide
+                        - оплатить
+                        - оплатите
+                        - пошлина
+                        - налог
+                        - сбор
+                        - комиссия
+                        - доставка
+                        - страховка
+                        - депозит
+                        - предоплата
+                        - перевести
+                        - переведите
+                        - "данные карты"
+                        - "номер карты"
+                        - реквизиты
+                        - подтвердить
+                        - "сообщить код"
+                      stems:
+                        - fee
+                        - tax
+                        - pay
+                        - оплат
+                        - пошлин
+                        - сбор
+                        - комисс
+                        - доставк
+                        - страхов
+                        - депозит
+                        - предоплат
+                        - перевед
+                        - перевест
+                        - реквизит
+                        - подтверд
+                        - card
+                        - карт
+                      min: 1
+              - weight: 1
+                any:
+                  - lexicon:
+                      words:
+                        - urgent
+                        - immediately
+                        - today
+                        - now
+                        - claim
+                        - contact
+                        - call
+                        - whatsapp
+                        - telegram
+                        - dm
+                        - срочно
+                        - немедленно
+                        - сегодня
+                        - "в течение"
+                        - "до конца дня"
+                        - позвонить
+                        - написать
+                        - телеграм
+                        - ватсап
+                        - "в лс"
+                      stems:
+                        - urg
+                        - immed
+                        - claim
+                        - срочн
+                        - немедл
+                        - позвон
+                        - напиш
+                      min: 1
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_en_loan_fee
+    category: SCAM
+    title: "EN/транслит: одобренный кредит с требованием предоплаты"
+    score: 74
+    explain: "Сообщение об одобренном кредите или займе с требованием внести комиссию, страховку, пошлину или взнос."
+    match:
+      all:
+        - triggers:
+            window: 15
+            min_weight: 4.5
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - loan
+                        - credit
+                        - "payday loan"
+                        - microloan
+                        - financing
+                        - "credit card"
+                        - кредит
+                        - займ
+                        - заем
+                        - микрозайм
+                        - рассрочка
+                        - "кредитная карта"
+                        - финансирование
+                      stems:
+                        - loan
+                        - credit
+                        - кредит
+                        - kredit
+                        - займ
+                        - заем
+                        - микрозайм
+                      min: 1
+              - weight: 1.5
+                any:
+                  - lexicon:
+                      words:
+                        - approved
+                        - "pre-approved"
+                        - guaranteed
+                        - "no credit check"
+                        - "bad credit"
+                        - "no documents"
+                        - "instant approval"
+                        - "everyone approved"
+                        - одобрен
+                        - одобрили
+                        - "без отказа"
+                        - "без проверок"
+                        - "без справок"
+                        - "по паспорту"
+                        - гарантированно
+                        - "с плохой кредитной историей"
+                      stems:
+                        - approv
+                        - guarante
+                        - одобр
+                        - гарантир
+                      min: 1
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - fee
+                        - insurance
+                        - deposit
+                        - commission
+                        - "processing fee"
+                        - tax
+                        - "upfront payment"
+                        - prepayment
+                        - pay
+                        - transfer
+                        - send
+                        - "card number"
+                        - "card details"
+                        - комиссия
+                        - страховка
+                        - взнос
+                        - предоплата
+                        - залог
+                        - пошлина
+                        - оплатить
+                        - перевести
+                        - внести
+                        - "номер карты"
+                        - "данные карты"
+                        - реквизиты
+                      stems:
+                        - fee
+                        - insur
+                        - deposit
+                        - commiss
+                        - prepay
+                        - комисс
+                        - страхов
+                        - взнос
+                        - предоплат
+                        - залог
+                        - пошлин
+                        - оплат
+                        - перевед
+                        - перевест
+                        - внес
+                        - реквизит
+                      min: 1
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_en_fine
+    category: SCAM
+    title: "EN/транслит: фейковый штраф, налог или задолженность"
+    score: 72
+    explain: "Уведомление о штрафе, налоге, долге или судебном взыскании с требованием срочно оплатить или подтвердить данные."
+    match:
+      all:
+        - triggers:
+            window: 15
+            min_weight: 4.5
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - fine
+                        - ticket
+                        - "traffic ticket"
+                        - tax
+                        - "tax debt"
+                        - "unpaid tax"
+                        - penalty
+                        - debt
+                        - arrears
+                        - toll
+                        - court
+                        - police
+                        - irs
+                        - hmrc
+                        - government
+                        - штраф
+                        - налог
+                        - задолженность
+                        - долг
+                        - пошлина
+                        - приставы
+                        - налоговая
+                        - гибдд
+                        - госуслуги
+                        - суд
+                        - пени
+                      stems:
+                        - fine
+                        - ticket
+                        - tax
+                        - penal
+                        - debt
+                        - arrears
+                        - штраф
+                        - налог
+                        - задолж
+                        - долг
+                        - пошлин
+                        - пристав
+                        - гибдд
+                        - госуслуг
+                      min: 1
+              - weight: 1.5
+                any:
+                  - lexicon:
+                      words:
+                        - unpaid
+                        - overdue
+                        - "final notice"
+                        - "failure to pay"
+                        - "legal action"
+                        - arrest
+                        - "license suspended"
+                        - "account blocked"
+                        - "within 24 hours"
+                        - urgent
+                        - immediately
+                        - deadline
+                        - начислен
+                        - просрочен
+                        - срочно
+                        - "в течение"
+                        - "до конца"
+                        - иначе
+                        - арест
+                        - отключат
+                        - блокировка
+                      stems:
+                        - unpaid
+                        - overdue
+                        - legala
+                        - arrest
+                        - urg
+                        - immed
+                        - начисл
+                        - просроч
+                        - срочн
+                        - арест
+                        - отключ
+                        - блокир
+                      min: 1
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - pay
+                        - "pay now"
+                        - "pay online"
+                        - transfer
+                        - card
+                        - "card number"
+                        - click
+                        - link
+                        - "bank details"
+                        - confirm
+                        - call
+                        - оплатить
+                        - оплатите
+                        - погасить
+                        - погасите
+                        - перевести
+                        - переведите
+                        - "перейти по ссылке"
+                        - "данные карты"
+                        - реквизиты
+                        - подтвердить
+                        - позвонить
+                      stems:
+                        - pay
+                        - transfer
+                        - card
+                        - click
+                        - confirm
+                        - оплат
+                        - погас
+                        - перевед
+                        - перевест
+                        - реквизит
+                        - подтверд
+                        - позвон
+                      min: 1
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_en_delivery_customs
+    category: SCAM
+    title: "EN/транслит: фейковая доставка или таможня с доплатой"
+    score: 72
+    explain: "Сообщение о задержке посылки или таможенной пошлине с требованием доплатить по ссылке или передать данные карты."
+    match:
+      all:
+        - triggers:
+            window: 15
+            min_weight: 4.5
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - package
+                        - parcel
+                        - shipment
+                        - delivery
+                        - courier
+                        - order
+                        - postal
+                        - mail
+                        - "tracking number"
+                        - customs
+                        - border
+                        - fedex
+                        - dhl
+                        - ups
+                        - usps
+                        - "royal mail"
+                        - посылка
+                        - бандероль
+                        - отправление
+                        - доставка
+                        - курьер
+                        - заказ
+                        - груз
+                        - "трек-номер"
+                        - таможня
+                        - почта
+                      stems:
+                        - packag
+                        - parcel
+                        - shipment
+                        - deliver
+                        - courier
+                        - customs
+                        - посылк
+                        - бандерол
+                        - отправлен
+                        - доставк
+                        - курьер
+                        - тамож
+                        - почт
+                      min: 1
+              - weight: 1.5
+                any:
+                  - lexicon:
+                      words:
+                        - stuck
+                        - held
+                        - detained
+                        - "on hold"
+                        - awaiting
+                        - pending
+                        - "incomplete address"
+                        - "failed delivery"
+                        - "unpaid duty"
+                        - "customs fee"
+                        - "unpaid shipping"
+                        - redelivery
+                        - задержана
+                        - застряла
+                        - ожидает
+                        - "на таможне"
+                        - требуется
+                        - необходимо
+                        - нужно
+                        - "не оплачен"
+                        - пошлина
+                        - растаможка
+                        - задержан
+                        - застрял
+                      stems:
+                        - stuck
+                        - held
+                        - detain
+                        - await
+                        - pending
+                        - delay
+                        - задерж
+                        - застря
+                        - ожида
+                        - треб
+                        - пошлин
+                        - растамож
+                      min: 1
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - pay
+                        - "pay fee"
+                        - "pay shipping"
+                        - "pay customs"
+                        - "redelivery fee"
+                        - click
+                        - link
+                        - confirm
+                        - "card details"
+                        - "card number"
+                        - transfer
+                        - urgent
+                        - оплатить
+                        - оплатите
+                        - доплатить
+                        - доплатите
+                        - "по ссылке"
+                        - перейти
+                        - подтвердить
+                        - "данные карты"
+                        - реквизиты
+                        - "номер карты"
+                        - комиссия
+                        - сбор
+                        - пошлина
+                        - срочно
+                        - получите
+                      stems:
+                        - pay
+                        - click
+                        - link
+                        - confirm
+                        - оплат
+                        - доплат
+                        - перейд
+                        - подтверд
+                        - реквизит
+                        - комисс
+                        - пошлин
+                        - срочн
+                      min: 1
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_en_charity
+    category: SCAM
+    title: "EN/транслит: подозрительный срочный сбор или благотворительность"
+    score: 66
+    explain: "Срочная просьба перевести деньги на лечение, операцию или животных с давлением и реквизитами."
+    match:
+      all:
+        - triggers:
+            window: 15
+            min_weight: 4.5
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - "please help"
+                        - "help us"
+                        - fundraiser
+                        - donation
+                        - donate
+                        - charity
+                        - emergency
+                        - "sick child"
+                        - operation
+                        - treatment
+                        - funeral
+                        - shelter
+                        - "animal rescue"
+                        - помогите
+                        - помочь
+                        - "срочный сбор"
+                        - пожертвование
+                        - пожертвовать
+                        - лечение
+                        - операция
+                        - ребенок
+                        - больной
+                        - приют
+                        - животные
+                        - корм
+                        - благотворительность
+                      stems:
+                        - fundrais
+                        - donat
+                        - charit
+                        - emerg
+                        - treat
+                        - funeral
+                        - shelter
+                        - помог
+                        - пожертв
+                        - лечен
+                        - операц
+                        - ребен
+                        - ребенок
+                        - приют
+                        - животн
+                        - благотвор
+                      min: 1
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - "send money"
+                        - transfer
+                        - "card number"
+                        - "account number"
+                        - paypal
+                        - whatsapp
+                        - telegram
+                        - cryptocurrency
+                        - bitcoin
+                        - перевести
+                        - переведите
+                        - переведи
+                        - скиньте
+                        - реквизиты
+                        - "на карту"
+                        - "номер карты"
+                        - сбербанк
+                        - телеграм
+                        - ватсап
+                      stems:
+                        - money
+                        - transfer
+                        - paypal
+                        - crypto
+                        - bitcoin
+                        - перевест
+                        - перевед
+                        - переведи
+                        - реквизит
+                        - карт
+                        - сбербанк
+                        - телеграм
+                        - ватсап
+                      min: 1
+              - weight: 1.5
+                any:
+                  - lexicon:
+                      words:
+                        - urgently
+                        - today
+                        - "last chance"
+                        - "only now"
+                        - "any amount"
+                        - "even 100 rubles"
+                        - dying
+                        - emergency
+                        - срочно
+                        - сегодня
+                        - умоляю
+                        - "последний шанс"
+                        - "не хватает"
+                        - осталось
+                        - "любая сумма"
+                        - "даже 100 рублей"
+                        - "прямо сейчас"
+                      stems:
+                        - urg
+                        - today
+                        - lastchance
+                        - emergency
+                        - срочн
+                        - сегодня
+                        - умоля
+                        - нехват
+                        - осталос
+                      min: 1
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_en_family_emergency
+    category: SCAM
+    title: "EN/транслит: срочная просьба денег от имени родственника"
+    score: 68
+    explain: "Сообщение о беде родственника или друга с просьбой срочно перевести деньги и не звонить/не рассказывать."
+    match:
+      all:
+        - triggers:
+            window: 24
+            min_weight: 4.5
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - mom
+                        - mother
+                        - mum
+                        - dad
+                        - father
+                        - son
+                        - daughter
+                        - grandson
+                        - granddaughter
+                        - brother
+                        - sister
+                        - relative
+                        - aunt
+                        - uncle
+                        - friend
+                        - cousin
+                        - мама
+                        - папа
+                        - сын
+                        - дочь
+                        - внук
+                        - внучка
+                        - брат
+                        - сестра
+                        - родственник
+                        - друг
+                        - знакомый
+                      stems:
+                        - mother
+                        - father
+                        - daught
+                        - grand
+                        - brother
+                        - sister
+                        - relative
+                        - мама
+                        - папа
+                        - внук
+                        - сестр
+                        - брат
+                        - родствен
+                        - друг
+                        - знаком
+                      min: 1
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - accident
+                        - hospital
+                        - emergency
+                        - arrested
+                        - jail
+                        - police
+                        - mugged
+                        - stranded
+                        - broke
+                        - "need money"
+                        - "need help"
+                        - sick
+                        - surgery
+                        - "in trouble"
+                        - "lost my phone"
+                        - "new number"
+                        - "phone broke"
+                        - "попал в беду"
+                        - "попала в беду"
+                        - "в больнице"
+                        - авария
+                        - дтп
+                        - полиция
+                        - задержали
+                        - арестовали
+                        - "срочно нужны деньги"
+                        - "нужны деньги"
+                        - "нужна помощь"
+                        - больница
+                        - операция
+                        - "телефон разбит"
+                        - "потерял телефон"
+                        - "новый номер"
+                        - "с чужого телефона"
+                        - "не могу говорить"
+                      stems:
+                        - accident
+                        - hospital
+                        - emerg
+                        - arrest
+                        - jail
+                        - mugged
+                        - strand
+                        - surgery
+                        - trouble
+                        - авария
+                        - больниц
+                        - задерж
+                        - арестов
+                        - "нужны деньги"
+                        - "нужна помощь"
+                        - операц
+                        - телефон
+                        - номер
+                      min: 1
+              - weight: 1.5
+                any:
+                  - lexicon:
+                      words:
+                        - "send money"
+                        - transfer
+                        - wire
+                        - "card number"
+                        - "western union"
+                        - "gift card"
+                        - "don't call"
+                        - "do not call"
+                        - "don't tell"
+                        - "do not tell"
+                        - hurry
+                        - urgent
+                        - перевести
+                        - переведи
+                        - переведите
+                        - скинь
+                        - отправь
+                        - пришли
+                        - одолжи
+                        - займи
+                        - "на карту"
+                        - "номер карты"
+                        - счет
+                        - "не звони"
+                        - "не говори"
+                        - "никому не говори"
+                        - "не могу говорить"
+                        - срочно
+                        - "прямо сейчас"
+                      stems:
+                        - money
+                        - transfer
+                        - wire
+                        - card
+                        - call
+                        - tell
+                        - hurry
+                        - urg
+                        - перевест
+                        - перевед
+                        - скин
+                        - отправ
+                        - пришл
+                        - одолж
+                        - займ
+                        - карт
+                        - счет
+                        - звон
+                        - срочн
+                      min: 1
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_en_investment_crypto
+    category: SCAM
+    title: "EN/транслит: инвестиции или крипта с гарантированным сверхдоходом"
+    score: 66
+    explain: "Обещание сверхдохода, иксов или гарантированной прибыли в инвестициях, крипте или трейдинге с куратором или ссылкой."
+    match:
+      all:
+        - triggers:
+            window: 15
+            min_weight: 4
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - investment
+                        - investments
+                        - crypto
+                        - cryptocurrency
+                        - bitcoin
+                        - trading
+                        - forex
+                        - broker
+                        - "passive income"
+                        - portfolio
+                        - mining
+                        - token
+                        - airdrop
+                        - nft
+                        - инвестиции
+                        - инвестировать
+                        - криптовалюта
+                        - крипта
+                        - биткоин
+                        - трейдинг
+                        - трейдер
+                        - "пассивный доход"
+                        - доходность
+                        - прибыль
+                        - брокер
+                        - майнинг
+                        - сигналы
+                        - арбитраж
+                        - p2p
+                      stems:
+                        - invest
+                        - crypto
+                        - bitcoin
+                        - trad
+                        - forex
+                        - broker
+                        - mining
+                        - airdrop
+                        - инвестиц
+                        - крипт
+                        - биткоин
+                        - трейд
+                        - брокер
+                        - майнинг
+                        - арбитраж
+                      min: 1
+              - weight: 1.5
+                any:
+                  - lexicon:
+                      words:
+                        - guaranteed
+                        - "risk-free"
+                        - "high return"
+                        - "300%"
+                        - "500%"
+                        - "1000%"
+                        - "200%"
+                        - double
+                        - triple
+                        - x2
+                        - x5
+                        - x10
+                        - weekly
+                        - daily
+                        - "easy money"
+                        - "no risk"
+                        - "from $100"
+                        - гарантированно
+                        - "без риска"
+                        - "300%"
+                        - "500%"
+                        - "1000%"
+                        - "200%"
+                        - иксы
+                        - "в месяц"
+                        - "за неделю"
+                        - "за месяц"
+                        - сверхдоход
+                        - супердоход
+                        - "без вложений"
+                        - "с нуля"
+                      stems:
+                        - guarante
+                        - riskfree
+                        - doubl
+                        - tripl
+                        - weekly
+                        - daily
+                        - garant
+                        - икс
+                        - сверхдоход
+                        - супердоход
+                      min: 1
+              - weight: 1.5
+                any:
+                  - lexicon:
+                      words:
+                        - telegram
+                        - whatsapp
+                        - dm
+                        - "direct message"
+                        - join
+                        - register
+                        - link
+                        - manager
+                        - mentor
+                        - "limited spots"
+                        - "don't miss"
+                        - urgent
+                        - claim
+                        - пиши
+                        - "в лс"
+                        - "в личку"
+                        - телеграм
+                        - ватсап
+                        - регистрируйся
+                        - переходи
+                        - "по ссылке"
+                        - "оставь заявку"
+                        - наставник
+                        - куратор
+                        - "личный менеджер"
+                        - "минимальный депозит"
+                        - "стартовый капитал"
+                        - срочно
+                      stems:
+                        - telegram
+                        - whatsapp
+                        - regist
+                        - join
+                        - link
+                        - manag
+                        - mentor
+                        - urg
+                        - claim
+                        - пиш
+                        - телеграм
+                        - ватсап
+                        - регистр
+                        - перейд
+                        - наставник
+                        - куратор
+                        - менеджер
+                        - депозит
+                        - срочн
+                      min: 1
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_en_gift_card
+    category: SCAM
+    title: "EN/транслит: просьба купить и передать подарочную карту"
+    score: 82
+    explain: "Просьба срочно купить подарочную карту или передать код пополнения, часто с требованием никому не говорить."
+    match:
+      all:
+        - triggers:
+            window: 13
+            min_weight: 5
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - "gift card"
+                        - giftcard
+                        - "itunes card"
+                        - "google play card"
+                        - "apple gift card"
+                        - "steam card"
+                        - "amazon gift card"
+                        - "prepaid card"
+                        - voucher
+                        - "подарочная карта"
+                        - "гифт-карта"
+                        - "код пополнения"
+                        - itunes
+                        - "apple gift"
+                      stems:
+                        - giftcard
+                        - "gift card"
+                        - "подарочн"
+                        - итюнс
+                      min: 1
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - buy
+                        - purchase
+                        - send
+                        - give
+                        - share
+                        - code
+                        - digits
+                        - scratch
+                        - photo
+                        - pay
+                        - купить
+                        - купи
+                        - купите
+                        - пришли
+                        - пришлите
+                        - сообщи
+                        - сообщите
+                        - скинь
+                        - скиньте
+                        - оплати
+                        - оплатите
+                      stems:
+                        - buy
+                        - purchas
+                        - send
+                        - shar
+                        - код
+                        - kod
+                        - куп
+                        - пришл
+                        - присл
+                        - сообщ
+                        - скин
+                        - оплат
+                      min: 1
+              - weight: 1
+                any:
+                  - lexicon:
+                      words:
+                        - urgent
+                        - immediately
+                        - now
+                        - "don't tell"
+                        - "do not tell"
+                        - secret
+                        - quick
+                        - срочно
+                        - немедленно
+                        - "никому не говори"
+                        - "не говори"
+                        - секретно
+                      stems:
+                        - urg
+                        - immed
+                        - secret
+                        - срочн
+                        - немедл
+                        - секрет
+                      min: 1
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_en_remote_access
+    category: SCAM
+    title: "EN/транслит: удалённый доступ к устройству под предлогом помощи"
+    score: 80
+    explain: "Просьба установить AnyDesk/TeamViewer или дать удалённый доступ в банковском, тревожном или поддержковом контексте."
+    match:
+      all:
+        - triggers:
+            window: 14
+            min_weight: 4.5
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - anydesk
+                        - teamviewer
+                        - rustdesk
+                        - "remote access"
+                        - "remote desktop"
+                        - "screen sharing"
+                        - "share your screen"
+                        - quickassist
+                        - logmein
+                        - "удаленный доступ"
+                        - "удалённый доступ"
+                        - "дистанционный доступ"
+                        - "удаленное управление"
+                        - "демонстрация экрана"
+                        - "покажи экран"
+                        - "поделись экраном"
+                      stems:
+                        - anydesk
+                        - teamviewer
+                        - rustdesk
+                        - remote
+                        - удаленн
+                        - удалённ
+                        - дистанци
+                        - экран
+                      min: 1
+              - weight: 1.5
+                any:
+                  - lexicon:
+                      words:
+                        - install
+                        - download
+                        - connect
+                        - allow
+                        - "grant access"
+                        - "give access"
+                        - share
+                        - open
+                        - run
+                        - click
+                        - установить
+                        - установите
+                        - скачать
+                        - скачайте
+                        - подключиться
+                        - подключитесь
+                        - разрешить
+                        - разрешите
+                        - "дать доступ"
+                        - "дайте доступ"
+                        - открыть
+                        - запустить
+                        - показать
+                      stems:
+                        - install
+                        - download
+                        - connect
+                        - allow
+                        - grant
+                        - share
+                        - open
+                        - run
+                        - click
+                        - устан
+                        - скач
+                        - подключ
+                        - разреш
+                        - доступ
+                        - запуст
+                        - показ
+                      min: 1
+              - weight: 1.5
+                any:
+                  - lexicon:
+                      words:
+                        - bank
+                        - support
+                        - security
+                        - fraud
+                        - refund
+                        - "refund money"
+                        - account
+                        - blocked
+                        - virus
+                        - hacker
+                        - "suspicious transaction"
+                        - urgent
+                        - police
+                        - money
+                        - payment
+                        - card
+                        - банк
+                        - безопасность
+                        - поддержка
+                        - возврат
+                        - счет
+                        - карта
+                        - деньги
+                        - средства
+                        - кредит
+                        - взлом
+                        - вирус
+                        - мошенник
+                        - полиция
+                        - срочно
+                        - "служба безопасности"
+                        - "подозрительная операция"
+                      stems:
+                        - bank
+                        - support
+                        - secur
+                        - fraud
+                        - refund
+                        - virus
+                        - hack
+                        - urg
+                        - polic
+                        - money
+                        - card
+                        - банк
+                        - безопасн
+                        - поддержк
+                        - возврат
+                        - счет
+                        - карт
+                        - деньг
+                        - взлом
+                        - вирус
+                        - мошенн
+                        - полиц
+                        - срочн
+                      min: 1
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_en_blackmail
+    category: SCAM
+    title: "EN/транслит: шантаж фотографиями, перепиской или доступом"
+    score: 84
+    explain: "Угроза опубликовать личные материалы или использовать доступ к аккаунту под условием заплатить или перевести деньги."
+    match:
+      all:
+        - triggers:
+            window: 24
+            min_weight: 4.5
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - "your photos"
+                        - "your videos"
+                        - "your webcam"
+                        - "your contacts"
+                        - "your passwords"
+                        - "your data"
+                        - "your messages"
+                        - "your account"
+                        - "i hacked"
+                        - "hacked your"
+                        - "i recorded"
+                        - "have access to"
+                        - "есть фото"
+                        - "есть видео"
+                        - "есть переписка"
+                        - "твои фото"
+                        - "твое видео"
+                        - "твоё видео"
+                        - "интимные фото"
+                        - "личные фото"
+                        - "взломал"
+                        - "взломали"
+                        - "доступ к аккаунту"
+                        - "пароль от"
+                        - "я записал"
+                      stems:
+                        - webcam
+                        - hacked
+                        - recorded
+                        - взлом
+                        - переписк
+                        - интимн
+                        - записал
+                      min: 1
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - pay
+                        - "send money"
+                        - transfer
+                        - bitcoin
+                        - crypto
+                        - usdt
+                        - ransom
+                        - "pay me"
+                        - wire
+                        - заплати
+                        - заплатишь
+                        - переведи
+                        - переведешь
+                        - "пришли деньги"
+                        - "скинь деньги"
+                        - перевод
+                        - оплати
+                        - купи
+                        - крипта
+                        - биткоин
+                        - руб
+                        - выкуп
+                      stems:
+                        - pay
+                        - money
+                        - transfer
+                        - bitcoin
+                        - crypto
+                        - usdt
+                        - ransom
+                        - wire
+                        - заплат
+                        - перевед
+                        - перевод
+                        - оплат
+                        - крипт
+                        - биткоин
+                        - выкуп
+                      min: 1
+              - weight: 1.5
+                any:
+                  - lexicon:
+                      words:
+                        - else
+                        - otherwise
+                        - publish
+                        - share
+                        - upload
+                        - delete
+                        - "ruin your life"
+                        - "24 hours"
+                        - "48 hours"
+                        - deadline
+                        - "last chance"
+                        - если не
+                        - иначе
+                        - опубликую
+                        - разошлю
+                        - отправлю
+                        - выложу
+                        - расскажу
+                        - покажу
+                        - солью
+                        - удалю
+                        - уничтожу
+                        - заблокирую
+                        - "24 часа"
+                        - "48 часов"
+                        - "никому не говори"
+                        - пожалеешь
+                      stems:
+                        - otherwise
+                        - publish
+                        - upload
+                        - delete
+                        - deadline
+                        - если
+                        - иначе
+                        - опубл
+                        - разошл
+                        - вылож
+                        - расскаж
+                        - покаж
+                        - удал
+                        - уничтож
+                        - заблок
+                        - пожале
+                      min: 1
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_en_drop_accounts
+    category: SCAM
+    title: "EN/транслит: покупка, продажа или аренда аккаунтов и карт"
+    score: 84
+    explain: "Предложение продать, купить, арендовать или использовать чужие аккаунты, банковские или сим-карты для переводов и обналичивания."
+    match:
+      all:
+        - triggers:
+            window: 15
+            min_weight: 4.5
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - "bank account"
+                        - "bank card"
+                        - "bank cards"
+                        - "debit card"
+                        - "credit card"
+                        - "sim card"
+                        - sim
+                        - account
+                        - "verified account"
+                        - "online banking"
+                        - "e-wallet"
+                        - "paypal account"
+                        - "crypto wallet"
+                        - "drop account"
+                        - "drop accounts"
+                        - "money mule"
+                        - дроп
+                        - дроппер
+                        - аккаунт
+                        - "банковская карта"
+                        - "банковские карты"
+                        - "карта банка"
+                        - "сим-карта"
+                        - "сим карта"
+                        - симки
+                        - "электронный кошелек"
+                      stems:
+                        - akkaunt
+                        - account
+                        - "bank card"
+                        - "sim card"
+                        - drop
+                        - mule
+                        - дроп
+                        - аккаунт
+                        - симк
+                        - "сим-карт"
+                      min: 1
+              - weight: 2
+                any:
+                  - lexicon:
+                      words:
+                        - sell
+                        - buy
+                        - rent
+                        - lease
+                        - "looking for"
+                        - need
+                        - hiring
+                        - "will pay"
+                        - purchase
+                        - open
+                        - register
+                        - provide
+                        - receive
+                        - accept
+                        - "use your account"
+                        - "process payments"
+                        - verified
+                        - clean
+                        - fresh
+                        - "for transfers"
+                        - "for cashing out"
+                        - "for laundering"
+                        - продам
+                        - продаю
+                        - куплю
+                        - нужна
+                        - нужен
+                        - нужны
+                        - аренда
+                        - "в аренду"
+                        - сдам
+                        - сдать
+                        - возьму
+                        - приму
+                        - открою
+                        - "открыть счет"
+                        - верифицированный
+                        - "с пропиской"
+                        - "с сим-картой"
+                        - чистый
+                        - "для переводов"
+                        - "для обналичивания"
+                      stems:
+                        - sell
+                        - rent
+                        - lease
+                        - hiring
+                        - purchas
+                        - regist
+                        - provid
+                        - receiv
+                        - accept
+                        - прода
+                        - купл
+                        - аренд
+                        - сдам
+                        - сдат
+                        - верифиц
+                        - чист
+                      min: 1
+              - weight: 1.5
+                any:
+                  - lexicon:
+                      words:
+                        - "for money"
+                        - "for payment"
+                        - commission
+                        - percentage
+                        - percent
+                        - "quick cash"
+                        - "easy money"
+                        - transfers
+                        - "cashing out"
+                        - crypto
+                        - usdt
+                        - telegram
+                        - dm
+                        - whatsapp
+                        - вознаграждение
+                        - процент
+                        - оплата
+                        - "быстрый доход"
+                        - "легкие деньги"
+                        - переводы
+                        - обнал
+                        - обналич
+                        - телеграм
+                        - "в лс"
+                        - пиши
+                      stems:
+                        - commission
+                        - percent
+                        - cash
+                        - money
+                        - transfer
+                        - crypto
+                        - telegram
+                        - whatsapp
+                        - вознагражд
+                        - процент
+                        - оплат
+                        - доход
+                        - перевод
+                        - обнал
+                        - обналич
+                        - телеграм
+                        - пиш
+                      min: 1
+        - not:
+            - regex: *scam_safe_context

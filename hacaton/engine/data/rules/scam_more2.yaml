@@ -1,0 +1,458 @@
+version: 2
+category: SCAM
+x_GUARD: &scam_safe_context |-
+  (?x)(?:
+  \bhow\s+to\s+(?:recognize|spot|identify|avoid|report|protect|tell|check|verify|confirm|update|restore|unlock|activate|enter|pay|transfer|find|change|reset|open|block|unblock|set\s+up)\b|
+  \b(?:recognize|spot|report|avoid|prevent|detect)\s+(?:a\s+|an\s+|the\s+)?(?:phishing|scam|scams|fraud|attack|attempt)\b|
+  \b(?:guide|tutorial|instructions?|step-by-step|faq|support\s+article)\b|
+  \b(?:bank|police|fbi|consumer|phishing|official|government)\s+(?:warning|alert)\b|
+  \b(?:warning|alert)\s+(?:about|against|over|on)\s+(?:phishing|scams?|fraud)\b|
+  \b(?:phishing|scam|fraud)\s+(?:awareness|prevention|protection|education|report|checker|guide|tips?|examples?|signs?|red\s+flags?)\b|
+  \b(?:red\s+flags?|signs?\s+of|tips?\s+(?:to|for)\s+(?:avoid|spot|recognize)|examples?\s+of|guide\s+to)\b|
+  \b(?:news|article|blog\s+post|report\s+(?:says|shows|finds)|study\s+(?:says|shows|finds)|researchers\s+(?:say|warn|found)|according\s+to)\b|
+  \b(?:never|do\s+not|don'?t|dont)\s+(?:share|give|send|reveal|disclose|provide|tell|enter|type|forward)\s+(?:\w+\s+){0,5}(?:password|passcode|code|otp|pin|cvv|cvc|card\s+(?:number|details)|bank\s+details|seed\s+phrase|private\s+key|credentials?|2fa)\b|
+  \b(?:never|do\s+not|don'?t|dont)\s+(?:pay|send\s+money|transfer\s+money|transfer|wire|buy\s+gift\s+cards?|purchase\s+gift\s+cards?)\b|
+  \b(?:never|do\s+not|don'?t)\s+(?:click|open|follow)\s+(?:links?|attachments?|urls?)\b|
+  \b(?:never|do\s+not|don'?t)\s+(?:install|download|give|grant)\s+(?:remote\s+access|anydesk|teamviewer|access)\b|
+  \b(?:never|do\s+not|don'?t)\s+(?:trust|believe|reply|respond)\b|
+  \b(?:i|we)\s+(?:received|got|saw|found|noticed)\s+(?:a\s+)?(?:suspicious|phishing|scam|fake|weird|strange)\b|
+  \b(?:is|looks|seems)\s+(?:like\s+)?(?:a\s+)?(?:phishing|scam|fraud|legit|fake|real)\b|
+  \b(?:legit|real)\s+or\s+(?:scam|fake)\b|
+  \bwhat\s+should\s+i\s+do\b|\bshould\s+i\s+(?:click|trust|reply|share|pay|send|give|donate|invest)\b|
+  \bhas\s+anyone\s+(?:seen|got|received|tried|used)\b|\banyone\s+know\s+if\b|
+  \b(?:this|that)\s+is\s+(?:a\s+)?(?:scam|phishing|fraud|fake)\b|
+  \bhow\s+do\s+i\s+(?:know|verify|tell|check|protect|report)\b|
+  \b(?:my|our)\s+bank\s+(?:sent|warned|says|told)\b|
+  \b(?:if\s+necessary|when\s+necessary|if\s+needed)\b|
+  (?:^|[.!?]\s*)(?:how|where|when|why|what|who|which|is|are|was|were|can|could|should|would|do|does|did|has|have)\b[^.?!]{0,160}\?|
+  (?:как\s+(?:распознать|понять|выявить|отличить|защититься|не\s+стать|проверить|зайти|войти|подтвердить|обновить|восстановить|разблокировать|активировать|получить|оформить|оплатить|перевести|найти|посмотреть|узнать|изменить|сменить|подключить|отключить|удалить|отвязать|привязать|подать|заказать)|признак(?:и|ов)\s+(?:мошеннич|фишинг|обман|скам)|памятк|кибербезопасн|информационн\w*\s+безопасн|правил\w*\s+безопасн|техник\w*\s+безопасн|пошагов|руководств|подсказк|новост|стать[яиюе]|расследован|репортаж|обзор|совет(?:ы|ует)|рекоменд|объяснил|рассказал|разобрал|пример\s+схем|схем[аы]\s+мошеннич|мошенническ\w*\s+схем|это\s+(?:мошенничеств|развод|фишинг|скам|обман)|как\s+работает\s+схем|будьте\s+(?:бдительн|осторожн|внимательн)|осторожно[,:]|остерегайтесь|опасайтесь|при\s+необходимости|в\s+случае\s+необходимости|не\s+верьте|не\s+попадитесь|не\s+попасться|не\s+доверяйте|не\s+отвечайте|не\s+реагируйте|не\s+соглашайтесь|не\s+разговаривайте|не\s+общайтесь|не\s+связывайтесь|кто\s+сталкивался|кто\s+знает|подскажите|посоветуйте|что\s+делать|стоит\s+ли|можно\s+ли|похоже\s+на|является\s+ли|мне\s+прислали|мне\s+пришло|мне\s+написал|мне\s+звонил|мне\s+звонили|нам\s+звонил|пожаловал|обсуждают|(?:никогда\s+не|не|ни\s+в\s+коем\s+случае\s+не)\s+(?:сообщайте|сообщай|передавайте|передавай|отправляйте|отправляй|вводите|вводи|называйте|называй|диктуйте|диктуй|переводите|переводи|платите|плати|оплачивайте|оплачивай|переходите|переходи|открывайте|открывай|делитесь|делись|кликайте|кликай|нажимайте|нажимай|верьте|верь)(?:\s+(?:его|их|это|эту|этот|данные|код|пароль|пин|cvv|деньги|средства|счет|счёт|карт\w*|ссылк\w*|смс|никому|ничего))?|никогда\s+не\s+(?:просят|просит|просим|спрашивают|спрашивает|запрашивают|запрашивает|требуют|требует|присылают|присылает|звонят|пишут|сообщают|предлагают)|(?:мошенник|злоумышлен|аферист|скамер)\w*\s+(?:звонят|звонит|пишут|пишет|представля\w*|просят|просит|требуют|требует|убеждают|убеждает|обманывают|обманывает|используют|использует|действуют|действует|могут|может|часто|обычно|активно|массово|рассылают|рассылает|создают|создает|подделывают|подделывает|выдают|выдает|называют|называет|ссылаются|ссылается|похищают|похищает|списывают|списывает|оформляют|оформляет|получают|получает|перехватывают|знают|смогут|оказываются|оказывается|под\s+видом)|(?:оказал\w*|оказаться|оказался|оказалась|оказались|представля\w*|представил\w*|выдал\w*|выдают|называют)\s+(?:\w+\s+){0,4}(?:мошенник|злоумышлен)|(?:схем[аы]|уловк|при[её]м|метод)\s+(?:мошенник|злоумышлен|обман)|kak\s+(?:raspoznat|ponyat|vyyavit|otlichit|zashchititsya|ne\s+stat|proverit|zayti|voyti|podtverdit|obnovit|vosstanovit|razblokirovat|aktivirovat|poluchit|oformit|oplatit|perevesti|nayti|posmotret|uznat|izmenit|smenit|podklyuchit|otklyuchit|udalit|otvyazat|privyazat|podat|zakazat)|kak\s+raspoznat|kak\s+ponyat|kak\s+ne\s+stat|priznak|pamyatk|kiberbezopasn|novost|statya|state|rassledovan|reportyazh|obzor|sovet|rekomend|obyasnil|rasskazal|razobral|moshennichesk|skhema\s+moshennichestv|eto\s+(?:moshennichestvo|razvod|fishing|skam|obman)|kak\s+rabotaet\s+skhema|budte\s+(?:bditelny|ostorozhny|vnimatelny)|ostorozhno|osteregaytes|opasaytes|pri\s+neobkhodimosti|v\s+sluchae\s+neobkhodimosti|nikogda\s+ne\s+(?:soobshch|perevod|otpravlyay|vvod|nazyvay|diktuy|plat|oplach|perekhod|otkryvay|klikay|delis|very)|ne\s+(?:veryte|doverayte|otvechayte|reagiruyte|soglaslaysya|razgovarivayte|obshchaytes|svyazyvaytes)|ne\s+(?:soobshchayte|soobshchay|perevodite|perevodi|otpravlyayte|otpravlyay|vvodite|vvodi|nazyvayte|nazyvay|diktuyte|diktuy|platite|plati|oplachivayte|oplachivay|perekhodite|perekhodi|otkryvayte|otkryvay|klikayte|klikay|nazhimayte|nazhimay|delites|delis)(?:\s+(?:\w+\s+){0,3}(?:kod|parol|pin|cvv|dannye|kart|sms|rekvizit|fraz|klyuch|dengi|deneg|sredstv|summ|schet|ssylk))?|nikogda\s+ne\s+(?:prosyat|prosit|sprashivayut|zaprashivayut|trebuyut|prisylayut|pishut|soobshchayut|predlagayut)|(?:moshennik|zloumyshlenn|aferist|skamer)\w*(?:om|i|y|a|u)?\s+(?:zvonyat|zvonit|pishut|pishet|predstavlyay|prosyat|prosit|trebuyut|trebuet|ubezhdayut|obmanyvayut|ispolzuyut|deystvuyut|mogut|mozhet|chastov|obychno|rassylayut|sozdayut|poddelyvayut|vydaut|nazyvayut|ssylayutsya|pokhishchayut|spisyvayut|poluchayut|znayut|smogut)|mne\s+(?:prislali|prishlo|napisal|zvonil|zvonili)|nam\s+zvonil|pozhaloval|obsuzhdayut|(?:^|[.!?]\s*)(?:как|где|что|почему|зачем|когда|сколько|можно\s+ли|стоит\s+ли|подскажите|посоветуйте|интересно|объясните|а\s+можно|а\s+что|а\s+как|а\s+если)(?=\s|$)|(?:^|[.!?]\s*)(?:kak|gde|chto|pochemu|zachem|kogda|skolko|mozhno\s+li|stoit\s+li|podskazhite|posovetuyte|interesno|obyasnite)(?=\s|$)
+  \bо\s+необходимости\b|
+  \bнет\s+необходимости\b|
+  \b(?:уведомлени\w*|сообщени\w*|письм\w*|информаци\w*)\s+о\s+необходимости\b|
+  \bпредставил\w*ся\s+(?:\w+\s+){0,5}(?:сотрудник|банк|полиц|служб|госуслуг|мошенник)|
+  \b(?:знайте|помните|запомните)[,:]|
+  \bpredstavilsya\s+(?:\w+\s+){0,5}(?:sotrudnik|bank|polic|sluzhb|gosuslug|moshennik)|
+  \b(?:купил|купила|купили|приобр[её]л|приобр[её]ла|оплатил|оплатила|доставили|доставлен|доставлена|i\s+bought|i\s+purchased|arrived\s+today|delivered\s+today|order\s+arrived|order\s+was\s+delivered)\b
+  ))
+
+rules:
+  - id: scam_investment_extra
+    category: SCAM
+    title: "Инвестиции или крипта с гарантированным доходом"
+    score: 64
+    explain: "Обещание сверхдохода, иксов или гарантированной прибыли в инвестициях, крипте или трейдинге."
+    match:
+      all:
+        - any:
+            - "инвестиции"
+            - "инвестировать"
+            - "инвестиционный"
+            - "трейдинг"
+            - "трейдер"
+            - "криптовалюта"
+            - "крипта"
+            - "биткоин"
+            - "bitcoin"
+            - "usdt"
+            - "пассивный доход"
+            - "доходность"
+            - "прибыль"
+            - "приумножить"
+            - "удвоить"
+            - "умножить деньги"
+            - "p2p"
+            - "арбитраж"
+            - "брокер"
+            - "торговый робот"
+            - "крипто-бот"
+            - "майнинг"
+            - "облачный майнинг"
+            - "сигналы"
+        - any:
+            - "гарантированн*"
+            - "гарантия"
+            - "без риска"
+            - "300%"
+            - "500%"
+            - "1000%"
+            - "200%"
+            - "x2"
+            - "x5"
+            - "x10"
+            - "x100"
+            - "иксы"
+            - "икс"
+            - "в месяц"
+            - "за неделю"
+            - "за месяц"
+            - "за день"
+            - "в день"
+            - "пассивный доход"
+            - "без вложений"
+            - "с нуля"
+            - "минимальный депозит"
+            - "минимальная сумма"
+            - "личный менеджер"
+            - "наставник"
+            - "обучение"
+            - "пошагово"
+            - "торговый робот"
+            - "крипто-бот"
+            - "выплаты каждый день"
+            - "выплаты ежедневно"
+            - "доход гарантирован"
+            - "прибыль гарантирована"
+            - "стабильный доход"
+            - "сверхдоход"
+            - "супердоход"
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_fake_job_extra
+    category: SCAM
+    title: "Фейковая работа с оплатой взноса или обучения"
+    score: 64
+    explain: "Предложение работы или обучения с требованием заранее оплатить взнос, залог, материалы или страховку."
+    match:
+      all:
+        - any:
+            - "работа"
+            - "вакансия"
+            - "подработка"
+            - "заработок"
+            - "доход"
+            - "зарплата"
+            - "трудоустройство"
+            - "стажировка"
+            - "обучение"
+            - "курс"
+            - "профессия"
+            - "онлайн-заработок"
+            - "удаленная работа"
+            - "работа на дому"
+        - any:
+            - "взнос"
+            - "залог"
+            - "предоплата"
+            - "страховка"
+            - "материалы"
+            - "экипировка"
+            - "депозит"
+            - "регистрационный"
+            - "вступительный"
+            - "оплата за"
+            - "плата за"
+            - "оплатите"
+            - "оплатить"
+            - "внесите"
+            - "переведите"
+            - "реквизиты"
+            - "номер карты"
+            - "данные карты"
+            - "безопасный счет"
+            - "безопасный счёт"
+            - "комиссия"
+            - "сбор"
+            - "пошлина"
+            - "налог"
+        - any:
+            - "за трудоустройство"
+            - "за обучение"
+            - "перед началом"
+            - "гарантированно"
+            - "высокий доход"
+            - "большой доход"
+            - "удаленно"
+            - "удалённо"
+            - "на дому"
+            - "без опыта"
+            - "сразу"
+            - "срочно"
+            - "под ключ"
+            - "наставник"
+            - "куратор"
+            - "сопровождение"
+            - "оформление"
+            - "от 100к"
+            - "от 200к"
+            - "от 300к"
+            - "в день"
+            - "ежедневные выплаты"
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_romance_extra
+    category: SCAM
+    title: "Романтическое знакомство с просьбой о деньгах"
+    score: 62
+    explain: "Онлайн-знакомство или романтическая история с последующей просьбой перевести деньги, вложить средства или оплатить посылку."
+    match:
+      all:
+        - any:
+            - "познакомился"
+            - "познакомилась"
+            - "познакомиться"
+            - "одинокая"
+            - "одинокий"
+            - "ищу серьезные"
+            - "ищу серьёзные"
+            - "иностранный"
+            - "военный"
+            - "врач"
+            - "инженер"
+            - "летчик"
+            - "пилот"
+            - "американский"
+            - "итальянский"
+            - "турецкий"
+            - "онлайн-знакомство"
+            - "сайт знакомств"
+            - "dating"
+            - "вдова"
+            - "вдовец"
+            - "сирота"
+        - any:
+            - "инвестиции"
+            - "крипта"
+            - "трейдинг"
+            - "доход"
+            - "заработать"
+            - "помогу заработать"
+            - "научу"
+            - "платформа"
+            - "брокер"
+            - "кошелек"
+            - "кошелёк"
+            - "деньги"
+            - "перевод"
+            - "посылка"
+            - "подарок"
+            - "банк"
+            - "счет"
+            - "счёт"
+            - "карта"
+            - "заблокировали"
+            - "проблемы"
+            - "нужны деньги"
+            - "срочно"
+        - any:
+            - "переведи"
+            - "переведите"
+            - "помоги"
+            - "помогите"
+            - "одолжи"
+            - "займи"
+            - "оплати"
+            - "оплатите"
+            - "получи"
+            - "получите"
+            - "пришли"
+            - "отправь"
+            - "пиши"
+            - "напиши"
+            - "в лс"
+            - "телеграм"
+            - "whatsapp"
+            - "ватсап"
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_charity_extra
+    category: SCAM
+    title: "Подозрительный срочный сбор или благотворительность"
+    score: 56
+    explain: "Просьба срочно перевести деньги на лечение, операцию или животных с давлением срочностью и реквизитами."
+    match:
+      all:
+        - triggers:
+            window: 15
+            min_weight: 4
+            ignore_negated: true
+            negation_window: 3
+            groups:
+              - weight: 2
+                any:
+                  - "помогите"
+                  - "помочь"
+                  - "срочный сбор"
+                  - "пожертвование"
+                  - "пожертвовать"
+                  - "благотворительность"
+                  - "лечение"
+                  - "операция"
+                  - "ребенок"
+                  - "ребёнок"
+                  - "больной"
+                  - "приют"
+                  - "животные"
+                  - "корм"
+                  - "на лечение"
+                  - "на операцию"
+                  - "на еду"
+                  - "на билет"
+                  - "на лекарства"
+                  - "на корм"
+                  - "помогите чем можете"
+              - weight: 2
+                any:
+                  - "перевести"
+                  - "переведите"
+                  - "переведи"
+                  - "скиньте"
+                  - "перешлите"
+                  - "реквизиты"
+                  - "на карту"
+                  - "номер карты"
+                  - "сбербанк"
+                  - "телеграм"
+                  - "whatsapp"
+                  - "ватсап"
+                  - "любая сумма"
+                  - "даже 100 рублей"
+              - weight: 1.5
+                any:
+                  - "срочно"
+                  - "сегодня"
+                  - "последний шанс"
+                  - "умоляю"
+                  - "не хватает"
+                  - "осталось"
+                  - "прямо сейчас"
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_blackmail_extra
+    category: SCAM
+    title: "Шантаж личными материалами или доступом"
+    score: 82
+    explain: "Угроза опубликовать интимные материалы, переписку или использовать доступ к аккаунту ради денег."
+    match:
+      all:
+        - any:
+            - "у меня есть твои"
+            - "у меня твои"
+            - "у меня есть фото"
+            - "у меня есть видео"
+            - "у меня есть переписка"
+            - "у меня есть компромат"
+            - "у меня есть скриншоты"
+            - "у меня есть запись"
+            - "есть твои фото"
+            - "есть твое видео"
+            - "есть твоё видео"
+            - "есть интимные фото"
+            - "есть переписка"
+            - "есть компромат"
+            - "есть доказательства"
+            - "я взломал твой"
+            - "я взломала твой"
+            - "я получил доступ"
+            - "я записал"
+            - "я видел что ты"
+            - "твой аккаунт взломан"
+            - "твоя переписка"
+            - "твои интимные фото"
+            - "твое интимное видео"
+            - "твоё интимное видео"
+            - "интимные фото"
+            - "интимное видео"
+            - "личные фото"
+        - any:
+            - "если не"
+            - "иначе"
+            - "заплати"
+            - "заплатишь"
+            - "переведи"
+            - "переведешь"
+            - "переведёшь"
+            - "скинь деньги"
+            - "пришли деньги"
+            - "перевод"
+            - "оплати"
+            - "оплатишь"
+            - "купи"
+            - "крипта"
+            - "usdt"
+            - "биткоин"
+            - "bitcoin"
+            - "руб"
+            - "деньги"
+            - "сумма"
+            - "выкуп"
+        - any:
+            - "опубликую"
+            - "разошлю"
+            - "отправлю"
+            - "выложу"
+            - "расскажу"
+            - "покажу"
+            - "солью"
+            - "слить"
+            - "удалю"
+            - "уничтожу"
+            - "заблокирую"
+            - "шантаж"
+            - "никому не говори"
+            - "срок"
+            - "24 часа"
+            - "48 часов"
+            - "иначе"
+            - "пожалеешь"
+        - not:
+            - regex: *scam_safe_context
+
+  - id: scam_loan_extra
+    category: SCAM
+    title: "Кредит или займ с предварительной оплатой"
+    score: 64
+    explain: "Обещание одобренного кредита или займа с требованием оплатить страховку, комиссию, взнос или пошлину."
+    match:
+      all:
+        - any:
+            - "кредит"
+            - "займ"
+            - "заем"
+            - "микрозайм"
+            - "рассрочка"
+            - "деньги до зарплаты"
+            - "денежные средства"
+            - "финансирование"
+            - "кредитная карта"
+        - any:
+            - "одобрен"
+            - "одобрили"
+            - "одобрена"
+            - "предварительно одобрен"
+            - "без отказа"
+            - "без проверок"
+            - "без справок"
+            - "безработным"
+            - "пенсионерам"
+            - "студентам"
+            - "по паспорту"
+            - "с плохой кредитной историей"
+            - "всем"
+            - "гарантированно"
+        - any:
+            - "оплатите"
+            - "оплатить"
+            - "страховка"
+            - "комиссия"
+            - "взнос"
+            - "предоплата"
+            - "залог"
+            - "пошлина"
+            - "переведите"
+            - "внесите"
+            - "подтвердите"
+            - "позвоните"
+            - "перейдите по ссылке"
+            - "номер карты"
+            - "данные карты"
+            - "реквизиты"
+            - "срочно"
+            - "пиши"
+            - "в лс"
+            - "телеграм"
+        - not:
+            - regex: *scam_safe_context

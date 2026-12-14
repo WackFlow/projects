@@ -9,7 +9,6 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache.base import Cache, get_cache
-from app.config import get_settings
 from app.core.events import CheckRequest, CheckResponse
 from app.pipeline.analyzer import analyze_l1
 from app.pipeline.base import (
@@ -24,7 +23,6 @@ from app.pipeline.base import (
 )
 from app.pipeline.lists import LinkLists, load_link_lists
 from app.pipeline.normalize import normalize_text
-from app.services.link_intel import expand_shorteners
 from app.services.llm_client import JudgeDecision, judge_message
 from app.services.settings import get_blacklist_values, get_llm_config
 
@@ -81,7 +79,6 @@ async def analyze_text(
 ) -> AnalysisOutcome:
     started = time.perf_counter()
     cache = cache or get_cache()
-    settings = get_settings()
     trace: dict[str, Any] = {"L0": {"normalized_empty": not bool(normalize_text(text))}}
     if not text.strip():
         verdict = aggregate([], review_threshold=review_threshold, block_threshold=block_threshold)
@@ -102,16 +99,10 @@ async def analyze_text(
     extra_channels = await get_blacklist_values(
         session, org_id=org_id, network_id=network_id, kinds=("channel",)
     )
-    expanded_urls = urls
-    if urls and settings.rate_limit_api_key_per_minute > 0:
-        expanded = await expand_shorteners(urls, cache)
-        if expanded:
-            expanded_urls = (*urls, *expanded)
-
     l1 = analyze_l1(
         AnalysisInput(
             text=text,
-            urls=expanded_urls,
+            urls=urls,
             custom_rules_text=custom_rules_text,
             stop_words=stop_words or [],
         ),

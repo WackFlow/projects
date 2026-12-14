@@ -1,0 +1,487 @@
+version: 2
+category: PHISHING
+x_GUARD: &phish_safe_context |-
+  (?x)(?:
+  \bhow\s+to\s+(?:recognize|spot|identify|avoid|report|protect|tell|check|verify|confirm|update|restore|unlock|activate|enter|pay|transfer|find|change|reset|open|block|unblock|set\s+up)\b|
+  \b(?:recognize|spot|report|avoid|prevent|detect)\s+(?:a\s+|an\s+|the\s+)?(?:phishing|scam|scams|fraud|attack|attempt)\b|
+  \b(?:guide|tutorial|instructions?|step-by-step|faq|support\s+article)\b|
+  \b(?:bank|police|fbi|consumer|phishing|official|government)\s+(?:warning|alert)\b|
+  \b(?:warning|alert)\s+(?:about|against|over|on)\s+(?:phishing|scams?|fraud)\b|
+  \b(?:phishing|scam|fraud)\s+(?:awareness|prevention|protection|education|report|checker|guide|tips?|examples?|signs?|red\s+flags?)\b|
+  \b(?:red\s+flags?|signs?\s+of|tips?\s+(?:to|for)\s+(?:avoid|spot|recognize)|examples?\s+of|guide\s+to)\b|
+  \b(?:news|article|blog\s+post|report\s+(?:says|shows|finds)|study\s+(?:says|shows|finds)|researchers\s+(?:say|warn|found)|according\s+to)\b|
+  \b(?:never|do\s+not|don'?t|dont)\s+(?:share|give|send|reveal|disclose|provide|tell|enter|type|forward)\s+(?:\w+\s+){0,5}(?:password|passcode|code|otp|pin|cvv|cvc|card\s+(?:number|details)|bank\s+details|seed\s+phrase|private\s+key|credentials?|2fa)\b|
+  \b(?:never|do\s+not|don'?t|dont)\s+(?:pay|send\s+money|transfer\s+money|transfer|wire|buy\s+gift\s+cards?|purchase\s+gift\s+cards?)\b|
+  \b(?:never|do\s+not|don'?t)\s+(?:click|open|follow)\s+(?:links?|attachments?|urls?)\b|
+  \b(?:never|do\s+not|don'?t)\s+(?:install|download|give|grant)\s+(?:remote\s+access|anydesk|teamviewer|access)\b|
+  \b(?:never|do\s+not|don'?t)\s+(?:trust|believe|reply|respond)\b|
+  \b(?:i|we)\s+(?:received|got|saw|found|noticed)\s+(?:a\s+)?(?:suspicious|phishing|scam|fake|weird|strange)\b|
+  \b(?:is|looks|seems)\s+(?:like\s+)?(?:a\s+)?(?:phishing|scam|fraud|legit|fake|real)\b|
+  \b(?:legit|real)\s+or\s+(?:scam|fake)\b|
+  \bwhat\s+should\s+i\s+do\b|\bshould\s+i\s+(?:click|trust|reply|share|pay|send|give|donate|invest)\b|
+  \bhas\s+anyone\s+(?:seen|got|received|tried|used)\b|\banyone\s+know\s+if\b|
+  \b(?:this|that)\s+is\s+(?:a\s+)?(?:scam|phishing|fraud|fake)\b|
+  \bhow\s+do\s+i\s+(?:know|verify|tell|check|protect|report)\b|
+  \b(?:my|our)\s+bank\s+(?:sent|warned|says|told)\b|
+  \b(?:if\s+necessary|when\s+necessary|if\s+needed)\b|
+  (?:^|[.!?]\s*)(?:how|where|when|why|what|who|which|is|are|was|were|can|could|should|would|do|does|did|has|have)\b[^.?!]{0,160}\?|
+  (?:как\s+(?:распознать|понять|выявить|отличить|защититься|не\s+стать|проверить|зайти|войти|подтвердить|обновить|восстановить|разблокировать|активировать|получить|оформить|оплатить|перевести|найти|посмотреть|узнать|изменить|сменить|подключить|отключить|удалить|отвязать|привязать|подать|заказать)|признак(?:и|ов)\s+(?:мошеннич|фишинг|обман|скам)|памятк|кибербезопасн|информационн\w*\s+безопасн|правил\w*\s+безопасн|техник\w*\s+безопасн|пошагов|руководств|подсказк|новост|стать[яиюе]|расследован|репортаж|обзор|совет(?:ы|ует)|рекоменд|объяснил|рассказал|разобрал|пример\s+схем|схем[аы]\s+мошеннич|мошенническ\w*\s+схем|это\s+(?:мошенничеств|развод|фишинг|скам|обман)|как\s+работает\s+схем|будьте\s+(?:бдительн|осторожн|внимательн)|осторожно[,:]|остерегайтесь|опасайтесь|при\s+необходимости|в\s+случае\s+необходимости|не\s+верьте|не\s+попадитесь|не\s+попасться|не\s+доверяйте|не\s+отвечайте|не\s+реагируйте|не\s+соглашайтесь|не\s+разговаривайте|не\s+общайтесь|не\s+связывайтесь|кто\s+сталкивался|кто\s+знает|подскажите|посоветуйте|что\s+делать|стоит\s+ли|можно\s+ли|похоже\s+на|является\s+ли|мне\s+прислали|мне\s+пришло|мне\s+написал|мне\s+звонил|мне\s+звонили|нам\s+звонил|пожаловал|обсуждают|(?:никогда\s+не|не|ни\s+в\s+коем\s+случае\s+не)\s+(?:сообщайте|сообщай|передавайте|передавай|отправляйте|отправляй|вводите|вводи|называйте|называй|диктуйте|диктуй|переводите|переводи|платите|плати|оплачивайте|оплачивай|переходите|переходи|открывайте|открывай|делитесь|делись|кликайте|кликай|нажимайте|нажимай|верьте|верь)(?:\s+(?:его|их|это|эту|этот|данные|код|пароль|пин|cvv|деньги|средства|счет|счёт|карт\w*|ссылк\w*|смс|никому|ничего))?|никогда\s+не\s+(?:просят|просит|просим|спрашивают|спрашивает|запрашивают|запрашивает|требуют|требует|присылают|присылает|звонят|пишут|сообщают|предлагают)|(?:мошенник|злоумышлен|аферист|скамер)\w*\s+(?:звонят|звонит|пишут|пишет|представля\w*|просят|просит|требуют|требует|убеждают|убеждает|обманывают|обманывает|используют|использует|действуют|действует|могут|может|часто|обычно|активно|массово|рассылают|рассылает|создают|создает|подделывают|подделывает|выдают|выдает|называют|называет|ссылаются|ссылается|похищают|похищает|списывают|списывает|оформляют|оформляет|получают|получает|перехватывают|знают|смогут|оказываются|оказывается|под\s+видом)|(?:оказал\w*|оказаться|оказался|оказалась|оказались|представля\w*|представил\w*|выдал\w*|выдают|называют)\s+(?:\w+\s+){0,4}(?:мошенник|злоумышлен)|(?:схем[аы]|уловк|при[её]м|метод)\s+(?:мошенник|злоумышлен|обман)|kak\s+(?:raspoznat|ponyat|vyyavit|otlichit|zashchititsya|ne\s+stat|proverit|zayti|voyti|podtverdit|obnovit|vosstanovit|razblokirovat|aktivirovat|poluchit|oformit|oplatit|perevesti|nayti|posmotret|uznat|izmenit|smenit|podklyuchit|otklyuchit|udalit|otvyazat|privyazat|podat|zakazat)|kak\s+raspoznat|kak\s+ponyat|kak\s+ne\s+stat|priznak|pamyatk|kiberbezopasn|novost|statya|state|rassledovan|reportyazh|obzor|sovet|rekomend|obyasnil|rasskazal|razobral|moshennichesk|skhema\s+moshennichestv|eto\s+(?:moshennichestvo|razvod|fishing|skam|obman)|kak\s+rabotaet\s+skhema|budte\s+(?:bditelny|ostorozhny|vnimatelny)|ostorozhno|osteregaytes|opasaytes|pri\s+neobkhodimosti|v\s+sluchae\s+neobkhodimosti|nikogda\s+ne\s+(?:soobshch|perevod|otpravlyay|vvod|nazyvay|diktuy|plat|oplach|perekhod|otkryvay|klikay|delis|very)|ne\s+(?:veryte|doverayte|otvechayte|reagiruyte|soglaslaysya|razgovarivayte|obshchaytes|svyazyvaytes)|ne\s+(?:soobshchayte|soobshchay|perevodite|perevodi|otpravlyayte|otpravlyay|vvodite|vvodi|nazyvayte|nazyvay|diktuyte|diktuy|platite|plati|oplachivayte|oplachivay|perekhodite|perekhodi|otkryvayte|otkryvay|klikayte|klikay|nazhimayte|nazhimay|delites|delis)(?:\s+(?:\w+\s+){0,3}(?:kod|parol|pin|cvv|dannye|kart|sms|rekvizit|fraz|klyuch|dengi|deneg|sredstv|summ|schet|ssylk))?|nikogda\s+ne\s+(?:prosyat|prosit|sprashivayut|zaprashivayut|trebuyut|prisylayut|pishut|soobshchayut|predlagayut)|(?:moshennik|zloumyshlenn|aferist|skamer)\w*(?:om|i|y|a|u)?\s+(?:zvonyat|zvonit|pishut|pishet|predstavlyay|prosyat|prosit|trebuyut|trebuet|ubezhdayut|obmanyvayut|ispolzuyut|deystvuyut|mogut|mozhet|chastov|obychno|rassylayut|sozdayut|poddelyvayut|vydaut|nazyvayut|ssylayutsya|pokhishchayut|spisyvayut|poluchayut|znayut|smogut)|mne\s+(?:prislali|prishlo|napisal|zvonil|zvonili)|nam\s+zvonil|pozhaloval|obsuzhdayut|(?:^|[.!?]\s*)(?:как|где|что|почему|зачем|когда|сколько|можно\s+ли|стоит\s+ли|подскажите|посоветуйте|интересно|объясните|а\s+можно|а\s+что|а\s+как|а\s+если)(?=\s|$)|(?:^|[.!?]\s*)(?:kak|gde|chto|pochemu|zachem|kogda|skolko|mozhno\s+li|stoit\s+li|podskazhite|posovetuyte|interesno|obyasnite)(?=\s|$)
+  \bо\s+необходимости\b|
+  \bнет\s+необходимости\b|
+  \b(?:уведомлени\w*|сообщени\w*|письм\w*|информаци\w*)\s+о\s+необходимости\b|
+  \bпредставил\w*ся\s+(?:\w+\s+){0,5}(?:сотрудник|банк|полиц|служб|госуслуг|мошенник)|
+  \b(?:знайте|помните|запомните)[,:]|
+  \bpredstavilsya\s+(?:\w+\s+){0,5}(?:sotrudnik|bank|polic|sluzhb|gosuslug|moshennik)|
+  \b(?:купил|купила|купили|приобр[её]л|приобр[её]ла|оплатил|оплатила|доставили|доставлен|доставлена|i\s+bought|i\s+purchased|arrived\s+today|delivered\s+today|order\s+arrived|order\s+was\s+delivered)\b
+  ))
+
+rules:
+  - id: phish_credential_request
+    category: PHISHING
+    title: "Запрос кода подтверждения или платёжных данных"
+    score: 86
+    explain: "Сообщение побуждает выдать код подтверждения, пароль или платёжные/паспортные данные."
+    match:
+      all:
+        - any:
+            - "код из смс"
+            - "код из смс-сообщения"
+            - "смс-код"
+            - "код подтверждения"
+            - "проверочный код"
+            - "одноразовый код"
+            - "код безопасности"
+            - "код для входа"
+            - "пароль от"
+            - "логин и пароль"
+            - "логин, пароль"
+            - "пин-код"
+            - "cvv"
+            - "cvc"
+            - "данные карты"
+            - "номер карты"
+            - "срок действия карты"
+            - "паспортные данные"
+            - "серия и номер паспорта"
+            - "данные паспорта"
+            - "коды восстановления"
+            - "резервные коды"
+        - any:
+            - "сообщи"
+            - "сообщите"
+            - "скажи"
+            - "скажите"
+            - "назови"
+            - "назовите"
+            - "отправь"
+            - "отправьте"
+            - "пришли"
+            - "пришлите"
+            - "скинь"
+            - "скиньте"
+            - "продиктуй"
+            - "продиктуйте"
+            - "введи"
+            - "введите"
+            - "подтверди"
+            - "подтвердите"
+            - "укажи"
+            - "укажите"
+            - "перешли"
+            - "перешлите"
+        - not:
+            - regex: *phish_safe_context
+
+  - id: phish_bank_security_code
+    category: PHISHING
+    title: "Служба безопасности банка запрашивает код"
+    score: 86
+    explain: "Представление сотрудником банка в сочетании с запросом кода из СМС — классический фишинг."
+    match:
+      all:
+        - any:
+            - "служба безопасности"
+            - "безопасность банка"
+            - "сотрудник банка"
+            - "представитель банка"
+            - "оператор банка"
+            - "работник банка"
+        - any:
+            - "код из смс"
+            - "код подтверждения"
+            - "смс-код"
+            - "одноразовый код"
+            - "проверочный код"
+        - any:
+            - "сообщи"
+            - "сообщите"
+            - "назови"
+            - "назовите"
+            - "продиктуй"
+            - "продиктуйте"
+            - "скажи"
+            - "скажите"
+            - "отправь"
+            - "отправьте"
+            - "введи"
+            - "введите"
+            - "пришли"
+            - "пришлите"
+        - not:
+            - regex: *phish_safe_context
+
+  - id: phish_two_factor_codes
+    category: PHISHING
+    title: "Запрос кодов двухфакторной аутентификации"
+    score: 88
+    explain: "Запрос кодов 2FA или резервных кодов используется для захвата аккаунта."
+    match:
+      all:
+        - any:
+            - "двухфакторная"
+            - "двухфакторную"
+            - "2fa"
+            - "двухэтапная"
+            - "двухэтапную"
+            - "резервные коды"
+            - "коды восстановления"
+        - any:
+            - "сообщи"
+            - "сообщите"
+            - "отправь"
+            - "отправьте"
+            - "скинь"
+            - "скиньте"
+            - "введи"
+            - "введите"
+            - "пришли"
+            - "пришлите"
+            - "назови"
+            - "назовите"
+            - "продиктуй"
+            - "продиктуйте"
+        - not:
+            - regex: *phish_safe_context
+
+  - id: phish_account_blocked
+    category: PHISHING
+    title: "Блокировка аккаунта с требованием подтвердить данные"
+    score: 78
+    explain: "Сообщение о блокировке аккаунта с требованием срочно подтвердить данные или перейти по ссылке."
+    match:
+      all:
+        - any:
+            - "аккаунт"
+            - "профиль"
+            - "страница"
+            - "подписка"
+            - "кошелек"
+            - "доступ"
+            - "госуслуг*"
+            - "телеграм*"
+            - "telegram*"
+            - "вконтакте"
+            - "vk*"
+            - "почта"
+            - "банковский счет"
+            - "карта"
+        - any:
+            - "заблокирован"
+            - "заблокировали"
+            - "заблокирована"
+            - "приостановлен"
+            - "приостановлена"
+            - "ограничен"
+            - "ограничена"
+            - "будет удален"
+            - "будет удалена"
+            - "деактивирован"
+            - "взломан"
+            - "взломана"
+            - "потерян доступ"
+            - "заморожен"
+            - "заморожена"
+        - any:
+            - "подтверди"
+            - "подтвердите"
+            - "подтвердить"
+            - "восстанови"
+            - "восстановите"
+            - "восстановить"
+            - "разблокируй"
+            - "разблокируйте"
+            - "разблокировать"
+            - "верифицируй"
+            - "верифицируйте"
+            - "проверь"
+            - "проверьте"
+            - "обнови"
+            - "обновите"
+            - "обновить"
+            - "войди"
+            - "войдите"
+            - "перейди"
+            - "перейдите"
+            - "перейти"
+            - "введи"
+            - "введите"
+            - "сообщи"
+            - "сообщите"
+        - not:
+            - any:
+                - "icloud"
+                - "айклауд"
+                - "apple id"
+                - "эпл айди"
+                - "iphone"
+                - "айфон"
+                - "apple"
+                - "эпл"
+        - not:
+            - regex: *phish_safe_context
+
+  - id: phish_urgent_verify
+    category: PHISHING
+    title: "Срочное требование подтвердить аккаунт или платёжные данные"
+    score: 74
+    explain: "Искусственная срочность подталкивает жертву подтвердить данные или перейти по ссылке."
+    match:
+      all:
+        - any:
+            - "срочно"
+            - "немедленно"
+            - "в течение 24 часов"
+            - "в течение суток"
+            - "в течение часа"
+            - "до конца дня"
+            - "последнее предупреждение"
+            - "аккаунт будет удален"
+            - "доступ будет ограничен"
+            - "срок действия истек"
+            - "подписка истекает"
+            - "платеж не прошел"
+            - "списание средств"
+            - "иначе"
+        - any:
+            - "аккаунт"
+            - "профиль"
+            - "подписка"
+            - "госуслуг*"
+            - "банк"
+            - "банковский счет"
+            - "банковская карта"
+            - "телеграм*"
+            - "telegram*"
+            - "доступ"
+            - "карта"
+            - "кошелек"
+            - "почта"
+        - any:
+            - "подтверди"
+            - "подтвердите"
+            - "восстанови"
+            - "восстановите"
+            - "разблокируй"
+            - "разблокируйте"
+            - "верифицируй"
+            - "верифицируйте"
+            - "проверь"
+            - "проверьте"
+            - "обнови"
+            - "обновите"
+            - "войди"
+            - "войдите"
+            - "перейди"
+            - "перейдите"
+            - "введи"
+            - "введите"
+            - "сообщи"
+            - "сообщите"
+        - not:
+            - regex: *phish_safe_context
+
+  - id: phish_brand_sensitive_action
+    category: PHISHING
+    title: "Бренд или госсервис требует подтвердить данные"
+    enabled: false
+    score: 80
+    explain: "Упоминание бренда или госсервиса вместе с требованием подтвердить данные, оплатить или перейти по ссылке."
+    match:
+      all:
+        - any:
+            - "госуслуг*"
+            - "сбербанк*"
+            - "сбер"
+            - "сбер онлайн"
+            - "тинькофф*"
+            - "тбанк*"
+            - "альфа-банк*"
+            - "альфабанк*"
+            - "втб*"
+            - "газпромбанк*"
+            - "налог*"
+            - "фнс*"
+            - "мвд*"
+            - "полици*"
+            - "mos*"
+            - "цб*"
+            - "центробанк*"
+            - "ozon*"
+            - "озон*"
+            - "wildberries*"
+            - "вайлдберриз*"
+            - "avito*"
+            - "авито*"
+            - "яндекс*"
+            - "yandex*"
+            - "mail*"
+            - "мейл*"
+            - "телеграм*"
+            - "telegram*"
+            - "вконтакте"
+            - "vk*"
+            - "google*"
+            - "гугл*"
+            - "microsoft*"
+            - "майкрософт*"
+            - "whatsapp*"
+            - "ватсап*"
+            - "steam*"
+            - "стим*"
+            - "discord*"
+            - "дискорд*"
+        - any:
+            - "подтвердите данные"
+            - "подтвердить данные"
+            - "подтвердите личность"
+            - "подтвердить личность"
+            - "введите данные"
+            - "ввести данные"
+            - "введите код"
+            - "ввести код"
+            - "сообщите код"
+            - "сообщить код"
+            - "сообщите данные"
+            - "перейдите по ссылке"
+            - "перейти по ссылке"
+            - "оплатите госпошлину"
+            - "оплатить госпошлину"
+            - "оплатите штраф"
+            - "оплатить штраф"
+            - "оплатите налог"
+            - "оплатить налог"
+            - "оплатите доставку"
+            - "оплатить доставку"
+            - "проверьте задолженность"
+            - "проверить задолженность"
+            - "получите выплату"
+            - "получить выплату"
+            - "получите компенсацию"
+            - "получить компенсацию"
+            - "обновите данные"
+            - "обновить данные"
+            - "ваша карта заблокирована"
+            - "ваш аккаунт заблокирован"
+            - "ваш профиль заблокирован"
+            - "аккаунт будет удален"
+            - "восстановите доступ"
+            - "восстановить доступ"
+            - "подтвердите аккаунт"
+            - "подтвердить аккаунт"
+        - not:
+            - regex: *phish_safe_context
+
+  - id: phish_telegram_account_takeover
+    category: PHISHING
+    title: "Захват аккаунта через код из СМС или звонок"
+    score: 84
+    explain: "Просьба сообщить код, переслать сообщение или подтвердить вход для доступа к аккаунту."
+    match:
+      all:
+        - any:
+            - "телеграм*"
+            - "telegram*"
+            - "ватсап*"
+            - "whatsapp*"
+            - "вконтакте"
+            - "аккаунт"
+            - "номер телефона"
+            - "номер"
+            - "телефон"
+        - any:
+            - "код"
+            - "смс"
+            - "звонок"
+            - "сообщение"
+            - "уведомление"
+        - any:
+            - "сообщите"
+            - "сообщи"
+            - "назовите"
+            - "назови"
+            - "продиктуйте"
+            - "продиктуй"
+            - "перешлите"
+            - "перешли"
+            - "введите"
+            - "введи"
+            - "подтвердите"
+            - "подтверди"
+            - "пришлите"
+            - "пришли"
+            - "отправьте"
+            - "отправь"
+            - "скиньте"
+            - "скинь"
+        - not:
+            - regex: *phish_safe_context
+
+  - id: phish_phishing_report_link
+    category: PHISHING
+    title: "Призыв перейти по ссылке и подтвердить/оплатить"
+    score: 68
+    explain: "Сочетание перехода по внешней ссылке с подтверждением, оплатой или активацией."
+    match:
+      all:
+        - any:
+            - "перейдите"
+            - "переходите"
+            - "перейти"
+            - "зайдите"
+            - "заходите"
+            - "зайди"
+            - "откройте"
+            - "открывайте"
+            - "нажмите"
+            - "жмите"
+            - "жми"
+        - any:
+            - "по ссылке"
+            - "по этой ссылке"
+            - "по указанной ссылке"
+            - "на сайте"
+            - "на сайт"
+            - "на странице"
+            - "на страницу"
+            - "в приложении"
+        - any:
+            - "подтвердить"
+            - "подтвердите"
+            - "восстановить"
+            - "восстановите"
+            - "разблокировать"
+            - "разблокируйте"
+            - "верифицировать"
+            - "верифицируйте"
+            - "получить"
+            - "получите"
+            - "оформить"
+            - "оформите"
+            - "активировать"
+            - "активируйте"
+            - "привязать"
+            - "привяжите"
+            - "обновить"
+            - "обновите"
+        - not:
+            - regex: *phish_safe_context

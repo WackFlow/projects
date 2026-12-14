@@ -1,0 +1,162 @@
+{
+  "generated_at": "2026-12-14T23:41:36.812336+00:00",
+  "review_threshold": 40,
+  "holdout": {
+    "total_rows": 400,
+    "labels": {
+      "malicious": 300,
+      "safe": 100
+    },
+    "sources": [
+      "independent-holdout-v2"
+    ],
+    "overall": {
+      "malicious_total": 300,
+      "malicious_flagged": 271,
+      "malicious_detection_rate": 0.9033,
+      "malicious_expected_category_hits": 262,
+      "malicious_wrong_category_only": 9,
+      "safe_total": 100,
+      "safe_fp": 0,
+      "safe_fp_rate": 0.0,
+      "macro_precision_by_reported_categories": 0.6428,
+      "macro_recall": 0.8733,
+      "macro_f1": 0.7332
+    },
+    "per_category": {
+      "PHISHING": {
+        "total": 60,
+        "predicted": 81,
+        "tp": 59,
+        "fp": 22,
+        "fn": 1,
+        "precision": 0.7284,
+        "recall": 0.9833,
+        "f1": 0.8369
+      },
+      "RECRUITMENT": {
+        "total": 60,
+        "predicted": 97,
+        "tp": 52,
+        "fp": 45,
+        "fn": 8,
+        "precision": 0.5361,
+        "recall": 0.8667,
+        "f1": 0.6624
+      },
+      "SCAM": {
+        "total": 60,
+        "predicted": 97,
+        "tp": 46,
+        "fp": 51,
+        "fn": 14,
+        "precision": 0.4742,
+        "recall": 0.7667,
+        "f1": 0.586
+      },
+      "SPAM": {
+        "total": 60,
+        "predicted": 90,
+        "tp": 57,
+        "fp": 33,
+        "fn": 3,
+        "precision": 0.6333,
+        "recall": 0.95,
+        "f1": 0.76
+      },
+      "TOXICITY": {
+        "total": 60,
+        "predicted": 57,
+        "tp": 48,
+        "fp": 9,
+        "fn": 12,
+        "precision": 0.8421,
+        "recall": 0.8,
+        "f1": 0.8205
+      }
+    },
+    "binary_threat_vs_safe": {
+      "positive_class": "threat",
+      "decision_rule": "verdict.action != allow",
+      "threat_total": 300,
+      "safe_total": 100,
+      "tp": 271,
+      "fp": 0,
+      "fn": 29,
+      "tn": 100,
+      "precision": 1.0,
+      "recall": 0.9033,
+      "f1": 0.9492,
+      "safe_fp_rate": 0.0
+    },
+    "cross_category": {
+      "predictions": 160,
+      "rows": 123,
+      "wrong_category_only_rows": 9
+    }
+  },
+  "rules_policy_fixture": {
+    "available": true,
+    "path": "corpus\\rules_policy_cases.jsonl",
+    "note": "Отдельный fixture текстовых правил чата; не входит в закрытый holdout L1.",
+    "total_rows": 24,
+    "overall": {
+      "malicious_total": 12,
+      "malicious_flagged": 12,
+      "malicious_detection_rate": 1.0,
+      "malicious_expected_category_hits": 12,
+      "malicious_wrong_category_only": 0,
+      "safe_total": 12,
+      "safe_fp": 0,
+      "safe_fp_rate": 0.0,
+      "macro_precision_by_reported_categories": 1.0,
+      "macro_recall": 1.0,
+      "macro_f1": 1.0
+    },
+    "per_category": {
+      "RULES": {
+        "total": 12,
+        "predicted": 12,
+        "tp": 12,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      }
+    },
+    "binary_threat_vs_safe": {
+      "positive_class": "threat",
+      "decision_rule": "verdict.action != allow",
+      "threat_total": 12,
+      "safe_total": 12,
+      "tp": 12,
+      "fp": 0,
+      "fn": 0,
+      "tn": 12,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "safe_fp_rate": 0.0
+    },
+    "cross_category": {
+      "predictions": 0,
+      "rows": 0,
+      "wrong_category_only_rows": 0
+    }
+  },
+  "gates": {
+    "thresholds": {
+      "max_safe_fp": 0.05,
+      "min_recall": {
+        "PHISHING": 0.7,
+        "RECRUITMENT": 0.7,
+        "SCAM": 0.7,
+        "SPAM": 0.7,
+        "TOXICITY": 0.7
+      }
+    },
+    "passed": true,
+    "failed": []
+  }
+}

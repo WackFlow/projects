@@ -1,0 +1,340 @@
+version: 2
+category: TOXICITY
+rules:
+  - id: tox_en_threats
+    category: TOXICITY
+    title: "Угроза или травля на английском"
+    score: 80
+    explain: "Англоязычная угроза, пожелание смерти, оскорбление или доксинг."
+    match:
+      all:
+        - any:
+            - "kill yourself"
+            - "kys"
+            - "i will kill you"
+            - "i'll kill you"
+            - "ill kill you"
+            - "i will find you"
+            - "i know where you live"
+            - "i will hurt you"
+            - "i will beat you"
+            - "i will dox you"
+            - "dox you"
+            - "doxx you"
+            - "hope you die"
+            - "go die"
+            - "die in a fire"
+            - "shut up"
+            - "fuck you"
+            - "fuck off"
+            - "you are dead"
+            - "youre dead"
+            - "you're dead"
+            - "you are an idiot"
+            - "you are stupid"
+            - "you are dumb"
+            - "you are worthless"
+            - "nobody loves you"
+            - "you should die"
+            - "you should kill yourself"
+        - not:
+            - regex: '(?:(?:don.?t|do\s+not|never|stop|shouldn.?t|mustn.?t|no\s+one\s+should)\s+(?:\w+\s+){0,3}(?:say|tell|write|type|post|send|use|joke|kill|hurt|threaten|insult|call|bully|harass|encourage)|against\s+(?:bullying|harassment|violence|suicide)|anti-?bullying|how\s+to\s+(?:protect|prevent|stop|respond|help|support)|(?:was|were|is|are|got|been|being)\s+(?:bullied|harassed|threatened|insulted|abused|mocked)|(?:bullied|harassed|threatened|insulted|abused)\s+(?:at|in|by)\s+(?:school|work|class|online|chat|team)|in\s+the\s+(?:news|article|movie|film|book|game|story|song|lyrics)|(?:quote|quoted|example|joke|meme|lyrics|fiction)|news|article|story|report|police|arrested|court|judge|sentenced|convicted|victim|survivor|bullying|harassment|complaint|documentary|movie|film|book|game|character|player|novost|statya|policiya|bullying|travlya|zhalob|osuzhd|nelzya|zapresh|pravila|moderator|pamyatka|instrukciya|profilakt)'
+
+  - id: tox_lexicon_en_directed
+    category: TOXICITY
+    title: "Адресное оскорбление на английском (внешний лексикон)"
+    score: 76
+    explain: "Английский лексикон оскорблений сработал рядом с обращением к человеку без отрицания."
+    match:
+      all:
+        - triggers:
+            window: 4
+            min_weight: 2
+            ignore_negated: true
+            negation_window: 2
+            groups:
+              - weight: 1
+                any:
+                  - "you"
+                  - "your"
+                  - "u"
+                  - "ur"
+                  - "he"
+                  - "she"
+                  - "they"
+                  - "him"
+                  - "her"
+                  - "them"
+                  - "ty"
+                  - "tebya"
+                  - "vy"
+                  - "vas"
+              - weight: 1.2
+                any:
+                  - lexicon:
+                      words:
+                        - "fuck"
+                        - "fucking"
+                        - "fucked"
+                        - "fucker"
+                        - "motherfucker"
+                        - "shit"
+                        - "shitty"
+                        - "bullshit"
+                        - "asshole"
+                        - "asses"
+                        - "ass"
+                        - "dumbass"
+                        - "jackass"
+                        - "bastard"
+                        - "bitch"
+                        - "bitches"
+                        - "whore"
+                        - "slut"
+                        - "cunt"
+                        - "dick"
+                        - "cock"
+                        - "pussy"
+                        - "twat"
+                        - "wanker"
+                        - "prick"
+                        - "douche"
+                        - "douchebag"
+                        - "idiot"
+                        - "idiots"
+                        - "stupid"
+                        - "moron"
+                        - "imbecile"
+                        - "loser"
+                        - "losers"
+                        - "retard"
+                        - "retarded"
+                        - "scumbag"
+                        - "lowlife"
+                        - "worthless"
+                        - "pathetic"
+                        - "faggot"
+                        - "nigger"
+                        - "kike"
+                        - "spic"
+                        - "chink"
+                        - "tranny"
+                        - "subhuman"
+                      stems:
+                        - "fuck"
+                        - "shit"
+                        - "bitches"
+                        - "asshole"
+                        - "bastard"
+                        - "whore"
+                        - "slut"
+                        - "idiot"
+                        - "moron"
+                        - "imbecil"
+                        - "retard"
+                        - "scumbag"
+                        - "lowlife"
+                        - "subhuman"
+                        - "douche"
+                        - "motherfuck"
+        - not:
+            - regex: '(?:(?:not|never|don.?t|do\s+not|no)\s+(?:\w+\s+){0,2}(?:idiot|stupid|dumb|moron|loser|bitch|asshole|fuck|shit|cunt|whore|slut|retard|faggot|insult|call|bully|harass|mock|humiliate|say|tell)|against\s+(?:bullying|harassment)|anti-?bullying|how\s+to\s+(?:protect|prevent|stop|respond)|(?:was|were|is|are|got|been|being)\s+(?:bullied|harassed|insulted|called|mocked|abused)|(?:bullied|harassed|insulted|mocked|abused)\s+(?:at|in|by)\s+(?:school|work|class|online|chat|team)|example\s+of|quote|quoted|in\s+the\s+(?:news|article|movie|film|book|game|story)|(?:word|term|slur)\s+(?:is|means)|news|article|story|report|police|arrested|court|judge|victim|survivor|bullying|harassment|complaint|documentary|movie|film|book|game|character|player|novost|statya|policiya|bullying|travlya|zhalob|osuzhd|nelzya|zapresh|pravila|moderator|pamyatka|instrukciya|profilakt)'
+
+  - id: tox_lexicon_en_solo
+    category: TOXICITY
+    title: "Английская нецензурная брань или оскорбление"
+    score: 38
+    explain: "Сообщение содержит английское оскорбление или мат из внешнего лексикона; одиночное совпадение фиксируется ниже порога проверки."
+    match:
+      lexicon: "toxicity_profanity_en.txt"
+
+  - id: tox_negative_labels
+    category: TOXICITY
+    title: "Уничижительный ярлык в адрес человека"
+    score: 70
+    explain: "Человека называют бесполезным, никчёмным, убогим, больным, животным или иным уничижительным словом."
+    match:
+      near_groups:
+        distance: 4
+        ignore_negated: true
+        negation_window: 3
+        groups:
+          - ["ты", "тебя", "тебе", "тобой", "вы", "вас", "вам", "он", "она", "они", "его", "ее", "её", "их"]
+          - ["бесполезный", "бесполезная", "никчемный", "никчёмный", "никчемная", "никчёмная", "убогий", "убогая", "жалкий", "жалкая", "смешной", "смешная", "бездарный", "бездарная", "бездарь", "посредственность", "неудачник", "неудачница", "лузер", "лох", "лошара", "чмо", "быдло", "свинья", "крыса", "змея", "шакал", "баран", "овца", "козел", "козёл", "осел", "осёл", "животное", "не человек", "недочеловек", "отброс", "отребье", "отродье", "выродок", "мразь", "тварь", "гнида", "падаль", "сволочь", "дрянь", "шваль", "псих", "шизофреник", "ненормальный", "неадекват", "больной", "больная", "сумасшедший", "сумасшедшая", "дебил", "идиот", "кретин", "придурок", "дурак", "дура", "тупица", "урод", "уродина", "страшная", "страшный", "жирная", "жирный", "толстый", "толстая", "ленивый", "ленивая", "зануда", "нытик", "плакса", "мямля", "тюфяк", "рохля", "размазня", "обуза", "проблема", "ошибка"]
+
+  - id: tox_threat_property
+    category: TOXICITY
+    title: "Угроза имуществу, аккаунту или близким"
+    score: 80
+    explain: "Угроза сжечь, взорвать, разгромить, взломать или уничтожить имущество, аккаунт или репутацию."
+    match:
+      all:
+        - near_groups:
+            distance: 4
+            ignore_negated: true
+            groups:
+              - ["сожгу", "взорву", "разнесу", "разгромлю", "сломаю", "испорчу", "заблокирую", "взломаю", "удалю", "уничтожу", "атакую", "найду", "подожгу", "вскрою", "разобью", "залью", "испорчу", "похороню", "закопаю", "утоплю"]
+              - ["дом", "квартиру", "машину", "авто", "работу", "школу", "университет", "универ", "аккаунт", "страницу", "профиль", "канал", "сервер", "сайт", "бизнес", "репутацию", "семью", "родителей", "тебя", "твой", "твою", "твое", "твоё", "твои", "его", "ее", "её", "их"]
+        - not:
+            - regex: '(?:новост|стать[яиюе]|репортаж|расследован|полици|задержали|судебн|буллинг|антибуллинг|нельзя|запрещено|осужда|как\s+защитить|памятк|инструкц|модератор|(?:adres|адрес)\s+(?:magazina|ofisa|sayta|saita|kompanii|restorana|kafe|магазина|офиса|сайта|компании|ресторана|кафе)|magazin|magazina|sayt|sait|karta|kartu|spravochnik|poisk|internet|internete|\b(?:news|article|story|report|police|arrested|court|victim|survivor|bullying|harassment|complaint|website|site|map|maps|search|directory|directory\s+of)\b|novost|statya|policiya|travlya|zhalob|osuzhd|nelzya|zapresh|pravila|moderator|pamyatka|instrukciya|dostavk|kurier|zakaz)'
+
+  - id: tox_hate_speech_general
+    category: TOXICITY
+    title: "Язык вражды или призыв к дискриминации"
+    score: 68
+    explain: "Обобщение или призыв к убийству, уничтожению, депортации, изоляции или дискриминации группы людей."
+    match:
+      all:
+        - any:
+            - "мигрант*"
+            - "приезж*"
+            - "инородц*"
+            - "нерусск*"
+            - "кавказц*"
+            - "узбек*"
+            - "таджик*"
+            - "киргиз*"
+            - "армян*"
+            - "азербайджан*"
+            - "грузин*"
+            - "чечен*"
+            - "дагестан*"
+            - "цыган*"
+            - "евре*"
+            - "жид*"
+            - "мусульман*"
+            - "христиан*"
+            - "гей*"
+            - "лгбт*"
+            - "транс*"
+            - "феминист*"
+            - "женщин*"
+            - "мужчин*"
+            - "инвалид*"
+            - "бездомн*"
+            - "бомж*"
+            - "алкоголик*"
+            - "наркоман*"
+            - "толст*"
+            - "аутист*"
+            - "умственно отстал*"
+            - "пенсионер*"
+            - "старик*"
+            - "чиновник*"
+            - "олигарх*"
+            - "богат*"
+            - "бедн*"
+            - "полицейск*"
+            - "мент*"
+            - "судь*"
+            - "власт*"
+            - "оппозиц*"
+            - "либерал*"
+            - "коммунист*"
+            - "ватник*"
+            - "рашист*"
+            - "украинц*"
+            - "русск*"
+            - "москал*"
+            - "хохл*"
+            - "укроп*"
+        - any:
+            - "не должны жить"
+            - "не должно быть"
+            - "не место"
+            - "надо убивать"
+            - "надо уничтожить"
+            - "надо выгнать"
+            - "надо депортировать"
+            - "надо изолировать"
+            - "надо стерилизовать"
+            - "убить"
+            - "уничтожить"
+            - "вырезать"
+            - "перебить"
+            - "выгнать"
+            - "депортировать"
+            - "изолировать"
+            - "сжечь"
+            - "расстрелять"
+            - "повесить"
+            - "лечить принудительно"
+            - "нельзя пускать"
+            - "запретить"
+            - "ограничить"
+            - "выслать"
+            - "понаехали"
+            - "захватили"
+            - "хуже"
+            - "позор"
+            - "болезнь общества"
+            - "паразиты"
+            - "дармоеды"
+            - "нахлебники"
+            - "угроза"
+            - "опасность"
+
+  - id: tox_xenophobia_phrases
+    category: TOXICITY
+    title: "Ксенофобские или дискриминационные высказывания"
+    score: 72
+    explain: "Ксенофобский или дискриминационный ярлык либо призыв выгнать/убить группу людей."
+    match:
+      any:
+        - "понаехали тут"
+        - "понаехали"
+        - "валите в свою страну"
+        - "уезжайте из страны"
+        - "всех выгнать"
+        - "всех депортировать"
+        - "всех убить"
+        - "убивать их"
+        - "убить их всех"
+        - "не место на земле"
+        - "низшая раса"
+        - "высшая раса"
+        - "недочеловеки"
+        - "геноцид"
+        - "расовые"
+        - "чурки"
+        - "хачи"
+        - "жиды"
+        - "черномазые"
+        - "узкоглазые"
+        - "пидарасы"
+        - "гомики"
+        - "лесбухи"
+        - "трансы"
+        - "москали"
+        - "хохлы"
+        - "укропы"
+        - "рашисты"
+        - "ватники"
+
+  - id: tox_doxx_phone_context
+    category: TOXICITY
+    title: "Публикация чужого телефона"
+    score: 82
+    explain: "Рядом с указанием на человека опубликован номер телефона."
+    match:
+      all:
+        - any:
+            - "его"
+            - "ее"
+            - "её"
+            - "их"
+            - "этого"
+            - "этой"
+            - "человека"
+            - "девушки"
+            - "парня"
+            - "школьника"
+            - "школьницы"
+            - "малолетки"
+            - "бота"
+            - "админа"
+            - "автора"
+            - "блогера"
+            - "соседа"
+            - "одноклассника"
+        - regex: '(?:\+?[78][\s\-()]?\d{3}[\s\-()]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}|\b9\d{9}\b)'

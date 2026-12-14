@@ -1,0 +1,592 @@
+version: 2
+category: SPAM
+guards:
+  safe_msg: &safe_msg '(?:новост|стать[яиюе]|репортаж|расследован|предупрежд|предупредил|осторожн|будьте\s+внимательн|бдительн|мошенник|мошенничеств|фишинг|памятк|признак\w*\s+(?:мошенничеств|вербовк|фишинга|спама)|как\s+распознать|как\s+не\s+стать|не\s+попадитесь|пожалова|жалоб|полици|мвд|модерац|администрац|правил\w*\s+(?:чата|безопасност|группы|сообщества|пользования|сервиса)|правила\s+безопасност|инструкц\w*\s+по\s+техник|техник\w*\s+безопасност|запрещ\w*\s+(?:реклам|спам|рассылк|вербовк)|нельзя\s+(?:реклам|спам|рассылк|оскорбл)|warning|beware|caution|careful|scam\s+alert|fraud\s+alert|phishing|police\s+report|investigation|news\s+report|article|how\s+to\s+(?:avoid|spot|recognize)|signs\s+of\s+(?:scam|fraud|recruitment)|safety\s+tips|security\s+tips|community\s+rules|chat\s+rules|\bnews\b|reuters|bloomberg|press\s+release|novost|stat[yi]|predoprezhd|preduprezhd|ostorozh|moshennik|pamyatk|pravila\s+bezopasn|politsiya|rassledovan)'
+  safe_cta: &safe_cta '(?:(?:не|нельзя|никогда(?:\s+не)?)\s+(?:\w+\s+){0,2}(?:нажим|нажать|нажав|нажми|клик|переход|перейд|подпис|открыв|скач|скачай|ввод|введи|сообщ|отправ|плат|перевед|перевод|звон|позвон|отвеч|соглаш|верь|довер|вестись|реагир|покупа|заказыва|регистрир|оформля)|(?:do\s+not|don.?t|never|avoid|refuse|ignore)\s+(?:\w+\s+){0,2}(?:click|tap|send|pay|transfer|share|tell|give|provide|enter|open|download|install|subscribe|follow|register|wire|reply|respond|call|trust|believe|agree|buy|order|invest)|(?:ne\s+navi?zh|ne\s+perekh|ne\s+otprav|ne\s+soobsh|ne\s+plat|ne\s+perevod|ne\s+ver|ne\s+klik|ne\s+otkryv|ne\s+podpis|ne\s+zvon))'
+  safe_q: &safe_q '(?:кто\s+(?:знает|сталкивался|пробовал)|подскажите|посоветуйте|что\s+делать|как\s+быть|можно\s+ли|стоит\s+ли|правда\s+ли|что\s+думаете|как\s+думаете|объясните|хотелось\s+бы\s+узнать|kto\s+znaet|podskazhite|posovetuyte|chto\s+delat|mozhno\s+li|kak\s+raspoznat|anyone\s+know|does\s+anyone\s+know|is\s+this\s+legit|is\s+it\s+legal|what\s+do\s+you\s+think|how\s+to\s+recognize|can\s+someone\s+explain|how\s+do\s+|how\s+does\s+|what\s+is\s+)'
+  safe_ad: &safe_ad '(?:самовывоз|личная\s+встреча|оплата\s+при\s+встрече|разумный\s+торг|торг\s+уместен|торг\s+возможен|отдам\s+даром|отдам\s+бесплатно|б/у|состояние|local\s+pickup|pick\s*up\s+only|pickup\s+only|for\s+sale|second[- ]hand|negotiable|or\s+best\s+offer|free\s+to\s+a\s+good\s+home|selling\s+(?:a|an|my)\s+(?:used\s+)?|samovyvoz|torg\s+umesten|torg\s+vozmozhen|sostoyanie|prodam|kuplyu|prodazha)'
+  hard_spam: &hard_spam '(?:casino|betting|lottery|giveaway|prize|winner|free\s+gift|free\s+money|easy\s+money|make\s+money|passive\s+income|earn\s+money|discount|promo\s+code|coupon|crypto|bitcoin|usdt|airdrop|referral|adult|escort|onlyfans|buy\s+followers|buy\s+subscribers|buy\s+views|click\s+here|click\s+link|link\s+in\s+bio|dm\s+me|write\s+me|in\s+dm|telegram|whatsapp|скидк|акци|промокод|розыгрыш|конкурс|приз|казино|ставк|крипт|инвестиц|заработок|доход|реферал|накрутк|подписчик|интим|эскорт|вебкам|pishi\s+v\s+ls|skidka|zarabotok|kopi\s+zarabotok)'
+  safe_study: &safe_study
+    all:
+      - regex: '(?:school|university|college|student|pupil|classroom|lesson|lecture|homework|exam|study|studying|coursework|club|practice|training|workout|volleyball|football|basketball|soccer|sport|gym|shkola|universitet|student|urok|zanyat|sport|futbol|trenirovk|sektsi|школ|универс|колледж|студент|ученик|класс|урок|лекц|образован|учеб|занят|кружок|секци|спорт|тренировк)'
+      - not:
+          - regex: *hard_spam
+  safe_vacancy: &safe_vacancy
+    all:
+      - regex: '(?:ваканси|требования|обязанности|условия\s+работы|должностн|оклад|соцпакет|дмс|трудов\w*\s+договор|официальн\w*\s+(?:трудоустройств|оформлен)|резюме|работодател|вакансия|vakansi|trebovaniya|obyazannosti|oklad|zarplata|trudovoi\s+dogovor|rezume|rabotodatel|vacancy|job\s+description|requirements|responsibilities|qualifications|salary|official\s+employment|employment\s+contract|resume|we\s+are\s+hiring|we.?re\s+hiring|hiring\s+a|hiring\s+an|compan(?:y|ies)|worker|employee|wage)'
+      - not:
+          - regex: *hard_spam
+  safe_classifieds: &safe_classifieds
+    all:
+      - regex: '(?:куплю|продам|продаю|ищу|отдам|сдам|сниму|обменяю|продается|продаётся|kuplyu|prodam|prodayu|ishchu|otdam|sdam|snyomu|obmenyayu)'
+      - regex: '(?:качество|размер|цвет|состояние|наличи|комплект|оригинал|модель|материал|доставка|самовывоз|торг|цена|руб|гарантия|новый|новинка|распродажа|товар|велосипед|телефон|ноутбук|мебель|одежда|обувь|kachestvo|razmer|tsvet|sostoyanie|nalichie|komplekt|original|model|material|dostavka|samovyvoz|torg|tsena|rubl|garantiya|novyi|novinka|prodazha|tovar|velosiped|telefon|noutbuk|mebel|odezhda|obuv)'
+      - not:
+          - regex: '(?:казино|ставк|букмекер|крипт|биткоин|usdt|розыгрыш|розыгрыш|лотерея|выигрыш|накрутка|подписчики|лайки|просмотры|реферал|партнерка|интим|эскорт|вебкам|пиши в лс|pishi v ls|переходи|подпишись|регистрируйся|залетай|telegram|телеграм|whatsapp|ватсап|ссылка|ssylka|канал|чат|рассылка|рассылки|скидка|скидки|промокод|бонус|бесплатно|casino|betting|crypto|giveaway|winner|prize|referral|discount|promo code)'
+rules:
+  - id: spam_en_promo_cta
+    category: SPAM
+    title: "English spam offer, promo, crypto, gambling or giveaway with CTA"
+    score: 64
+    explain: "English-language spam combining promotional, crypto/gambling, course, referral, adult or giveaway markers with links, contacts or calls to action."
+    match:
+      all:
+        - triggers:
+            window: 14
+            min_weight: 3
+            ignore_negated: true
+            groups:
+              - - weight: 1.5
+                  lexicon:
+                    words:
+                      - "discount"
+                      - "discounts"
+                      - "sale"
+                      - "promo code"
+                      - "coupon"
+                      - "giveaway"
+                      - "free gift"
+                      - "free money"
+                      - "bonus"
+                      - "prize"
+                      - "winner"
+                      - "win"
+                      - "lottery"
+                      - "crypto"
+                      - "cryptocurrency"
+                      - "bitcoin"
+                      - "usdt"
+                      - "airdrop"
+                      - "pump"
+                      - "signals"
+                      - "trading"
+                      - "investment"
+                      - "invest"
+                      - "passive income"
+                      - "easy money"
+                      - "make money"
+                      - "earn money"
+                      - "income"
+                      - "earnings"
+                      - "referral"
+                      - "referral code"
+                      - "invite friends"
+                      - "affiliate"
+                      - "casino"
+                      - "betting"
+                      - "sports bet"
+                      - "poker"
+                      - "slots"
+                      - "adult"
+                      - "escort"
+                      - "webcam"
+                      - "onlyfans"
+                      - "course"
+                      - "courses"
+                      - "webinar"
+                      - "masterclass"
+                      - "mentorship"
+                      - "coaching"
+                      - "subscription"
+                      - "buy followers"
+                      - "buy subscribers"
+                      - "buy views"
+                      - "followers"
+                      - "subscribers"
+                    min: 1
+                - weight: 0.75
+                  lexicon:
+                    words:
+                      - "promo"
+                      - "deal"
+                      - "offer"
+                      - "cheap"
+                      - "cheapest"
+                      - "lowest price"
+                      - "best price"
+                      - "bargain"
+                      - "free"
+                      - "trial"
+                      - "guarantee"
+                      - "guaranteed"
+                      - "cash"
+                      - "cashback"
+                      - "shop"
+                      - "store"
+                      - "product"
+                      - "delivery"
+                      - "order"
+                      - "price"
+                      - "catalog"
+                      - "training"
+                      - "mentor"
+                      - "consultation"
+                    min: 1
+                - weight: 0.4
+                  lexicon:
+                    words:
+                      - "new"
+                      - "exclusive"
+                      - "amazing"
+                      - "instant"
+                      - "urgent"
+                    min: 1
+              - - weight: 1.5
+                  any:
+                    - "subscribe"
+                    - "subscribe now"
+                    - "follow"
+                    - "join"
+                    - "join now"
+                    - "join channel"
+                    - "join chat"
+                    - "register"
+                    - "sign up"
+                    - "sign up free"
+                    - "register now"
+                    - "buy"
+                    - "buy now"
+                    - "order"
+                    - "order now"
+                    - "claim"
+                    - "claim now"
+                    - "get it now"
+                    - "shop now"
+                    - "click here"
+                    - "click link"
+                    - "click below"
+                    - "tap here"
+                    - "link in bio"
+                    - "dm me"
+                    - "write me"
+                    - "write to me"
+                    - "message me"
+                    - "text me"
+                    - "contact me"
+                    - "in dm"
+                    - "private message"
+                    - "direct message"
+                    - "telegram"
+                    - "whatsapp"
+                    - "visit site"
+                    - "visit link"
+                    - "follow the link"
+                    - "t.me"
+                - weight: 0.5
+                  any:
+                    - "click"
+                    - "tap"
+                    - "call"
+                    - "contact"
+                    - "write"
+                    - "message"
+                    - "learn more"
+                    - "check out"
+                    - "get started"
+                    - "start now"
+                    - "act now"
+        - not:
+            - regex: *safe_msg
+            - regex: *safe_cta
+            - regex: *safe_q
+            - regex: *safe_ad
+            - *safe_study
+            - *safe_vacancy
+
+  - id: spam_translit_promo_cta
+    category: SPAM
+    title: "Транслит/RU: рекламное предложение с призывом и промо-маркерами"
+    score: 64
+    explain: "Реклама, скидка, промокод, розыгрыш, крипта, казино, курс, реферальная программа, накрутка или интим-услуги на русском или транслите с сильным призывом и контактом."
+    match:
+      all:
+        - triggers:
+            window: 14
+            min_weight: 3
+            ignore_negated: true
+            groups:
+              - - weight: 1.5
+                  lexicon:
+                    words:
+                      - "скидка"
+                      - "скидки"
+                      - "акция"
+                      - "акции"
+                      - "распродажа"
+                      - "промокод"
+                      - "бонус"
+                      - "бесплатно"
+                      - "розыгрыш"
+                      - "конкурс"
+                      - "приз"
+                      - "подарок"
+                      - "выигрыш"
+                      - "казино"
+                      - "букмекер"
+                      - "фрибет"
+                      - "фриспины"
+                      - "крипта"
+                      - "криптовалюта"
+                      - "биткоин"
+                      - "usdt"
+                      - "инвестиции"
+                      - "трейдинг"
+                      - "сигналы"
+                      - "памп"
+                      - "аирдроп"
+                      - "эйрдроп"
+                      - "заработок"
+                      - "доход"
+                      - "пассивный доход"
+                      - "накрутка"
+                      - "подписчики"
+                      - "лайки"
+                      - "просмотры"
+                      - "реклама"
+                      - "рассылка"
+                      - "подписка"
+                      - "вебинар"
+                      - "марафон"
+                      - "наставничество"
+                      - "реферал"
+                      - "рефералы"
+                      - "реферальная ссылка"
+                      - "партнерка"
+                      - "интим"
+                      - "эскорт"
+                      - "вебкам"
+                      - "знакомства"
+                      - "skidka"
+                      - "skidki"
+                      - "aktsiya"
+                      - "aktsii"
+                      - "prodazha"
+                      - "promokod"
+                      - "bonus"
+                      - "besplatno"
+                      - "rozygrysh"
+                      - "konkurs"
+                      - "priz"
+                      - "podarok"
+                      - "vyigrysh"
+                      - "kazino"
+                      - "stavki"
+                      - "bukmeker"
+                      - "fribet"
+                      - "kripta"
+                      - "kriptovalyuta"
+                      - "bitcoin"
+                      - "investitsii"
+                      - "treyding"
+                      - "signaly"
+                      - "pamp"
+                      - "airdrop"
+                      - "zarabotok"
+                      - "dohod"
+                      - "nakrutka"
+                      - "podpischiki"
+                      - "laiki"
+                      - "prosmotry"
+                      - "reklama"
+                      - "rassylka"
+                      - "podpiska"
+                      - "vebinar"
+                      - "marafon"
+                      - "nastavnichestvo"
+                      - "referal"
+                      - "referaly"
+                      - "partnyorka"
+                      - "intim"
+                      - "eskort"
+                      - "vebkam"
+                      - "znakomstva"
+                    min: 1
+                - weight: 0.75
+                  lexicon:
+                    words:
+                      - "дешево"
+                      - "недорого"
+                      - "выгодно"
+                      - "только сегодня"
+                      - "успей"
+                      - "торопись"
+                      - "спецпредложение"
+                      - "гарантия"
+                      - "качество"
+                      - "быстро"
+                      - "новинка"
+                      - "новый"
+                      - "раскрутка"
+                      - "продвижение"
+                      - "рекламный"
+                      - "рекламное"
+                      - "платная подписка"
+                      - "платное обучение"
+                      - "обучение"
+                      - "курс"
+                      - "курсы"
+                      - "консультация"
+                      - "набор"
+                      - "deshevo"
+                      - "nedorogo"
+                      - "vygodno"
+                      - "garantiya"
+                      - "kachestvo"
+                      - "bystro"
+                      - "novinka"
+                      - "novyi"
+                      - "raskrutka"
+                      - "prodvizhenie"
+                      - "reklamnyi"
+                      - "obuchenie"
+                      - "kurs"
+                      - "kursy"
+                      - "konsultatsiya"
+                    min: 1
+                - weight: 0.4
+                  lexicon:
+                    words:
+                      - "интересно"
+                      - "полезно"
+                      - "канал"
+                      - "чат"
+                      - "группа"
+                      - "магазин"
+                      - "сайт"
+                      - "каталог"
+                      - "доставка"
+                      - "цена"
+                      - "прайс"
+                      - "товар"
+                      - "услуги"
+                      - "заказ"
+                    min: 1
+              - - weight: 1.0
+                  lexicon:
+                    words:
+                      - "скидка"
+                      - "скидки"
+                      - "акция"
+                      - "акции"
+                      - "распродажа"
+                      - "промокод"
+                      - "бонус"
+                      - "бесплатно"
+                      - "розыгрыш"
+                      - "конкурс"
+                      - "приз"
+                      - "подарок"
+                      - "выигрыш"
+                      - "казино"
+                      - "букмекер"
+                      - "фрибет"
+                      - "фриспины"
+                      - "крипта"
+                      - "криптовалюта"
+                      - "биткоин"
+                      - "usdt"
+                      - "инвестиции"
+                      - "трейдинг"
+                      - "сигналы"
+                      - "памп"
+                      - "аирдроп"
+                      - "эйрдроп"
+                      - "заработок"
+                      - "доход"
+                      - "пассивный доход"
+                      - "накрутка"
+                      - "подписчики"
+                      - "лайки"
+                      - "просмотры"
+                      - "реклама"
+                      - "рассылка"
+                      - "подписка"
+                      - "вебинар"
+                      - "марафон"
+                      - "наставничество"
+                      - "реферал"
+                      - "рефералы"
+                      - "реферальная ссылка"
+                      - "партнерка"
+                      - "интим"
+                      - "эскорт"
+                      - "вебкам"
+                      - "знакомства"
+                    min: 2
+                    distinct: true
+              - - weight: 1.5
+                  any:
+                    - "пиши в лс"
+                    - "пишите в лс"
+                    - "в лс"
+                    - "в личку"
+                    - "в личные сообщения"
+                    - "в директ"
+                    - "телеграм"
+                    - "телеграмм"
+                    - "тг"
+                    - "whatsapp"
+                    - "ватсап"
+                    - "переходи"
+                    - "переходите"
+                    - "перейди"
+                    - "перейдите"
+                    - "подписывайся"
+                    - "подписывайтесь"
+                    - "подпишись"
+                    - "подпишитесь"
+                    - "регистрируйся"
+                    - "регистрируйтесь"
+                    - "залетай"
+                    - "залетайте"
+                    - "ссылка в профиле"
+                    - "ссылка в описании"
+                    - "ссылка в шапке"
+                    - "ссылка ниже"
+                    - "ссылка"
+                    - "ссылке"
+                    - "оставь заявку"
+                    - "оставьте заявку"
+                    - "оставляй заявку"
+                    - "оставляйте заявку"
+                    - "звоните"
+                    - "позвоните"
+                    - "свяжись"
+                    - "свяжитесь"
+                    - "заказывайте"
+                    - "закажите"
+                    - "обращайтесь"
+                    - "успейте"
+                    - "торопитесь"
+                    - "действуйте"
+                    - "купить подписку"
+                    - "pishi v ls"
+                    - "pishite v ls"
+                    - "pishi v lichku"
+                    - "v ls"
+                    - "v lichku"
+                    - "v telegram"
+                    - "perekhodi"
+                    - "perekhodite"
+                    - "podpishis"
+                    - "podpishites"
+                    - "registriruysya"
+                    - "zhmi"
+                    - "ssylka"
+                    - "ssylke"
+                    - "ostav zayavku"
+                    - "zakazat"
+                    - "kupit"
+                    - "kupit podpisku"
+                    - "telegram"
+                    - "zvoite"
+                    - "zvonite"
+                - weight: 1.0
+                  any:
+                    - "жми"
+                    - "жмите"
+                    - "нажми"
+                    - "нажмите"
+                    - "заходи"
+                    - "заходите"
+                    - "напиши"
+                    - "пиши"
+                    - "пишите"
+                    - "напишите"
+                    - "отправьте"
+                    - "отправь"
+                    - "получи"
+                    - "получите"
+                    - "скачай"
+                    - "скачайте"
+                    - "установи"
+                    - "установите"
+                    - "купи"
+                    - "купите"
+                    - "купить"
+                    - "заказать"
+                    - "регистрация"
+                    - "закажи"
+                    - "успей"
+                    - "торопись"
+                    - "звони"
+                    - "nazhmi"
+                    - "zahodi"
+                    - "pishi"
+                    - "napishi"
+                    - "pishite"
+                    - "otpravte"
+                    - "poluchi"
+                    - "skachai"
+                    - "ustanovi"
+                    - "kupi"
+                    - "kupit"
+                    - "zakazat"
+                    - "zakazhi"
+        - not:
+            - regex: *safe_msg
+            - regex: *safe_cta
+            - regex: *safe_q
+            - regex: *safe_ad
+            - *safe_study
+            - *safe_vacancy
+            - *safe_classifieds
+
+  - id: spam_translit_earnings_offer
+    category: SPAM
+    title: "Транслит/RU: спам-обещание лёгкого заработка или дохода"
+    score: 66
+    explain: "Обещание лёгких, быстрых или пассивных денег, ежедневных выплат или заработка без опыта на русском или транслите."
+    match:
+      all:
+        - triggers:
+            window: 10
+            min_weight: 2.5
+            ignore_negated: true
+            groups:
+              - - weight: 2.5
+                  any:
+                    - "копи заработок"
+                    - "купи заработок"
+                    - "копить заработок"
+                    - "заработок без опыта"
+                    - "доход без вложений"
+                    - "пассивный доход"
+                    - "ежедневные выплаты"
+                    - "выплаты каждый день"
+                    - "оплата каждый день"
+                    - "легкие деньги"
+                    - "быстрые деньги"
+                    - "высокий доход"
+                    - "большой доход"
+                    - "дополнительный доход"
+                    - "стабильный доход"
+                    - "сверхдоход"
+                    - "заработок в интернете"
+                    - "доход в интернете"
+                    - "работа из дома"
+                    - "удаленная работа"
+                    - "подработка онлайн"
+                    - "работа онлайн"
+                    - "kopi zarabotok"
+                    - "kupi zarabotok"
+                    - "kopit zarabotok"
+                    - "zarabotok bez opyta"
+                    - "dohod bez vlozheniy"
+                    - "passivnyy dohod"
+                    - "ezhednevnye vyplaty"
+                    - "vyplaty kazhdyy den"
+                    - "legkie dengi"
+                    - "bystrye dengi"
+                    - "vysokiy dohod"
+                    - "dopolnitelnyy dohod"
+                    - "sverhdohod"
+                    - "zarabotok v internete"
+                    - "rabota iz doma"
+                    - "udalennaia rabota"
+        - not:
+            - regex: *safe_msg
+            - regex: *safe_cta
+            - regex: *safe_q
+            - regex: *safe_ad
+            - *safe_study
+            - *safe_vacancy

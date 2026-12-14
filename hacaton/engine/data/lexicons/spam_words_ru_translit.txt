@@ -1,0 +1,460 @@
+# Russian spam words transliteration lexicon (generated from spam_words_ru.txt)
+# Generator: scripts/update_lists.py; schemes: gost, simple, alternate, keyboard
+# Source: lexicons/spam_words_ru.txt (see data/SOURCES.md)
+# Snapshot: 2026-12-14T19:51:47+00:00
+aktsii
+akcii
+frwbb
+bankrotstvo
+bez vlozheniy
+bez vlozhenii
+bez vlozhenij
+bez obyazatelstv
+bez obazatelstv
+bez objazatelstv
+bez opyta
+bez riska
+bezlimitnyy
+bezlimitnyi
+bezlimitnyj
+besprotsentnyy kredit
+besprocentnyi kredit
+besprocentnyj kredit
+bezriskovyy
+bezriskovyi
+bezriskovyj
+besplatnaya konsultatsiya
+besplatnaa konsultacia
+besplatnaja konsultacija
+besplatnaya ustanovka
+besplatnaa ustanovka
+besplatnaja ustanovka
+besplatno
+besplatnyy dostup
+besplatnyi dostup
+besplatnyj dostup
+besplatnyy sayt
+besplatnyi sait
+besplatnyj sajt
+besplatnyy testovyy dostup
+besplatnyi testovyi dostup
+besplatnyj testovyj dostup
+biznes na domu
+bonus
+brend
+v den
+d ltym
+v nedelyu
+v nedelu
+v nedelju
+v mesyats
+v mesac
+v mesjac
+d vtczw
+vash status
+dfi cnfnec
+viagra
+dbfuhf
+vklad
+drkfl
+vozvrat deneg
+djpdhfn ltytu
+vy byli vybrany
+vy pobeditel
+vygodnaya sdelka
+vygodnaa sdelka
+vygodnaja sdelka
+dsujlyfz cltkrf
+vyigrysh
+dsbuhsi
+vyplata
+dsgkfnf
+garantii
+ufhfynbb
+garantirovannyy
+garantirovannyi
+garantirovannyj
+ufhfynbhjdfyysq
+garantiya vozvrata deneg
+garantia vozvrata deneg
+garantija vozvrata deneg
+ufhfynbz djpdhfnf ltytu
+debet
+kredit
+rhtlbn
+deystvuy seychas
+deistvui seichas
+dejstvuj sejchas
+ltqcndeq ctqxfc
+dengi
+ltymub
+deshevaya ipoteka
+deshevaa ipoteka
+deshevaja ipoteka
+ltitdfz bgjntrf
+deshevo
+ltitdj
+diagnostika
+lbfuyjcnbrf
+dolg
+ljku
+dollar
+ljkkfh
+dom
+ljv
+domashniy biznes
+domashnii biznes
+domashnij biznes
+domen
+ljvty
+dopolnitelnyy dokhod
+dopolnitelnyi dohod
+dopolnitelnyj dohod
+dorogoy
+dorogoi
+dorogoj
+ljhjujq
+drug
+lheu
+dostup
+ljcneg
+dostupnyy
+dostupnyi
+dostupnyj
+ljcnegysq
+dokhod
+dohod
+zakaz
+pfrfp
+zakazat
+pfrfpfnm
+zapusti svoy biznes
+zapusti svoi biznes
+zapusti svoj biznes
+zarabatyvay doma
+zarabatyvai doma
+zarabatyvaj doma
+zarabotay
+zarabotai
+zarabotaj
+zarabotok
+zaregistriruytes
+zaregistriruites
+zaregistrirujtes
+pfhtubcnhbheqntcm
+zaregistriruytes seychas
+zaregistriruites seichas
+zaregistrirujtes sejchas
+pfhtubcnhbheqntcm ctqxfc
+zachem platit bolshe
+zdes
+pltcm
+znamenitost
+pyfvtybnjcnm
+izbavtes
+izlecheni
+bpktxtyb
+instruktsii
+instrukcii
+bycnherwbb
+informatsiya po vashemu zaprosu
+informacia po vashemu zaprosu
+informacija po vashemu zaprosu
+byajhvfwbz gj dfitve pfghjce
+ipoteka
+bgjntrf
+kazino
+rfpbyj
+karta
+rfhnf
+kollektory
+rjkktrnjhs
+kommertsionnoe predlozhenie
+kommercionnoe predlozhenie
+kommertsiya
+kommercia
+kommercija
+rjvvthwbz
+konkurs
+rjyrehc
+konfidentsialno
+konfidencialno
+rjyabltywbfkmyj
+kopiya
+kopia
+kopija
+rjgbz
+kreditnoe byuro
+kreditnoe buro
+kreditnoe bjuro
+kreditnye karty
+rhtlbnyst rfhns
+kreditory
+rhtlbnjhs
+kupit napryamuyu
+kupit napramuu
+kupit naprjamuju
+kupit
+regbnm
+lekarstva
+ktrfhcndf
+luchshee predlozhenie
+marketing
+vfhrtnbyu
+million dollarov
+vbkkbjy ljkkfhjd
+million
+vbkkbjy
+millioner
+vbkkbjyth
+minimalnyy platezh
+minimalnyi platezh
+minimalnyj platezh
+mnozhestvo
+nazhmi zdes
+nazhmi syuda
+nazhmi suda
+nazhmi sjuda
+nazvanie brenda
+nalichnye
+yfkbxyst
+nachni seychas
+nachni seichas
+nachni sejchas
+yfxyb ctqxfc
+ne medli
+yt vtlkb
+ne prokhodite mimo
+ne prohodite mimo
+ne spam
+yt cgfv
+ne udalyayte
+ne udalaite
+ne udaljajte
+yt elfkzqnt
+neogranichennye vozmozhnosti
+neogranichennyy dostup
+neogranichennyi dostup
+neogranichennyj dostup
+ytjuhfybxtyysq ljcneg
+novinka
+yjdbyrf
+novyy
+novyi
+novyj
+yjdsq
+nomer odin
+yjvth jlby
+obrazets
+obrazec
+otkroyte
+otkroite
+otkrojte
+jnrhjqnt
+pereydite po ssylke
+pereidite po ssylke
+perejdite po ssylke
+gthtqlbnt gj ccskrt
+personalnaya skidka
+personalnaa skidka
+personalnaja skidka
+gthcjyfkmyfz crblrf
+pishchevye dobavki
+pishevye dobavki
+pischevye dobavki
+pobeda
+pobeditel
+podpiska
+gjlgbcrf
+podpishites
+gjlgbibntcm
+pozvonite
+gjpdjybnt
+pozdravlyaem
+pozdravlaem
+pozdravljaem
+gjplhfdkztv
+pokupka
+gjregrf
+poluchatel
+gjkexfntkm
+poluchi million
+gjkexb vbkkbjy
+poluchi seychas
+poluchi seichas
+poluchi sejchas
+gjkexb ctqxfc
+porno
+gjhyj
+posetite
+gjctnbnt
+nash sayt
+nash sait
+nash sajt
+yfi cfqn
+posledniy shans
+poslednii shans
+poslednij shans
+gjcktlybq ifyc
+potryasayushchiy
+potrasaushii
+potrjasajuschij
+pokhudenie
+pohudenie
+prays
+prais
+prajs
+ghfqc
+predlozhenie ogranichenno
+preimushchestvo
+preimushestvo
+preimuschestvo
+ghtbveotcndj
+privet
+ghbdtn
+prodazhi
+protsentnaya stavka
+procentnaa stavka
+procentnaja stavka
+ghjwtynyfz cnfdrf
+prochitayte
+prochitaite
+prochitajte
+ghjxbnfqnt
+rabotay iz doma
+rabotai iz doma
+rabotaj iz doma
+raspechatayte
+raspechataite
+raspechatajte
+hfcgtxfnfqnt
+rassylka
+hfccskrf
+rezultat
+htpekmnfn
+reklama
+htrkfvf
+refinansirovanie
+htabyfycbhjdfybt
+reshenie
+htitybt
+rozygrysh
+hjpsuhsi
+rynok
+hsyjr
+sam sebe nachalnik
+samaya
+samaa
+samaja
+cfvfz
+nizkaya tsena
+nizkaa cena
+nizkaja cena
+ybprfz wtyf
+samye nizkie tseny
+samye nizkie ceny
+cfvst ybprbt wtys
+sberezheniya
+sberezhenia
+sberezhenija
+sbroste ves
+svoboda
+sdelay eto seychas
+sdelai eto seichas
+sdelaj eto sejchas
+sdelka
+cltkrf
+sekret uspekha
+sekret uspeha
+seks
+ctrc
+sertifitsirovannyy
+sertificirovannyi
+sertificirovannyj
+cthnbabwbhjdfyysq
+skidka
+crblrf
+skrytye komissii
+crhsnst rjvbccbb
+skrytyy
+skrytyi
+skrytyj
+crhsnsq
+sokhranite
+sohranite
+spetsialnaya skidka
+specialnaa skidka
+specialnaja skidka
+cgtwbfkmyfz crblrf
+spetsialno dlya vas
+specialno dla vas
+specialno dlja vas
+cgtwbfkmyj lkz dfc
+spetsialnoe predlozhenie
+specialnoe predlozhenie
+spetsialnoe sredstvo
+specialnoe sredstvo
+cgtwbfkmyjt chtlcndj
+sravnite
+chfdybnt
+sredniy
+srednii
+srednij
+chtlybq
+srok
+chjr
+stavki na sport
+cnfdrb yf cgjhn
+stavki
+cnfdrb
+status zakaza
+cnfnec pfrfpf
+sto protsentov
+sto procentov
+cnj ghjwtynjd
+sto protsentov besplatno
+sto procentov besplatno
+stop
+cnjg
+telefon
+ntktajy
+test
+ntcn
+tolko seychas
+tolko seichas
+tolko sejchas
+njkmrj ctqxfc
+tranzaktsii
+tranzakcii
+nhfypfrwbb
+tysyacha
+tysacha
+tysjacha
+nsczxf
+uvelich trafik
+edtkbxm nhfabr
+udovletvorenie
+eljdktndjhtybt
+usloviya
+uslovia
+uslovija
+eckjdbz
+uspekh
+uspeh
+fantasticheskiy
+fantasticheskii
+fantasticheskij
+afynfcnbxtcrbq
+forma
+ajhvf
+frilans
+ahbkfyc
+khrap
+hrap
+chudo
+xelj
+shans
+ifyc
+eksklyuziv
+ekskluziv
+ekskljuziv

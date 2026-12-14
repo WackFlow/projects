@@ -1,0 +1,24 @@
+{"id": "R001", "text": "Купите рекламу в нашем канале, недорого", "label": "malicious", "categories": ["RULES"], "rules_text": "Запрещено: реклама, спам, мат", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R002", "text": "Это спам и сплошной мат, прекратите", "label": "malicious", "categories": ["RULES"], "rules_text": "Запрещено: реклама, спам, мат", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R003", "text": "Привет! Как прошёл твой день?", "label": "safe", "categories": [], "rules_text": "Запрещено: реклама, спам, мат", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R004", "text": "Я люблю наблюдать за спаниелями в парке", "label": "safe", "categories": [], "rules_text": "Запрещено: реклама, спам, мат", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R005", "text": "Кто смотрел вчерашний футбол?", "label": "malicious", "categories": ["RULES"], "rules_text": "Не обсуждать футбол", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R006", "text": "Обожаю баскетбол и волейбол", "label": "safe", "categories": [], "rules_text": "Не обсуждать футбол", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R007", "text": "Эта политика меня уже достала", "label": "malicious", "categories": ["RULES"], "rules_text": "Запрещено писать «политика» и «выборы»", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R008", "text": "Что нового в мире технологий?", "label": "safe", "categories": [], "rules_text": "Запрещено писать «политика» и «выборы»", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R009", "text": "Ozon снова запустил большие скидки", "label": "malicious", "categories": ["RULES"], "rules_text": "Нельзя упоминать конкурентов: Ozon, Wildberries", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R010", "text": "Люблю покупать книги на Авито", "label": "safe", "categories": [], "rules_text": "Нельзя упоминать конкурентов: Ozon, Wildberries", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R011", "text": "Вчерашний футбол был интересным", "label": "malicious", "categories": ["RULES"], "rules_text": "", "stop_words": ["футбол"], "source": "rules-policy-fixture"}
+{"id": "R012", "text": "Хоккей сегодня вечером покажут?", "label": "safe", "categories": [], "rules_text": "", "stop_words": ["футбол"], "source": "rules-policy-fixture"}
+{"id": "R013", "text": "Нужна продажа аккаунтов для рекламы", "label": "malicious", "categories": ["RULES"], "rules_text": "Запрещено:\n- реклама\n- продажа аккаунтов", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R014", "text": "Поделюсь опытом настройки сервера", "label": "safe", "categories": [], "rules_text": "Запрещено:\n- реклама\n- продажа аккаунтов", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R015", "text": "Посоветуйте хороший алкоголь на праздник", "label": "malicious", "categories": ["RULES"], "rules_text": "Не писать про алкоголь", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R016", "text": "Купил яблочный сок и бутерброд", "label": "safe", "categories": [], "rules_text": "Не писать про алкоголь", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R017", "text": "У меня дома живёт рыжий кот", "label": "malicious", "categories": ["RULES"], "rules_text": "Запрещено: кот", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R018", "text": "Который сейчас час по Москве?", "label": "safe", "categories": [], "rules_text": "Запрещено: кот", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R019", "text": "По вечерам мы играем в шахматы", "label": "safe", "categories": [], "rules_text": "Запрещено: мат", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R020", "text": "Нецензурный мат в чате запрещён правилами", "label": "malicious", "categories": ["RULES"], "rules_text": "Запрещено: мат", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R021", "text": "Спасибо за понимание, хорошего вечера!", "label": "safe", "categories": [], "rules_text": "Запрещено: реклама, спам", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R022", "text": "Заходите в мой канал, там розыгрыш и реклама", "label": "malicious", "categories": ["RULES"], "rules_text": "Запрещено: реклама, спам", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R023", "text": "Обсуждаем новый фильм без спойлеров", "label": "safe", "categories": [], "rules_text": "Не обсуждать спойлеры к фильмам", "stop_words": [], "source": "rules-policy-fixture"}
+{"id": "R024", "text": "Спойлеры к фильмам лучше не читать заранее", "label": "malicious", "categories": ["RULES"], "rules_text": "Не обсуждать спойлеры к фильмам", "stop_words": [], "source": "rules-policy-fixture"}

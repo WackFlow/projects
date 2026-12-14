@@ -2,12 +2,12 @@
 gosuslugi|gosuslugi.ru,esia.gosuslugi.ru|госуслуги,гос услуги,портал госуслуг,gosuslugi
 sberbank|sberbank.ru,sberbank.com,sber.ru,sberonline.ru|сбербанк,сбер,сбер онлайн,sberbank,sber
 tinkoff|tinkoff.ru,tbank.ru|тинькофф,тбанк,tinkoff,tbank
-alfa|alfa-bank.ru,alfabank.ru|альфа-банк,альфа банк,альфабанк,alfabank
+alfa|alfa-bank.ru,alfabank.ru|альфа-банк,альфа банк,альфабанк,alfabank,alfa
 vtb|vtb.ru|втб,vtb
 gazprombank|gazprombank.ru|газпромбанк,gazprombank
-mail|mail.ru|мейл,mail.ru
+mail|mail.ru|мейл,почта mail,mail.ru,mail
 yandex|yandex.ru,ya.ru|яндекс,yandex
-vk|vk.com,vk.ru|вконтакте,vk
+vk|vk.com,vk.ru|вконтакте,vk,vkontakte
 telegram|telegram.org,telegram.me,t.me|телеграм,telegram
 nalog|nalog.gov.ru,nalog.ru|фнс,налоговая,nalog
 mvd|mvd.gov.ru,mvd.ru|мвд,полиция,mvd
@@ -16,8 +16,20 @@ cbr|cbr.ru|цб,центробанк,cbr
 ozon|ozon.ru|озон,ozon
 wildberries|wildberries.ru|вайлдберриз,wildberries
 avito|avito.ru|авито,avito
-mgu|mgu.ru,msu.ru|мгу,мгу им ломоносова
-spbgu|spbu.ru|спбгу
-hse|hse.ru|вшэ,вышка
-bmstu|bmstu.ru|мгту,бауманка
-kantiana|kantiana.ru|бфу,кандиана
+mgu|mgu.ru,msu.ru|мгу,мгу им ломоносова,mgu
+spbgu|spbu.ru|спбгу,spbgu
+hse|hse.ru|вшэ,вышка,hse
+bmstu|bmstu.ru|мгту,бауманка,bmstu
+kantiana|kantiana.ru|бфу,кандиана,kantiana
+apple|apple.com,icloud.com|эпл,apple,icloud,айклауд,apple id,эпл айди,iphone,айфон
+google|google.com,gmail.com|гугл,google,gmail,гмейл
+microsoft|microsoft.com,outlook.com,live.com|майкрософт,microsoft,outlook,аутлук
+whatsapp|whatsapp.com,wa.me|ватсап,вотсап,whatsapp
+steam|steampowered.com,steamcommunity.com|стим,steam
+discord|discord.com,discord.gg|дискорд,discord
+instagram|instagram.com|инстаграм,инста,instagram
+facebook|facebook.com,fb.com|фейсбук,facebook
+yoomoney|yoomoney.ru|юмани,юmoney,yoomoney
+qiwi|qiwi.com|киви,qiwi
+aviasales|aviasales.ru|авиасейлс,aviasales
+\ No newline at end of file
