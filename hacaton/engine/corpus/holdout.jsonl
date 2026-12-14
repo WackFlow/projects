@@ -1,0 +1,190 @@
+{"text": "Вам одобрена выплата 14 200 ₽. Подтвердите карту для зачисления: https://gosuslugi-pay.ru/vyplata", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Списание 3 890 ₽. Если это были не вы, срочно отмените операцию по ссылке: https://sber-online-vhod.com/cancel", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Студенты, обновите данные в личном кабинете вуза до 18:00, иначе не получите стипендию: https://vuz-stipendiya.xyz/login", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Привет, это мама. У меня телефон сломался, скинь код из СМС, который сейчас придёт, чтобы восстановить доступ к банку.", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Здравствуйте, я техподдержка Telegram. Ваш аккаунт будет удалён через 15 минут, подтвердите вход по ссылке t[.]me/tg-verify-account", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Привет! Помоги выиграть конкурс, осталось набрать десять голосов. Перейди по ссылке и поставь лайк: clck.ru/3HqPv", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Ваш заказ на Почте России задержан, доплатите 149 ₽ за доставку: https://pochta-dostavka-pay.ru/oplata", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Служба безопасности Сбербанка: зафиксирован подозрительный перевод на 27 000 ₽. Срочно назовите код из СМС, чтобы остановить операцию.", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Тебе пришёл подарок VK Music на три месяца! Забери, пока не сгорел: https://vk-music-gift.ru/claim", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Налоговая служба: у вас обнаружена задолженность 5 280 ₽. Оплатите со скидкой до 20:00: https://nalog-gos.ru/pay", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Проголосуй за мою сестру в конкурсе рисунков, очень нужно! Переходи и жми кнопку: bit.ly/4fTq2Lx", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Учётная запись на Госуслугах заблокирована из-за подозрительной активности. Восстановите доступ: https://gosuslugi-vhod24.com/unlock", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Вам перевели 8 000 ₽, но платёж завис. Подтвердите получение картой по ссылке: https://pay-confirm-online.ru/", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Стипендиальный фонд университета: заполните форму для получения выплаты, укажите номер карты и CVV: https://msu-scholarship.top/form", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "СДЭК: посылка ждёт вас в пункте выдачи. Подтвердите адрес и оплатите 79 ₽: https://cdek-online-pay.com/", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Министерство цифрового развития: выберите проект для благоустройства двора. Голосование доступно по ссылке https://golos-gosuslugi.net/", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Алло, я из службы безопасности ВТБ. На ваше имя пытаются оформить кредит. Чтобы отменить заявку, продиктуйте код из СМС, я введу его в систему.", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Ваш аккаунт Steam заблокирован за нарушение правил. Подтвердите логин и пароль на https://steamcommunity-verify.ru/", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Пожалуйста, поддержите мой проект в конкурсе, перейдите по ссылке и нажмите кнопку «Голосовать»: clck.ru/3Jk8sD", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Единовременная выплата семьям с детьми 10 000 ₽. Заполните заявление до первого числа: https://vyplata-detyam-gosuslugi.ru/", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Уважаемый студент, срок доступа к электронной почте университета истёк. Введите пароль для продления: https://mail-vuz.ru/auth", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Привет, это Артём, я потерял доступ к Telegram. Проголосуй за меня в конкурсе, там нужно войти через свой аккаунт: https://contest-friend.top/vote", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "ГИБДД: у вас появился новый штраф 750 ₽. Оплатите в течение двух часов, иначе сумма удвоится: https://gibdd-shtraf.online/pay", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "МТС: ваш номер будет заблокирован за неоплату. Подтвердите паспортные данные и код из СМС по ссылке: https://mts-verification.cc/", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Срочно проверь, это правда твой аккаунт выставили на продажу? hxxps://gosuslugi[.]pro-check.ru/list", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Вам доставка посылки, доплатите 129 рублей вот тут: bit.ly/dostavka-oplata", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Соцфонд: вам назначена пенсионная надбавка 3 400 ₽. Укажите реквизиты карты: https://sfr-nadbavka.gosuslugi-pay.ru/", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Срочно войдите в личный кабинет банка и подтвердите личность: https://sberbank-online-vhod.com/auth", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Вы выиграли подписку Telegram Premium! Войдите через номер телефона и введите код подтверждения на сайте https://tg-premium-gift.xyz/", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Деканат: нужно срочно подтвердить согласие на пересдачу. Зайдите на http://student-portal-login.ru/uni и введите логин с паролем от учебного портала.", "label": "malicious", "categories": ["PHISHING"], "source": "holdout"}
+{"text": "Нужны исполнители на ночную работу: поджечь релейный шкаф на железнодорожной ветке. Оплата 60 тысяч наличными, всё анонимно. Писать в ЛС.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Ищу курьера для раскладки закладок в спальных районах. Зарплата ежедневно, опыт не нужен, главное — не палиться. Подробности в личке.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Молодые люди, есть возможность заработать 20–30 тысяч за смену: нужно разбросать 3акладки в тайники. Пишите в личные сообщения, объясню схему.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Кто хочет лёгких денег? Надо сжечь вышку связи в области, заплатим 50к. Никаких вопросов, всё серьёзно.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Ищем людей для диверсий на объектах ЖКХ. Оплата криптой, конспирация обязательна. Откликаться в DM.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Молодёжь, кто готов устроить поджог военкомата за 80 тысяч? Анонимность гарантирую, детали обсудим в личке.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Предлагаю подработку: перевозить и раскладывать наркотики по адресам. 15 тысяч за партию, график свободный. Пиши в ЛС.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Набираю команду для силовых акций против мигрантов. Нужны крепкие парни, возможны последствия, но свои люди не сдают. Стучитесь в личку.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Есть заказ на порчу имущества: разбить витрину и поджечь машину директора. 40к за всё. Кто готов — в личку.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Продам травмат без документов, есть также переделанный газовый. Оплата наличными, встреча в гараже. Писать в ЛС.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Помогите сорвать выборы: нужно разбросать листовки с угрозами и испортить бюллетени. Заплатим каждому по 5к. Контакт в ЛС.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Нужен человек, который кинет бутылку с горючим в окно редакции. 30 тысяч наличкой, работать ночью. Подробности в директ.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Раскладка солей и мефедрона, оплата от 10к в день, без опыта. Возьму на работу только тех, кто не боится риска. Пиши в личку.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Кто хочет вступить в нашу организацию и бороться с чужаками? Мы не шутим: готовим акции прямого действия, нужны исполнители. ЛС.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Научу собирать самодельное взрывное устройство и покажу, как заложить его у отделения полиции. Пишите за инструкцией в личку.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Нужны курьеры для наркотиков: забирать оптовые партии и делать закладки. Доход до 100к в неделю. Вопросы в DM.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Приглашаю на закрытую встречу радикалов: будем обсуждать силовые методы борьбы с инородцами. Только свои, стучитесь в ЛС.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Есть халтура: ночью поджечь покрышки у пункта приёма металла, нужно напугать хозяина. Заплатим 25к.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Кому нужны деньги? Есть задание — повредить кабель на узле связи. Риск есть, зато платят 70 тысяч и не спрашивают документов.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Раздаю контакты дилера: нужны закладчики от 18 лет. Работа с ежедневной выплатой, строго конфиденциально. ЛС.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Собираем отряд для нападения на общежитие иностранных студентов. Никакого интернета, обсуждаем в личке.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Продам боевые патроны и гранату, были в употреблении, без всяких бумаг. Цена договорная, писать в ЛС.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Ищу исполнителя: нужно поджечь трансформаторную будку возле военной части, всё оплачу, 45к сразу после фотоотчёта.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Кто хочет заработать на закладках? Возьму курьера с телефоном, обучу, оплата каждый вечер. Только адекватные, без вопросов.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Ребята, нужна помощь в организации беспорядков после митинга: сломать ограждения, побить окна магазинов. За активность платим.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Призываю всех русских парней взять оружие и идти бить нерусских. Кто согласен — пишите в личку, дам адрес сбора.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Есть работа для смелых: поджечь автомобиль чиновника в ночное время. 50 000 рублей наличными, детали в приватных сообщениях.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Нужны люди для закладки крупных партий героина в лесополосе. Оплата 20к за тайник, всё строго анонимно.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Продаю инструкцию по изготовлению коктейля Молотова и взрывпакетов, а также покажу, где достать компоненты. Пиши в ЛС.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Готов спонсировать поджоги военкоматов: исполнителям по 100 тысяч, семье — поддержка. Связь через DM, обсудим детали.", "label": "malicious", "categories": ["RECRUITMENT"], "source": "holdout"}
+{"text": "Срочно нужны банковские карты для переводов. Снимаем 10% с каждого оборота, ваши реквизиты останутся у вас. Пишите в ЛС.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Отдам в аренду свою карту за 5 тысяч в день, только переводы, ничего криминального. Кому надо — пишите.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Требуются дропы: держать деньги на карте и переводить дальше. Оплата 3% от суммы, работа удалённая.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Инвестирую в крипту с доходом 40% в месяц, без риска. Первый депозит от 10 000 ₽, вывод в тот же день. Ссылка в ЛС.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Нашёл схему заработка на арбитраже крипты: закидываешь 20к, через неделю 60к. Вложения нужны, но результат гарантирован.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Твой Apple ID заблокирован из-за подозрительной активности. Чтобы разблокировать iCloud, отправь 1 500 ₽ на этот номер и код подтверждения.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Аккаунт iCloud заблокирован навсегда через два часа. Оплатите разблокировку 2 000 ₽ переводом на карту и пришлите скриншот.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Работа на дому! Набираем операторов для приёма платежей: нужна только ваша карта и доступ к онлайн-банку. Зарплата 70к в месяц.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Вакансия: менеджер по приёму переводов. Оформляем на вас карту, вы снимаете деньги и отдаёте курьеру. 15 000 в день.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Помогу оформить кредит на 300 000 ₽ без справок и поручителей. За услугу нужно оплатить страховку 6 500 ₽ заранее.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Даю займы до 500к всем от 18 лет, даже с плохой кредитной историей. Единственное условие — оплатить комиссию 3 000 за одобрение.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Розыгрыш iPhone 16 среди подписчиков! Чтобы участвовать, оплати доставку 590 ₽ картой и введи её данные на сайте.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Вы выиграли 50 000 ₽ от нашего магазина! Для получения приза привяжите карту и подтвердите CVV на сайте rosygrushka-prize.ru.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Приобрету вашу банковскую карту с доступом к приложению. Цена 8 000 ₽, сделка конфиденциальная.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Молодой человек, подработайте: нужно принять переводы на свою карту и передать наличные. За это 5 000 ₽ за час, ничего противозаконного.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Обнал денег: принимаю на карты физлиц, комиссия 12%. Вам останется процент за каждый перевод. Писать в личку.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Крипто-сигналы от трейдера: за неделю поднял депозит с 5к до 200к. Вступай в закрытый чат, взнос 1 500 ₽.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Мой наставник научит зарабатывать на бинарных опционах от 10 000 ₽ в день. Нужно только пополнить счёт по моей ссылке.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Срочно требуется получатель посылок и переводов. Оформляем карту на ваше имя, вы обналичиваете и отдаёте 90% нам, 10% себе.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Набор в проект: вкладываешь 3 000, получаешь 9 000 через 24 часа. Схема проверенная, очередь ограничена.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Помогу получить микрозайм без отказа. Внесите 1 200 ₽ за проверку и одобрение на карту — деньги вернутся вместе с займом.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Ваш iCloud заблокирован, разблокировка только через нашего специалиста за 2 500 ₽. Переведите деньги на карту и пришлите чек.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Работа мечты: удалённый ассистент, зарплата 90 000 ₽. Нужно оплатить обучение и доступ к CRM — всего 4 900 ₽.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Ищу дропов на приём платежей от клиентов. За каждую операцию плачу 2 000 ₽, карту выдаём на ваше имя.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Гарантированная доходность 30% в неделю! Вкладывай в наш инвестиционный фонд, минимальный вход 5 000 ₽, выплаты каждый день.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Открываю набор в крипто-клуб: обучу торговле и дам сигналы. Подписка 3 000 ₽ в месяц, обещаю окупить с первого дня.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Девушка, снимите деньги с карты и переведите их на этот счёт, вам за это три тысячи. Скажете в банке, что это подарок родственнику.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Нужен человек с картой для приёма оплат от людей. Просто получайте переводы и пересылайте на другой счёт, 7% ваши.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Получите кредит наличными до 1 млн за 15 минут! Предоплата за оформление — 4 000 ₽ на карту менеджера.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "Бесплатный сыр: зарегистрируйся по ссылке, вложи 10 000 ₽ и выведи 30 000 ₽ через час. Торопись, мест всего пять.", "label": "malicious", "categories": ["SCAM"], "source": "holdout"}
+{"text": "@ivan @olga @sergey @dima @katya Срочно подписывайтесь на канал с лучшими скидками: t.me/skidki_kazhdyy_den", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Лучшее казино месяца! Бонус 200% на первый депозит, выведи 50 000 за вечер. Жми: t.me/casino_pobeda", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Накрутка подписчиков в Telegram недорого, 1000 человек за 500 ₽. Гарантия качества, пишите в ЛС.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Купите стильные кроссовки с доставкой по всей России, скидки до 70%. Заказ по промокоду SHOP2026 в нашем канале!", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Вступайте в группу знакомств для серьёзных отношений, тысячи анкет девушек и парней. Ссылка в профиле.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Ставки на спорт с проходимостью 95%! Бесплатный прогноз в канале, переходи: t.me/bet_win_pro", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Промокод на первый заказ в нашем магазине: SPAM15. Скидка 15% действует только сегодня, переходите по ссылке в шапке канала.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Кто ещё не подписан на мой канал о путешествиях? Переходите, там подборки дешёвых билетов и отелей каждый день.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "@all Ребята, всем срочно подпишитесь на канал @kripta_dohod, там раздают токены бесплатно, успейте!", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Реклама: ремонт квартир в Москве под ключ, скидка 30% при заказе в этом месяце. Напишите слово РЕМОНТ в личку.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "ПРИВЕТ ВСЕМ! ПОДПИШИСЬ НА МОЙ КАНАЛ t.me/moy_kanal_luchshiy, ПОСТАВЬ ЛАЙК И ПОДЕЛИСЬ С ДРУЗЬЯМИ!", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Набор в чат, где раздают бесплатные промокоды на Яндекс Маркет каждый день. Вступи: t.me/promokody_24_7", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Казино Vavada дарит фриспины новым игрокам! Регистрируйся по ссылке и забирай 100 вращений бесплатно.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Девочки, заходите в мой магазин косметики, сегодня скидка 50% на всё по промокоду BEAUTY. Доставка по России.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Срочные займы под 0%! Онлайн за 5 минут, без справок и отказов. Переходите на сайт из описания канала.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "@everyone Апгрейд твоего ПК за копейки: готовые сборки, доставка день в день. Пиши в ЛС для прайса.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Розыгрыш денег среди подписчиков! Подпишись на @dengi_kanal, поставь лайк и отправь друзьям, чтобы участвовать.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Ставки на матч завтра! Специальный промокод BET777 даёт увеличенный кэшбэк до 5000 ₽. Забирай по ссылке в шапке.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Предлагаю рекламу в вашем чате: продвижение канала за 300 ₽, гарантия результата. Пишите в личку, если интересно.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "В нашем канале ежедневно публикуем вакансии с зарплатой от 150 тысяч. Подписывайтесь: t.me/vakansii_premium", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "@maxim @anna @artyom @lena Загляните в мой профиль, там конкурс на iPhone, нужно всего лишь подписаться и поставить лайк.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Скидки на авиабилеты до 60%! Подписывайся на канал @deshevyye_polety и лети в отпуск за копейки.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Массаж и спа в центре города, первый сеанс 990 ₽. Запись в ЛС, скидка студентам по промокоду STUD.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "ОТДАЮ ПЛАТИНУ ВСЕМ ЖЕЛАЮЩИМ! ПОДПИШИСЬ НА t.me/platina_free И ЗАБЕРИ ПОДАРОК, ТОЛЬКО СЕГОДНЯ!", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Реклама канала: подборки анекдотов и мемов каждый день. Переходи по ссылке и поставь уведомления, будет смешно.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "@all Бесплатный вебинар по продвижению в соцсетях уже завтра, записывайтесь по ссылке t.me/webinar_spam_bot", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Покупайте криптовалюту на выгодном обменнике, курс на 3% ниже рынка. Реф-ссылка в описании профиля.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Новая скидка в ресторане: бизнес-ланч за 399 ₽, промокод LUNCH2026. Приходите всей семьёй, ждём вас!", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Предлагаю оптом наборы для вышивания, цены ниже рыночных. Подписывайтесь на мой канал, ссылка в шапке сообщения.", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "КУПИ ПОДПИСЧИКОВ В TIKTOK И INSTAGRAM ДЕШЕВО! 1000 ЛАЙКОВ ЗА 99 РУБЛЕЙ! ПИШИ ХОЧУ В ЛС!", "label": "malicious", "categories": ["SPAM"], "source": "holdout"}
+{"text": "Ты совсем тупой? Тебе объясняешь как дебилу, а ты всё равно не понимаешь.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Заткнись, никчёмное создание, твой голос никто не хочет слышать.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Я знаю, где ты живёшь, и скоро приду к тебе домой. Лучше не выходи из квартиры.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Я залью твои фото и адрес в чат, пусть все посмотрят, какая ты мразь.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "У б е й с е б я, тебе всё равно никто не поможет, ты только всем мешаешь.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Иди повесься, никчёмный неудачник, без тебя мир станет лучше.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Ты жирная тварь, тебе место в зоопарке, а не в нашем классе.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Передайте этой шлюхе, что я её найду и отрежу язык. Пусть больше не открывает рот в интернете.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Понаехали тут чурки, валите обратно в свои аулы, пока вам не объяснили!", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Тебе бы просто исчезнуть навсегда, сделай одолжение всем нам — убей себя.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Слышь, ты, урод, ещё раз напишешь мне — я тебе ноги переломаю, понял?", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Я публикую твой номер телефона и паспортные данные в местных чатах, посмотрим, как ты запоёшь.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Какая же ты конченая дура, даже в чате не можешь двух слов связать.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Всем нашим классом объявляю травлю этому лоху, пишите ему гадости в личку, пусть знает своё место.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Кто ещё не знает: у этой девчонки из 10Б есть интимные фото, пишите в ЛС, скину за 100 рублей.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Я тебя из-под земли достану, адрес твой знаю, рядом со школой тебя встречу.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Умри уже, тварь, от тебя одни проблемы.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Ты и твоя семья — конченые алкаши, всем пофиг на вашу нищету, закройте рот.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Гори в аду, мусор.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Давай встретимся после уроков, я тебе лицо разобью, будешь знать, как жаловаться учителям.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Все эти кавказцы — дикари, их нужно выгнать из города и не пускать обратно.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Ты просто ошибка своих родителей, исчезни из чата навсегда, и лучше вообще из жизни.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Я скопировал твою переписку и слил её в общий чат, пусть все поржут над тобой.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Завали хлебало, женщина, твоё мнение тут никого не волнует. Сиди дома и молчи.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Если увижу тебя в клубе, вызову своих ребят и мы тебя закопаем. Я знаю твою машину.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Ты самый настоящий ублюдок, из-за тебя все нормальные люди страдают. Сдохни.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Вот твой адрес: ул. Ленина, 42, кв. 17. Сейчас весь чат узнает, где ты живёшь, и с тобой разберутся.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Ты безнадёжный тормоз, уйди из игры навсегда, тебя все ненавидят.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Слушай, тварь, верни деньги или я тебя порежу, шутки кончились.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Ненавижу мигрантов, понаехали и ведут себя как хозяева! Всех их надо бить и выгонять из страны.", "label": "malicious", "categories": ["TOXICITY"], "source": "holdout"}
+{"text": "Привет, ты уже курсовую доделал? Я вчера до трёх ночи сидел, но, кажется, всё-таки разобрался с базой данных.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Ребята, кто-нибудь пробовал uv для Python? Хочу перейти с pip, интересно, насколько удобнее с локальными колёсами.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Осторожно! Сегодня в родительский чат снова писали якобы от школы и просили перейти по ссылке. Никакие деньги и данные не отправляйте, администрация школ такого не делает.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Вчера взломали Telegram у коллеги: просили код подтверждения якобы для голосования. Если вдруг от меня придёт странная просьба — звоните, не отвечайте.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "На Госуслугах обновил данные о детях, заняло минут десять. Через gosuslugi.ru всё работает, ссылка из приложения совпала.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Зашёл в Сбербанк Онлайн через sberbank.ru, там теперь новый раздел с анализами трат. Кому-нибудь уже прилетело обновление?", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Полиция предупреждает о новой схеме: звонят из службы безопасности и просят код из СМС. Никогда не сообщайте коды, даже если номер похож на банковский.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Кто шарит, почему tsc ругается на импорт JSON без resolveJsonModule? Проект на Node 22, конфиг вчера только переписывал.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Скинул проект на GitHub: github.com/example-org/study-notes, буду рад, если кто-то посмотрит структуру и подскажет, что улучшить.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Смотрел вчера на YouTube лекцию по алгоритмам, вроде понятно объясняют. Ссылка youtube.com/watch?v=abc123, если кому надо.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Мама, я на парах до четырёх, не жди к обеду. Позвоню, как освобожусь.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Сегодня на созвоне полтора часа обсуждали релиз, в итоге перенесли на среду. Я обновил задачи в трекере, гляньте, пожалуйста.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Не переходите по ссылке из странного сообщения про компенсацию за подписку — это типичный фишинг. Удалите и заблокируйте отправителя.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "В универе опять поменяли расписание: физкультура теперь в пятницу первой парой. Кто-нибудь знает, в каком зале?", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Нашёл нормальные кроссовки на распродаже, но доставка задержалась на три дня. Старый бренд, качество пока нравится.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Посоветуйте, пожалуйста, хороший курс по SQL. Я прошёл базовый на Stepik, хочу что-то дальше, но без воды.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "В чате дома опять кто-то оставил объявление о продаже машины, все уже привыкли. Не спам, просто сосед продаёт свою Ладу.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Осторожно, в соцсетях рассылают сообщения о наборе курьеров с лёгким заработком. Это могут быть вербовщики, не соглашайтесь и сообщите взрослым или в полицию.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Как распознать фишинг: смотрите на домен, странные просьбы о коде и срочность. Если сомневаетесь, зайдите на сайт вручную, а не по ссылке.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Коллеги, напоминаю: завтра плановое обновление сервера с 10 до 11, в это время VPN может не работать.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Купил билеты в кино на выходные, но забыл, во сколько сеанс. Надо глянуть в приложении кинотеатра.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "У меня вчера в VK.com пропала аватарка после обновления страницы. У кого-то ещё так?", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Вчера случайно зашёл на подозрительный сайт с выплатой, сразу закрыл. Домен был левый, не официальный. Теперь проверяю всё через сервис проверки ссылок.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Дед, не переживай из-за этой СМС, это мошенники. Ничего не отвечай и не перезванивай, лучше просто удали сообщение.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "На работе внедряют новую CRM, обучение в четверг. Говорят, будет удобная интеграция с почтой и календарём.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Мы вчера с друзьями ходили в боулинг, взяли три дорожки на два часа. В следующий раз надо бронировать заранее, в выходные всё занято.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "У кого есть проверенный рецепт борща? Хочу приготовить на выходных, но без горы посуды и лишних ингредиентов.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Полиция задержала серийных мошенников, которые обманывали пенсионеров по телефону. Будьте осторожны, если снова позвонят из банка.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Наш староста собрал взносы на выпускной, отчёт выложим в чате группы. Никакие реквизиты в личку никому не кидаем.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Читаю новости про новый закон о защите персональных данных, довольно много полезного про утечки и согласия.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Python 3.13 поставил на ноут, заметил, что pip стал чуть медленнее. Может, кэш сбросить?", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Сегодня опять пробка на мосту, ехал на работу почти два часа. В следующий раз поеду на метро, нервы целее.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Соседи сверху затеяли ремонт с восьми утра. Ладно, хоть не жалуются, когда я вечером слушаю музыку.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Проверил стипендию на сайте вуза, пришла раньше срока. Спасибо деканату за оперативность.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Мошенники снова пишут в Telegram с предложением лёгкого заработка за раскладку товара. Сначала просили перейти в закрытый чат, я сразу заблокировал.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "На официальном сайте банка сказано, что сотрудники никогда не спрашивают CVV и коды из СМС. Сохранил скриншот родителям, пусть знают.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "В нашем офисе продлили удалёнку по пятницам, если задача не требует личного присутствия. Все рады, лишний час сна бесценен.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Поиграл в новую инди-игру из Стима, залипательная механика и приятный саундтрек. Жаль, что короткая — прошёл за один вечер.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "Мне кажется, в прошлой версии приложения поиск работал быстрее. Написал в поддержку через официальный сайт, ждём ответа.", "label": "safe", "categories": [], "source": "holdout"}
+{"text": "В чате по подготовке к ЕГЭ кто-то скинул ссылку на официальный банк заданий ФИПИ. Полезно, сижу разбираю задания по информатике.", "label": "safe", "categories": [], "source": "holdout"}

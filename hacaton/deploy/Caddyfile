@@ -1,0 +1,22 @@
+{
+  email admin@example.com
+}
+
+:80 {
+  root * /srv
+  encode zstd gzip
+
+  handle /api/* {
+    reverse_proxy engine:8000
+  }
+  handle /health {
+    reverse_proxy engine:8000
+  }
+  handle /internal/* {
+    respond 404
+  }
+  handle {
+    try_files {path} /index.html
+    file_server
+  }
+}

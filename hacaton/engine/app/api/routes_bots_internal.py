@@ -1,0 +1,475 @@
+"""Внутренние эндпоинты ботов Конфигуратора и Поддержки."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.api.deps import require_internal
+from app.config import get_settings
+from app.db import get_db
+from app.models.entities import Chat, ChatDailyStat, Incident, Organization, Ticket, User
+from app.services.auth_service import (
+    ensure_telegram_user,
+    issue_token,
+    panel_magic_link,
+    user_primary_org,
+)
+from app.services.event_service import ensure_settings, load_chat
+from app.services.settings import get_brand_name, is_approval_required
+from app.services.stats import audit, today_str
+
+router = APIRouter(prefix="/internal", dependencies=[Depends(require_internal)])
+
+
+class TgUserRequest(BaseModel):
+    telegram_id: int
+    username: str | None = None
+    name: str | None = None
+
+
+class ChatSettingsUpdate(BaseModel):
+    telegram_id: int
+    platform: str = "telegram"
+    external_chat_id: str
+    mode: str | None = None
+    review_threshold: int | None = Field(default=None, ge=0, le=100)
+    block_threshold: int | None = Field(default=None, ge=0, le=100)
+    custom_rules_text: str | None = None
+    stop_words: list[str] | None = None
+    response_language: str | None = None
+
+
+@router.post("/config/start")
+async def config_start(
+    payload: TgUserRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    user, org, membership = await ensure_telegram_user(
+        session,
+        telegram_id=payload.telegram_id,
+        username=payload.username,
+        name=payload.name,
+    )
+    token = await issue_token(
+        session, kind="magic_login", user_id=user.id, org_id=org.id, ttl_seconds=900
+    )
+    settings = get_settings()
+    await session.commit()
+    return {
+        "user_id": user.id,
+        "org": {"id": org.id, "name": org.name, "status": org.status},
+        "role": membership.role,
+        "brand": await get_brand_name(session),
+        "approval_required": await is_approval_required(session),
+        "panel_link": panel_magic_link(settings.public_url, token),
+        "panel_url": settings.public_url,
+    }
+
+
+@router.post("/config/me")
+async def config_me(
+    payload: TgUserRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    user = (
+        await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="Пользователь не зарегистрирован")
+    org, role = await user_primary_org(session, user)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Нет организации")
+    chats_count = int(
+        (
+            await session.execute(
+                select(func.count()).select_from(Chat).where(Chat.org_id == org.id)
+            )
+        ).scalar_one()
+    )
+    return {
+        "user_id": user.id,
+        "org": {"id": org.id, "name": org.name, "status": org.status},
+        "role": role,
+        "chats_count": chats_count,
+        "brand": await get_brand_name(session),
+        "approval_required": await is_approval_required(session),
+    }
+
+
+@router.post("/config/magic-link")
+async def config_magic_link(
+    payload: TgUserRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    user = (
+        await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="Пользователь не зарегистрирован")
+    org, _ = await user_primary_org(session, user)
+    token = await issue_token(
+        session,
+        kind="magic_login",
+        user_id=user.id,
+        org_id=org.id if org else None,
+        ttl_seconds=900,
+    )
+    await session.commit()
+    return {"panel_link": panel_magic_link(get_settings().public_url, token), "expires_in": 900}
+
+
+class ChatLinkCodeRequest(BaseModel):
+    telegram_id: int
+
+
+@router.post("/config/chat-link-code")
+async def config_chat_link_code(
+    payload: ChatLinkCodeRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    user = (
+        await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="Пользователь не зарегистрирован")
+    org, _ = await user_primary_org(session, user)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Нет организации")
+    code = await issue_token(
+        session, kind="chat_link", org_id=org.id, ttl_seconds=86400, prefix="", short=True
+    )
+    settings = get_settings()
+    bot_username = settings.telegram_moderator_bot_username.lstrip("@")
+    deep_link = f"https://t.me/{bot_username}?startgroup={code}" if bot_username else None
+    await session.commit()
+    return {
+        "code": code,
+        "expires_in": 86400,
+        "deep_link": deep_link,
+        "command_hint": f"/link {code}",
+        "moderator_bot_username": bot_username or None,
+    }
+
+
+@router.post("/config/chats")
+async def config_chats(
+    payload: TgUserRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    user = (
+        await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="Пользователь не зарегистрирован")
+    org, _ = await user_primary_org(session, user)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Нет организации")
+    chats = list(
+        (
+            await session.execute(
+                select(Chat)
+                .options(selectinload(Chat.settings))
+                .where(Chat.org_id == org.id)
+                .order_by(Chat.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    result = []
+    for chat in chats:
+        st = ensure_settings(chat)
+        stat = (
+            await session.execute(
+                select(ChatDailyStat).where(
+                    ChatDailyStat.chat_id == chat.id, ChatDailyStat.day == today_str()
+                )
+            )
+        ).scalar_one_or_none()
+        result.append(
+            {
+                "id": chat.id,
+                "platform": chat.platform,
+                "external_id": chat.external_id,
+                "title": chat.title,
+                "mode": chat.mode,
+                "review_threshold": st.review_threshold,
+                "block_threshold": st.block_threshold,
+                "lockdown": st.lockdown,
+                "custom_rules_text": st.custom_rules_text,
+                "stop_words": st.stop_words or [],
+                "incidents_today": stat.incidents_total if stat else 0,
+                "messages_today": stat.messages_total if stat else 0,
+            }
+        )
+    return {"org": {"id": org.id, "name": org.name, "status": org.status}, "chats": result}
+
+
+@router.post("/config/chat-settings")
+async def config_chat_settings(
+    payload: ChatSettingsUpdate, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    user = (
+        await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="Пользователь не зарегистрирован")
+    org, _ = await user_primary_org(session, user)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Нет организации")
+    chat = await load_chat(session, payload.platform, payload.external_chat_id)
+    if chat is None or chat.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Чат не найден")
+    st = ensure_settings(chat)
+    if payload.mode is not None:
+        if payload.mode not in {"off", "review", "auto"}:
+            raise HTTPException(status_code=400, detail="Режим: off, review или auto")
+        chat.mode = payload.mode
+    if payload.review_threshold is not None:
+        st.review_threshold = payload.review_threshold
+    if payload.block_threshold is not None:
+        st.block_threshold = payload.block_threshold
+    if st.review_threshold > st.block_threshold:
+        raise HTTPException(
+            status_code=400, detail="review_threshold не может быть больше block_threshold"
+        )
+    if payload.custom_rules_text is not None:
+        st.custom_rules_text = payload.custom_rules_text[:4000]
+    if payload.stop_words is not None:
+        st.stop_words = [w.strip().lower() for w in payload.stop_words if w.strip()][:200]
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=user.id,
+        actor_type="telegram_config_bot",
+        action="chat.settings_update",
+        details={"chat_id": chat.id},
+    )
+    await session.commit()
+    return {
+        "ok": True,
+        "mode": chat.mode,
+        "review_threshold": st.review_threshold,
+        "block_threshold": st.block_threshold,
+    }
+
+
+class ConfigIncidentsRequest(BaseModel):
+    telegram_id: int
+    after_id: int = 0
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+@router.post("/config/incidents")
+async def config_incidents(
+    payload: ConfigIncidentsRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    user = (
+        await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="Пользователь не зарегистрирован")
+    org, _ = await user_primary_org(session, user)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Нет организации")
+    stmt = (
+        select(Incident)
+        .where(Incident.org_id == org.id, Incident.id > payload.after_id)
+        .order_by(Incident.id.asc())
+        .limit(payload.limit)
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    return {
+        "incidents": [
+            {
+                "id": row.id,
+                "chat_id": row.external_chat_id,
+                "category": row.category,
+                "score": row.score,
+                "severity": row.verdict,
+                "status": row.status,
+                "username": row.username,
+                "text": row.text[:200],
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.get("/adapters/{platform}")
+async def adapter_configs(platform: str, session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    from app.core.security import decrypt_secret
+
+    orgs = list((await session.execute(select(Organization))).scalars().all())
+    items: list[dict[str, Any]] = []
+    for org in orgs:
+        if org.status != "approved":
+            continue
+        if platform == "vk":
+            token = decrypt_secret(org.vk_group_token_enc or "")
+            if token and org.vk_group_id:
+                items.append({"org_id": org.id, "group_id": org.vk_group_id, "token": token})
+        elif platform == "max":
+            token = decrypt_secret(org.max_bot_token_enc or "")
+            if token:
+                items.append({"org_id": org.id, "token": token})
+    return {"items": items}
+
+
+# ---------------- Support ----------------
+
+
+class SupportTicketRequest(BaseModel):
+    telegram_id: int
+    username: str | None = None
+    text: str = ""
+    incident_id: int | None = None
+
+
+@router.post("/support/ticket")
+async def support_ticket(
+    payload: SupportTicketRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    user = (
+        await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
+    ).scalar_one_or_none()
+    org: Organization | None = None
+    if user is not None:
+        org, _ = await user_primary_org(session, user)
+    incident_id = payload.incident_id
+    if incident_id is None:
+        import re
+
+        match = re.search(r"#(\d+)", payload.text)
+        if match:
+            incident_id = int(match.group(1))
+    incident = await session.get(Incident, incident_id) if incident_id else None
+    if incident is not None and org is not None and incident.org_id != org.id:
+        incident = None
+    ticket_org_id = org.id if org else (incident.org_id if incident else None)
+    ticket = Ticket(
+        org_id=ticket_org_id,
+        chat_id=incident.chat_id if incident else None,
+        incident_id=incident.id if incident else None,
+        platform="telegram",
+        platform_user_id=str(payload.telegram_id),
+        username=payload.username,
+        subject=f"Обращение #{incident.id}" if incident else "Обращение",
+        text=payload.text[:4000],
+        status="open",
+    )
+    session.add(ticket)
+    await session.flush()
+    await audit(
+        session,
+        org_id=org.id if org else None,
+        actor_user_id=user.id if user else None,
+        actor_type="support_bot",
+        action="support.ticket_created",
+        details={"ticket_id": ticket.id, "incident_id": incident.id if incident else None},
+    )
+    await session.commit()
+    return {"ticket_id": ticket.id, "status": ticket.status}
+
+
+class SupportAppealRequest(BaseModel):
+    telegram_id: int
+    username: str | None = None
+    incident_id: int
+    text: str = ""
+
+
+@router.post("/support/appeal")
+async def support_appeal(
+    payload: SupportAppealRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    incident = await session.get(Incident, payload.incident_id)
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Инцидент не найден")
+    user = (
+        await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
+    ).scalar_one_or_none()
+    org: Organization | None = None
+    if user is not None:
+        org, _ = await user_primary_org(session, user)
+    ticket = Ticket(
+        org_id=incident.org_id,
+        chat_id=incident.chat_id,
+        incident_id=incident.id,
+        platform="telegram",
+        platform_user_id=str(payload.telegram_id),
+        username=payload.username,
+        subject=f"Апелляция на решение #{incident.id}",
+        text=payload.text[:4000],
+        status="open",
+    )
+    session.add(ticket)
+    await session.flush()
+    await session.commit()
+    return {"ticket_id": ticket.id, "status": ticket.status, "incident_id": incident.id}
+
+
+@router.post("/support/tickets")
+async def support_tickets(
+    payload: TgUserRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    stmt = (
+        select(Ticket)
+        .where(Ticket.platform_user_id == str(payload.telegram_id))
+        .order_by(Ticket.id.desc())
+        .limit(20)
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    return {
+        "tickets": [
+            {
+                "id": row.id,
+                "subject": row.subject,
+                "status": row.status,
+                "text": row.text,
+                "answer": row.answer,
+                "incident_id": row.incident_id,
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.post("/support/pending")
+async def support_pending(
+    payload: TgUserRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    stmt = (
+        select(Ticket)
+        .where(
+            Ticket.platform_user_id == str(payload.telegram_id),
+            Ticket.status == "answered",
+            Ticket.answer_delivered.is_(False),
+        )
+        .order_by(Ticket.id.asc())
+        .limit(10)
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    return {
+        "tickets": [{"id": row.id, "subject": row.subject, "answer": row.answer} for row in rows]
+    }
+
+
+class SupportDeliveredRequest(BaseModel):
+    telegram_id: int
+    ticket_ids: list[int]
+
+
+@router.post("/support/delivered")
+async def support_delivered(
+    payload: SupportDeliveredRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    for ticket_id in payload.ticket_ids:
+        ticket = await session.get(Ticket, ticket_id)
+        if ticket is not None and ticket.platform_user_id == str(payload.telegram_id):
+            ticket.answer_delivered = True
+    await session.commit()
+    return {"ok": True}

@@ -1,0 +1,3 @@
+# Доверенные Telegram-каналы (username без @).
+durov
+telegram

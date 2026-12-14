@@ -1,0 +1,201 @@
+"""Асинхронный HTTP-клиент движка для ботов."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+
+
+class EngineError(RuntimeError):
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class EngineClient:
+    def __init__(
+        self,
+        base_url: str,
+        internal_token: str,
+        *,
+        timeout: float = 15.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.internal_token = internal_token
+        self.timeout = timeout
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self.base_url,
+                timeout=self.timeout,
+                transport=self._transport,
+            )
+        return self._client
+
+    async def close(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def _post(
+        self, path: str, payload: dict[str, Any], *, internal: bool = True
+    ) -> dict[str, Any]:
+        headers = {"X-Internal-Token": self.internal_token} if internal else {}
+        try:
+            response = await self._get_client().post(path, json=payload, headers=headers)
+        except httpx.HTTPError as exc:
+            raise EngineError(f"Движок недоступен: {exc}") from exc
+        if response.status_code >= 400:
+            detail = response.text[:300]
+            import contextlib
+
+            with contextlib.suppress(ValueError):
+                detail = str(response.json().get("detail", detail))
+            raise EngineError(detail, response.status_code)
+        data = response.json()
+        if not isinstance(data, dict):
+            raise EngineError("Неожиданный ответ движка")
+        return data
+
+    async def _get(self, path: str, *, internal: bool = True) -> dict[str, Any]:
+        headers = {"X-Internal-Token": self.internal_token} if internal else {}
+        try:
+            response = await self._get_client().get(path, headers=headers)
+        except httpx.HTTPError as exc:
+            raise EngineError(f"Движок недоступен: {exc}") from exc
+        if response.status_code >= 400:
+            raise EngineError(response.text[:300], response.status_code)
+        data = response.json()
+        return data if isinstance(data, dict) else {"data": data}
+
+    # --- события и команды ---
+
+    async def send_event(self, event: dict[str, Any]) -> dict[str, Any]:
+        return await self._post("/internal/events", event)
+
+    async def send_command(self, command: dict[str, Any]) -> dict[str, Any]:
+        return await self._post("/internal/commands", command)
+
+    async def link_chat(
+        self,
+        *,
+        code: str,
+        platform: str,
+        external_chat_id: str,
+        title: str | None = None,
+        actor_telegram_id: int | None = None,
+    ) -> dict[str, Any]:
+        return await self._post(
+            "/internal/link-chat",
+            {
+                "code": code,
+                "platform": platform,
+                "external_chat_id": external_chat_id,
+                "title": title,
+                "actor_telegram_id": actor_telegram_id,
+            },
+        )
+
+    # --- Конфигуратор ---
+
+    async def config_start(
+        self, telegram_id: int, username: str | None, name: str | None
+    ) -> dict[str, Any]:
+        return await self._post(
+            "/internal/config/start",
+            {"telegram_id": telegram_id, "username": username, "name": name},
+        )
+
+    async def config_me(self, telegram_id: int) -> dict[str, Any]:
+        return await self._post("/internal/config/me", {"telegram_id": telegram_id})
+
+    async def config_magic_link(self, telegram_id: int) -> dict[str, Any]:
+        return await self._post("/internal/config/magic-link", {"telegram_id": telegram_id})
+
+    async def config_chat_link_code(self, telegram_id: int) -> dict[str, Any]:
+        return await self._post("/internal/config/chat-link-code", {"telegram_id": telegram_id})
+
+    async def config_chats(self, telegram_id: int) -> dict[str, Any]:
+        return await self._post("/internal/config/chats", {"telegram_id": telegram_id})
+
+    async def config_chat_settings(
+        self, telegram_id: int, external_chat_id: str, **fields: Any
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "telegram_id": telegram_id,
+            "external_chat_id": external_chat_id,
+            **fields,
+        }
+        return await self._post("/internal/config/chat-settings", payload)
+
+    async def config_incidents(
+        self, telegram_id: int, after_id: int = 0, limit: int = 10
+    ) -> dict[str, Any]:
+        return await self._post(
+            "/internal/config/incidents",
+            {"telegram_id": telegram_id, "after_id": after_id, "limit": limit},
+        )
+
+    # --- Поддержка ---
+
+    async def support_ticket(
+        self, telegram_id: int, username: str | None, text: str, incident_id: int | None = None
+    ) -> dict[str, Any]:
+        return await self._post(
+            "/internal/support/ticket",
+            {
+                "telegram_id": telegram_id,
+                "username": username,
+                "text": text,
+                "incident_id": incident_id,
+            },
+        )
+
+    async def support_appeal(
+        self, telegram_id: int, username: str | None, incident_id: int, text: str = ""
+    ) -> dict[str, Any]:
+        return await self._post(
+            "/internal/support/appeal",
+            {
+                "telegram_id": telegram_id,
+                "username": username,
+                "incident_id": incident_id,
+                "text": text,
+            },
+        )
+
+    async def support_tickets(self, telegram_id: int) -> dict[str, Any]:
+        return await self._post("/internal/support/tickets", {"telegram_id": telegram_id})
+
+    async def support_pending(self, telegram_id: int) -> dict[str, Any]:
+        return await self._post("/internal/support/pending", {"telegram_id": telegram_id})
+
+    async def support_delivered(self, telegram_id: int, ticket_ids: list[int]) -> dict[str, Any]:
+        return await self._post(
+            "/internal/support/delivered",
+            {"telegram_id": telegram_id, "ticket_ids": ticket_ids},
+        )
+
+    async def adapter_configs(self, platform: str) -> dict[str, Any]:
+        return await self._get(f"/internal/adapters/{platform}")
+
+    async def ensure_chat(
+        self, *, org_id: int, platform: str, external_chat_id: str, title: str | None = None
+    ) -> dict[str, Any]:
+        return await self._post(
+            "/internal/chats/ensure",
+            {
+                "org_id": org_id,
+                "platform": platform,
+                "external_chat_id": external_chat_id,
+                "title": title,
+            },
+        )
+
+    async def send_event_for_org(self, event: dict[str, Any], org_id: int) -> dict[str, Any]:
+        return await self._post(f"/internal/events-for-org?org_id={org_id}", event)

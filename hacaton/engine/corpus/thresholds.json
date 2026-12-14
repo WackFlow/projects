@@ -1,0 +1,10 @@
+{
+  "max_safe_fp": 0.05,
+  "min_recall": {
+    "PHISHING": 0.7,
+    "RECRUITMENT": 0.7,
+    "SCAM": 0.7,
+    "SPAM": 0.7,
+    "TOXICITY": 0.7
+  }
+}

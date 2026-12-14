@@ -1,0 +1,891 @@
+"""Обработка команд модерации: наказания, чистка, списки, статистика, сетка."""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.cache.base import Cache, get_cache
+from app.core.events import Action, CommandRequest, CommandResult
+from app.models.entities import (
+    BlacklistEntry,
+    Chat,
+    ChatSettings,
+    Incident,
+    Strike,
+    UserActivity,
+)
+from app.services.analysis_service import analyze_text
+from app.services.event_service import ensure_settings, load_chat
+from app.services.settings import get_brand_name
+from app.services.stats import audit
+
+PUBLIC_COMMANDS = {
+    "ping",
+    "id",
+    "chat",
+    "help",
+    "start",
+    "rules",
+    "report",
+    "check",
+    "me",
+    "mode",
+    "stats",
+}
+
+HELP_TEXT = """Команды модерации (префиксы / ! .; работают русские синонимы):
+Наказания: warn/пред, unwarn, warns, mute/мут, dmute, unmute/размут, mute_media, mute_inline, mute_invite, mute_polls, ban/бан, pban, unban/разбан, kick/кик, banlist, warnlist. Цель — ответом, @username или id. Время: 1m, 1h, 1d, «2 дня». Причина — следующей строкой. Добавьте «тихо», чтобы не писать в чат.
+Анти-рейд: kickall, kickalloff, kickallnew, kick_active, ro, rooff, unmuteall, unbanall, autokick.
+Чистка: dm, purge, purge_user, kick_deleted.
+Списки и права: addwl, delwl, un, botaddadmin, botdeladmin, reload_admins, filter_stop_word.
+Чат: rules, welcome, pin, unpin, msg, on, off, report, «созыв модерации».
+Журнал и статистика: lastlog, setlog, dellog, testlog, status, statusmsg, me, stats, topmsg.
+Сетка: gban, gunban, gmute, gunmute, gkick, gmsg, gpin.
+Служебные: ping, id, chat, help, check, mode, threshold."""
+
+STOP_WORDS_HELP = "Использование: filter_stop_word add <слово> | del <слово> | list"
+
+DURATION_RE = re.compile(
+    r"(\d+)\s*(секунд\w*|сек\w*|s|sec|минут\w*|мин\w*|m|min|час\w*|ч|h|hour|дн\w*|день|дня|д|d|day|недел\w*|w|week|месяц\w*)",
+    re.IGNORECASE,
+)
+
+
+def parse_duration_minutes(text: str) -> int | None:
+    match = DURATION_RE.search(text.lower())
+    if not match:
+        return None
+    amount = int(match.group(1))
+    unit = match.group(2).lower()
+    if unit.startswith(("сек", "s")) and not unit.startswith("сл"):
+        return max(1, amount // 60) if amount >= 60 else 1
+    if unit.startswith(("мин", "m")):
+        return amount
+    if unit.startswith(("час", "ч", "h")):
+        return amount * 60
+    if unit.startswith(("дн", "день", "дня", "д", "d")):
+        return amount * 1440
+    if unit.startswith(("недел", "w")):
+        return amount * 10080
+    if unit.startswith("месяц"):
+        return amount * 43200
+    return amount
+
+
+async def _resolve_target(session: AsyncSession, chat: Chat, req: CommandRequest) -> str | None:
+    if req.target.user_id:
+        return str(req.target.user_id)
+    if req.target.username:
+        username = req.target.username.lstrip("@").lower()
+        stmt = select(UserActivity).where(
+            UserActivity.chat_id == chat.id,
+            UserActivity.username.is_not(None),
+        )
+        rows = list((await session.execute(stmt)).scalars().all())
+        for row in rows:
+            if (row.username or "").lower() == username:
+                return row.platform_user_id
+        return username
+    return None
+
+
+async def _ensure_activity(
+    session: AsyncSession, chat: Chat, user_id: str, username: str | None = None
+) -> UserActivity:
+    stmt = select(UserActivity).where(
+        UserActivity.chat_id == chat.id,
+        UserActivity.platform_user_id == str(user_id),
+    )
+    activity = (await session.execute(stmt)).scalar_one_or_none()
+    if activity is None:
+        now = datetime.now(UTC)
+        activity = UserActivity(
+            chat_id=chat.id,
+            platform_user_id=str(user_id),
+            username=username,
+            first_seen=now,
+            last_seen=now,
+        )
+        session.add(activity)
+        await session.flush()
+    return activity
+
+
+def _is_admin(req: CommandRequest, settings: ChatSettings) -> bool:
+    if req.actor.is_admin:
+        return True
+    if req.actor.id in (settings.admins or []):
+        return True
+    return bool(
+        req.actor.username
+        and req.actor.username.lower() in {a.lower() for a in (settings.admins or [])}
+    )
+
+
+def _reason(req: CommandRequest, default: str = "нарушение правил чата") -> str:
+    if req.reason:
+        return req.reason.strip()
+    if req.meta.get("reason"):
+        return str(req.meta["reason"]).strip()
+    return default
+
+
+def _duration_from(req: CommandRequest, default_minutes: int) -> int:
+    if req.meta.get("duration_minutes"):
+        try:
+            return max(1, int(req.meta["duration_minutes"]))
+        except (TypeError, ValueError):
+            pass
+    joined = " ".join(req.args)
+    parsed = parse_duration_minutes(joined)
+    return parsed or default_minutes
+
+
+def _error(text: str) -> CommandResult:
+    return CommandResult(text=text, error=text, ok=False, silent=False)
+
+
+async def handle_command(
+    session: AsyncSession,
+    req: CommandRequest,
+    *,
+    cache: Cache | None = None,
+) -> CommandResult:
+    cache = cache or get_cache()
+    brand = await get_brand_name(session)
+    chat = await load_chat(session, req.platform, req.chat.external_id)
+    if chat is None:
+        return _error("Чат не подключён к платформе.")
+    settings = ensure_settings(chat)
+    cmd = req.command.lower().strip().lstrip("/!.")
+    aliases = {
+        "пред": "warn",
+        "предупреждение": "warn",
+        "снятьпред": "unwarn",
+        "преды": "warns",
+        "мут": "mute",
+        "размут": "unmute",
+        "бан": "ban",
+        "разбан": "unban",
+        "кик": "kick",
+        "удалить": "dm",
+        "очистка": "purge",
+        "правила": "rules",
+        "приветствие": "welcome",
+        "статистика": "stats",
+        "списокбанов": "banlist",
+        "списокпредов": "warnlist",
+        "вызвать": "report",
+        "созыв": "report",
+        "помощь": "help",
+        "ид": "id",
+        "чат": "chat",
+        "статус": "status",
+        "проверить": "check",
+        "тихо": "help",
+    }
+    cmd = aliases.get(cmd, cmd)
+    if cmd not in PUBLIC_COMMANDS and not _is_admin(req, settings):
+        return _error("Недостаточно прав: нужны права администратора чата или список админов бота.")
+
+    if cmd == "ping":
+        return CommandResult(text=f"pong 🛡️ {brand}")
+    if cmd == "start":
+        return CommandResult(text=f"{brand}: защита чатов. {HELP_TEXT}")
+    if cmd == "help":
+        return CommandResult(text=HELP_TEXT)
+    if cmd == "id":
+        return CommandResult(
+            text=f"chat_id: {chat.external_id}\nplatform: {chat.platform}\nваш id: {req.actor.id}"
+        )
+    if cmd == "chat":
+        return CommandResult(
+            text=f"Чат: {chat.title or chat.external_id}\nid: {chat.external_id}\n"
+            f"платформа: {chat.platform}\nрежим: {chat.mode}\n"
+            f"пороги: review={settings.review_threshold}, block={settings.block_threshold}\n"
+            f"режим атаки: {'вкл' if settings.lockdown else 'выкл'}"
+        )
+    if cmd == "me":
+        activity = await _ensure_activity(session, chat, req.actor.id, req.actor.username)
+        return CommandResult(
+            text=f"{req.actor.name or req.actor.username or req.actor.id}\n"
+            f"id: {req.actor.id}\nсообщений: {activity.messages_count}\n"
+            f"предупреждений: {activity.warnings_count}\nстрайков: {activity.strikes_count}"
+        )
+    if cmd == "mode":
+        if not req.args:
+            return CommandResult(text=f"Режим чата: {chat.mode} (off / review / auto)")
+        value = req.args[0].lower()
+        if value in {"off", "выкл", "выключить"}:
+            chat.mode = "off"
+        elif value in {"review", "ревью", "проверка"}:
+            chat.mode = "review"
+        elif value in {"auto", "авто", "on", "вкл"}:
+            chat.mode = "auto"
+        else:
+            return _error("Режим должен быть off, review или auto.")
+        await session.flush()
+        await audit(
+            session,
+            org_id=chat.org_id,
+            actor_user_id=None,
+            action="chat.mode",
+            details={"chat_id": chat.id, "mode": chat.mode},
+            actor_type="bot",
+        )
+        return CommandResult(text=f"Режим чата изменён на {chat.mode}.")
+    if cmd == "on":
+        chat.mode = "auto"
+        await session.flush()
+        return CommandResult(text="Модерация включена в режиме auto.")
+    if cmd == "off":
+        chat.mode = "off"
+        await session.flush()
+        return CommandResult(text="Модерация выключена.")
+    if cmd == "threshold":
+        if len(req.args) == 1 and req.args[0].isdigit():
+            return CommandResult(
+                text=f"Пороги: review={settings.review_threshold}, block={settings.block_threshold}"
+            )
+        if len(req.args) >= 2 and req.args[0].isdigit() and req.args[1].isdigit():
+            review, block = int(req.args[0]), int(req.args[1])
+            if not 0 <= review <= block <= 100:
+                return _error("Нужно 0 <= review <= block <= 100.")
+            settings.review_threshold = review
+            settings.block_threshold = block
+            await session.flush()
+            return CommandResult(text=f"Пороги обновлены: review={review}, block={block}.")
+        return CommandResult(
+            text=f"Текущие пороги: review={settings.review_threshold}, block={settings.block_threshold}. "
+            "Использование: threshold <review> <block>"
+        )
+    if cmd == "check":
+        text = str(req.meta.get("text") or " ".join(req.args)).strip()
+        if not text:
+            return _error("Что проверить? Использование: check <текст>")
+        outcome = await analyze_text(
+            session,
+            text=text,
+            review_threshold=settings.review_threshold,
+            block_threshold=settings.block_threshold,
+            custom_rules_text=settings.custom_rules_text,
+            stop_words=list(settings.stop_words or []),
+            enabled_categories=set(settings.enabled_categories or []) or None,
+            org_id=chat.org_id,
+            network_id=chat.network_id,
+            cache=cache,
+            context=[],
+        )
+        return CommandResult(
+            text=f"Проверка без действия: {outcome.action} ({outcome.score})\n"
+            f"категория: {outcome.category or '—'}\n{outcome.explanation or 'нарушений не найдено'}"
+        )
+    if cmd == "rules":
+        text = str(req.meta.get("text") or " ".join(req.args)).strip()
+        if text:
+            settings.rules_text = text
+            await session.flush()
+            return CommandResult(text="Правила чата сохранены.")
+        return CommandResult(text=settings.rules_text or "Правила чата не заданы.")
+    if cmd == "welcome":
+        text = str(req.meta.get("text") or " ".join(req.args)).strip()
+        if text:
+            settings.welcome_text = text
+            await session.flush()
+            return CommandResult(text="Приветствие сохранено.")
+        return CommandResult(text=settings.welcome_text or "Приветствие не задано.")
+    if cmd == "report":
+        text = str(req.meta.get("text") or " ".join(req.args)).strip() or "Жалоба на нарушение"
+        log_id = chat.log_chat_id
+        actions = [
+            Action(
+                type="notify",
+                text=f"📣 Жалоба/созыв модерации от {req.actor.username or req.actor.id}: {text}",
+                params={"log_chat_id": log_id, "mention_admins": True},
+            )
+        ]
+        return CommandResult(
+            text="Жалоба отправлена модераторам." if not req.quiet else None,
+            actions=actions,
+            silent=req.quiet,
+        )
+    if cmd == "reason":
+        cache_key = f"reason:{chat.id}:{req.actor.id}"
+        await cache.set(cache_key, " ".join(req.args), 3600)
+        return CommandResult(text="Причина сохранена для следующей команды.")
+    if cmd == "status":
+        return CommandResult(
+            text=f"Статус чата {chat.title or chat.external_id}: режим {chat.mode}, "
+            f"пороги {settings.review_threshold}/{settings.block_threshold}, "
+            f"категории: {', '.join(settings.enabled_categories or []) or 'все'}, "
+            f"стоп-слов: {len(settings.stop_words or [])}, "
+            f"админов бота: {len(settings.admins or [])}, "
+            f"белый список: {len(settings.whitelist or [])}, "
+            f"режим атаки: {'вкл' if settings.lockdown else 'выкл'}"
+        )
+    if cmd == "statusmsg":
+        text = " ".join(req.args)
+        await cache.set(f"statusmsg:{chat.id}", text or "OK", 86400)
+        return CommandResult(text=f"Статусное сообщение сохранено: {text or 'OK'}")
+    if cmd == "msg":
+        text = str(req.meta.get("text") or " ".join(req.args)).strip()
+        if not text:
+            return _error("Использование: msg <текст>")
+        return CommandResult(actions=[Action(type="reply", text=text)], silent=req.quiet)
+    if cmd in {"pin", "unpin"}:
+        msg_id = req.target.message_id or req.meta.get("reply_message_id")
+        if not msg_id:
+            return _error(f"Использование: {cmd} ответом на сообщение.")
+        return CommandResult(
+            actions=[Action(type=cmd, message_id=str(msg_id))],
+            text=f"Сообщение {msg_id} {'закреплено' if cmd == 'pin' else 'откреплено'}.",
+            silent=req.quiet,
+        )
+    if cmd == "lastlog":
+        stmt = (
+            select(Incident)
+            .where(Incident.chat_id == chat.id)
+            .order_by(Incident.id.desc())
+            .limit(5)
+        )
+        rows = list((await session.execute(stmt)).scalars().all())
+        if not rows:
+            return CommandResult(text="Инцидентов пока нет.")
+        lines = [
+            f"#{row.id} [{row.created_at:%d.%m %H:%M}] {row.category or '—'} "
+            f"score={row.score} {row.verdict} by {row.username or row.platform_user_id}: "
+            f"{row.text[:80]}"
+            for row in rows
+        ]
+        return CommandResult(text="Последние инциденты:\n" + "\n".join(lines))
+    if cmd == "setlog":
+        if not req.args:
+            return _error("Использование: setlog <chat_id>")
+        chat.log_chat_id = req.args[0]
+        chat.log_chat_id = req.args[0]
+        await session.flush()
+        return CommandResult(text=f"Журнал модерации будет отправляться в чат {req.args[0]}.")
+    if cmd == "dellog":
+        chat.log_chat_id = None
+        chat.log_chat_id = None
+        await session.flush()
+        return CommandResult(text="Журнал модерации отключён.")
+    if cmd == "testlog":
+        return CommandResult(
+            text="Тестовое сообщение отправлено в журнал."
+            if chat.log_chat_id
+            else "Журнал не настроен: сначала выполните setlog <chat_id>.",
+            actions=[
+                Action(
+                    type="notify",
+                    text="🧪 Тестовое сообщение журнала модерации.",
+                    params={"log_chat_id": chat.log_chat_id},
+                )
+            ]
+            if (chat.log_chat_id)
+            else [],
+        )
+    if cmd == "stats":
+        from app.models.entities import ChatDailyStat
+        from app.services.stats import today_str
+
+        stmt = select(ChatDailyStat).where(
+            ChatDailyStat.chat_id == chat.id, ChatDailyStat.day == today_str()
+        )
+        stat = (await session.execute(stmt)).scalar_one_or_none()
+        if stat is None:
+            return CommandResult(text="Сегодня ещё не было обработанных сообщений.")
+        cats = ", ".join(f"{k}: {v}" for k, v in (stat.categories or {}).items()) or "—"
+        return CommandResult(
+            text=f"Статистика за сегодня:\nсообщений: {stat.messages_total}\n"
+            f"инцидентов: {stat.incidents_total}\nLLM-вызовов: {stat.llm_calls}\n"
+            f"сэкономлено токенов: {stat.tokens_saved}\nкатегории: {cats}"
+        )
+    if cmd == "topmsg":
+        stmt = (
+            select(UserActivity)
+            .where(UserActivity.chat_id == chat.id)
+            .order_by(UserActivity.messages_count.desc())
+            .limit(10)
+        )
+        rows = list((await session.execute(stmt)).scalars().all())
+        if not rows:
+            return CommandResult(text="Нет данных об активности.")
+        lines = [
+            f"{row.username or row.platform_user_id}: {row.messages_count} сообщений"
+            for row in rows
+        ]
+        return CommandResult(text="Топ по сообщениям:\n" + "\n".join(lines))
+
+    target_id = await _resolve_target(session, chat, req)
+    reason = _reason(req)
+    if (
+        cmd
+        in {
+            "warn",
+            "unwarn",
+            "warns",
+            "mute",
+            "dmute",
+            "unmute",
+            "mute_media",
+            "mute_inline",
+            "mute_invite",
+            "mute_polls",
+            "ban",
+            "pban",
+            "unban",
+            "kick",
+            "addwl",
+            "delwl",
+            "un",
+            "botaddadmin",
+            "botdeladmin",
+            "dm",
+            "purge_user",
+            "gban",
+            "gunban",
+            "gmute",
+            "gunmute",
+            "gkick",
+        }
+        and not target_id
+    ):
+        return _error("Укажите цель: ответом на сообщение, @username или id.")
+    if cmd == "warn":
+        session.add(
+            Strike(
+                chat_id=chat.id,
+                platform_user_id=str(target_id),
+                kind="warn",
+                reason=reason,
+                active=True,
+            )
+        )
+        activity = await _ensure_activity(session, chat, str(target_id), req.target.username)
+        activity.warnings_count += 1
+        activity.strikes_count += 1
+        await session.flush()
+        actions = [Action(type="warn", user_id=str(target_id), text=reason)]
+        if not req.quiet:
+            actions.append(
+                Action(type="reply", text=f"⚠️ {req.target.username or target_id}: {reason}")
+            )
+        return CommandResult(
+            text=f"Предупреждение выдано {req.target.username or target_id}.",
+            actions=actions,
+            silent=req.quiet,
+        )
+    if cmd == "unwarn":
+        stmt = (
+            select(Strike)
+            .where(
+                Strike.chat_id == chat.id,
+                Strike.platform_user_id == str(target_id),
+                Strike.kind == "warn",
+                Strike.active.is_(True),
+            )
+            .order_by(Strike.id.desc())
+            .limit(1)
+        )
+        strike = (await session.execute(stmt)).scalar_one_or_none()
+        if strike is None:
+            return _error("У пользователя нет активных предупреждений.")
+        strike.active = False
+        await session.flush()
+        return CommandResult(text=f"Предупреждение снято с {req.target.username or target_id}.")
+    if cmd == "warns":
+        stmt = select(Strike).where(
+            Strike.chat_id == chat.id,
+            Strike.platform_user_id == str(target_id),
+            Strike.kind == "warn",
+            Strike.active.is_(True),
+        )
+        rows = list((await session.execute(stmt)).scalars().all())
+        return CommandResult(
+            text=f"Активных предупреждений: {len(rows)}\n"
+            + "\n".join(f"#{r.id}: {r.reason}" for r in rows)
+        )
+    if cmd == "warnlist":
+        stmt = (
+            select(Strike)
+            .where(Strike.chat_id == chat.id, Strike.kind == "warn", Strike.active.is_(True))
+            .order_by(Strike.id.desc())
+            .limit(30)
+        )
+        rows = list((await session.execute(stmt)).scalars().all())
+        if not rows:
+            return CommandResult(text="Предупреждений нет.")
+        lines = [f"{r.platform_user_id}: {r.reason[:60]}" for r in rows]
+        return CommandResult(text="Предупреждения:\n" + "\n".join(lines))
+    if cmd in {"mute", "dmute", "mute_media", "mute_inline", "mute_invite", "mute_polls"}:
+        default_minutes = (
+            1440
+            if cmd in {"dmute", "mute_media", "mute_inline", "mute_invite", "mute_polls"}
+            else 60
+        )
+        minutes = _duration_from(req, default_minutes)
+        mode = {
+            "mute_media": "media",
+            "mute_inline": "inline",
+            "mute_invite": "invite",
+            "mute_polls": "polls",
+            "dmute": "all_day",
+        }.get(cmd)
+        action = Action(
+            type="mute",
+            user_id=str(target_id),
+            duration_minutes=minutes,
+            params={"mode": mode} if mode else {},
+        )
+        actions = [action]
+        if cmd == "dmute" and req.target.message_id:
+            actions.insert(0, Action(type="delete_message", message_id=req.target.message_id))
+        if not req.quiet:
+            actions.append(
+                Action(
+                    type="reply",
+                    text=f"🔇 {req.target.username or target_id} ограничен на {minutes} мин.: {reason}",
+                )
+            )
+        session.add(
+            Strike(
+                chat_id=chat.id,
+                platform_user_id=str(target_id),
+                kind="mute",
+                reason=reason,
+                duration_minutes=minutes,
+                active=True,
+                expires_at=datetime.now(UTC) + timedelta(minutes=minutes),
+            )
+        )
+        activity = await _ensure_activity(session, chat, str(target_id), req.target.username)
+        activity.strikes_count += 1
+        await session.flush()
+        return CommandResult(
+            text=f"Мут {minutes} мин. выдан {req.target.username or target_id}.",
+            actions=actions,
+            silent=req.quiet,
+        )
+    if cmd == "unmute":
+        stmt = select(Strike).where(
+            Strike.chat_id == chat.id,
+            Strike.platform_user_id == str(target_id),
+            Strike.kind == "mute",
+            Strike.active.is_(True),
+        )
+        for strike in (await session.execute(stmt)).scalars().all():
+            strike.active = False
+        await session.flush()
+        return CommandResult(
+            text=f"Ограничения сняты с {req.target.username or target_id}.",
+            actions=[Action(type="unmute", user_id=str(target_id))],
+        )
+    if cmd in {"ban", "pban"}:
+        actions = []
+        if cmd == "pban" and req.target.message_id:
+            actions.append(Action(type="delete_message", message_id=req.target.message_id))
+        actions.append(
+            Action(
+                type="ban",
+                user_id=str(target_id),
+                text=reason,
+                delete_last_minutes=2880 if cmd == "pban" else None,
+                params={"purge_hours": 48} if cmd == "pban" else {},
+            )
+        )
+        if not req.quiet:
+            actions.append(
+                Action(
+                    type="reply", text=f"🚫 {req.target.username or target_id} забанен: {reason}"
+                )
+            )
+        session.add(
+            Strike(
+                chat_id=chat.id,
+                platform_user_id=str(target_id),
+                kind="ban",
+                reason=reason,
+                active=True,
+            )
+        )
+        activity = await _ensure_activity(session, chat, str(target_id), req.target.username)
+        activity.strikes_count += 1
+        await session.flush()
+        return CommandResult(
+            text=f"Бан выдан {req.target.username or target_id}.",
+            actions=actions,
+            silent=req.quiet,
+        )
+    if cmd == "unban":
+        stmt = select(Strike).where(
+            Strike.chat_id == chat.id,
+            Strike.platform_user_id == str(target_id),
+            Strike.kind == "ban",
+            Strike.active.is_(True),
+        )
+        for strike in (await session.execute(stmt)).scalars().all():
+            strike.active = False
+        await session.flush()
+        return CommandResult(
+            text=f"Пользователь {req.target.username or target_id} разбанен.",
+            actions=[Action(type="unban", user_id=str(target_id))],
+        )
+    if cmd == "kick":
+        return CommandResult(
+            text=f"Пользователь {req.target.username or target_id} кикнут.",
+            actions=[Action(type="kick", user_id=str(target_id), text=reason)],
+            silent=req.quiet,
+        )
+    if cmd == "banlist":
+        stmt = (
+            select(Strike)
+            .where(Strike.chat_id == chat.id, Strike.kind == "ban", Strike.active.is_(True))
+            .order_by(Strike.id.desc())
+            .limit(30)
+        )
+        rows = list((await session.execute(stmt)).scalars().all())
+        if not rows:
+            return CommandResult(text="Бан-лист пуст.")
+        return CommandResult(
+            text="Бан-лист:\n" + "\n".join(f"{r.platform_user_id}: {r.reason[:60]}" for r in rows)
+        )
+    if cmd in {"addwl", "delwl"}:
+        value = req.target.user_id or (req.target.username or "").lstrip("@") or str(target_id)
+        values = list(settings.whitelist or [])
+        if cmd == "addwl":
+            if value not in values:
+                values.append(value)
+        else:
+            values = [v for v in values if v != value]
+        settings.whitelist = values
+        await session.flush()
+        return CommandResult(
+            text=f"{'Добавлен в' if cmd == 'addwl' else 'Удалён из'} белый список: {value}."
+        )
+    if cmd == "un":
+        await cache.set(f"un:{chat.id}:{target_id}", 1, 300)
+        return CommandResult(
+            text=f"Иммунитет на 5 минут для {req.target.username or target_id}.",
+            actions=[Action(type="unmute", user_id=str(target_id))],
+        )
+    if cmd in {"botaddadmin", "botdeladmin"}:
+        value = str(req.target.user_id or (req.target.username or "").lstrip("@") or target_id)
+        admins = list(settings.admins or [])
+        if cmd == "botaddadmin" and value not in admins:
+            admins.append(value)
+        elif cmd == "botdeladmin":
+            admins = [a for a in admins if a != value]
+        settings.admins = admins
+        await session.flush()
+        return CommandResult(text=f"Список админов бота обновлён ({len(admins)}).")
+    if cmd == "reload_admins":
+        return CommandResult(
+            text="Запрошено обновление списка администраторов.",
+            actions=[Action(type="reload_admins")],
+        )
+    if cmd == "filter_stop_word":
+        words = list(settings.stop_words or [])
+        if not req.args:
+            return CommandResult(text=STOP_WORDS_HELP)
+        action = req.args[0].lower()
+        if action in {"list", "список"}:
+            return CommandResult(text="Стоп-слова: " + (", ".join(words) or "—"))
+        if action in {"add", "добавить"} and len(req.args) >= 2:
+            word = " ".join(req.args[1:]).lower()
+            if word not in words:
+                words.append(word)
+            settings.stop_words = words
+            await session.flush()
+            return CommandResult(text=f"Стоп-слово добавлено: {word}")
+        if action in {"del", "remove", "удалить"} and len(req.args) >= 2:
+            word = " ".join(req.args[1:]).lower()
+            words = [w for w in words if w != word]
+            settings.stop_words = words
+            await session.flush()
+            return CommandResult(text=f"Стоп-слово удалено: {word}")
+        return CommandResult(text=STOP_WORDS_HELP)
+    if cmd == "dm":
+        minutes = _duration_from(req, 60)
+        actions = [
+            Action(type="delete_user_messages", user_id=str(target_id), params={"minutes": minutes})
+        ]
+        if req.target.message_id:
+            actions.append(Action(type="delete_message", message_id=req.target.message_id))
+        return CommandResult(
+            text=f"Удаление сообщений {req.target.username or target_id}.", actions=actions
+        )
+    if cmd == "purge":
+        count = int(req.args[0]) if req.args and req.args[0].isdigit() else 50
+        return CommandResult(
+            text=f"Удаление последних {count} сообщений.",
+            actions=[Action(type="delete_range", params={"count": count})],
+        )
+    if cmd == "purge_user":
+        count = 50
+        for arg in req.args:
+            if arg.isdigit():
+                count = int(arg)
+        return CommandResult(
+            text=f"Удаление до {count} сообщений пользователя {req.target.username or target_id}.",
+            actions=[
+                Action(type="delete_range", params={"user_id": str(target_id), "count": count})
+            ],
+        )
+    if cmd == "kick_deleted":
+        return CommandResult(
+            text="Запущена чистка удалённых аккаунтов; площадка может ограничивать массовые проверки.",
+            actions=[Action(type="kick_deleted")],
+        )
+    if cmd == "kickall":
+        settings.lockdown = True
+        await session.flush()
+        return CommandResult(
+            text="🚨 Режим атаки включён: новые участники не смогут войти, подозрительные будут удаляться.",
+            actions=[Action(type="restrict_chat", params={"lockdown": True})],
+        )
+    if cmd == "kickalloff":
+        settings.lockdown = False
+        await session.flush()
+        return CommandResult(
+            text="Режим атаки выключен.",
+            actions=[Action(type="unrestrict_chat", params={"lockdown": False})],
+        )
+    if cmd in {"kickallnew", "kick_newbies"}:
+        minutes = _duration_from(req, 60)
+        return CommandResult(
+            text=f"Кик новичков за последние {minutes} мин.",
+            actions=[Action(type="kick_new", params={"minutes": minutes})],
+        )
+    if cmd == "kick_active":
+        days = int(req.args[0]) if req.args and req.args[0].isdigit() else 7
+        return CommandResult(
+            text=f"Кик активных за последние {days} дн.",
+            actions=[Action(type="kick_active", params={"days": days})],
+        )
+    if cmd == "ro":
+        return CommandResult(
+            text="Чат переведён в режим «только чтение».",
+            actions=[Action(type="restrict_chat", params={"readonly": True})],
+        )
+    if cmd == "rooff":
+        return CommandResult(
+            text="Режим «только чтение» снят.",
+            actions=[Action(type="unrestrict_chat", params={"readonly": False})],
+        )
+    if cmd in {"unmuteall", "unbanall"}:
+        kind = "mute" if cmd == "unmuteall" else "ban"
+        period_text = " ".join(req.args)
+        minutes = parse_duration_minutes(period_text) if period_text else None
+        stmt = select(Strike).where(
+            Strike.chat_id == chat.id, Strike.kind == kind, Strike.active.is_(True)
+        )
+        if minutes:
+            stmt = stmt.where(Strike.created_at >= datetime.now(UTC) - timedelta(minutes=minutes))
+        rows = list((await session.execute(stmt)).scalars().all())
+        user_ids = sorted({r.platform_user_id for r in rows})
+        for row in rows:
+            row.active = False
+        await session.flush()
+        action_type = "unmute" if kind == "mute" else "unban"
+        actions = [Action(type=action_type, user_id=uid) for uid in user_ids[:100]]
+        return CommandResult(
+            text=f"Снято ограничений ({action_type}): {len(actions)}.",
+            actions=actions,
+        )
+    if cmd == "autokick":
+        if not req.args or req.args[0].lower() in {"off", "выкл"}:
+            data = dict(settings.antiraid or {})
+            data.pop("autokick_days", None)
+            settings.antiraid = data
+            await session.flush()
+            return CommandResult(text="Автокик выключен.")
+        days = int(req.args[0]) if req.args[0].isdigit() else 30
+        data = dict(settings.antiraid or {})
+        data["autokick_days"] = days
+        settings.antiraid = data
+        await session.flush()
+        return CommandResult(text=f"Автокик неактивных настроен на {days} дн.")
+
+    if cmd in {"gban", "gunban", "gmute", "gunmute", "gkick"}:
+        org_chats = list(
+            (await session.execute(select(Chat).where(Chat.org_id == chat.org_id))).scalars().all()
+        )
+        other_ids = [c.external_id for c in org_chats if c.id != chat.id]
+        actions: list[Action] = []
+        if cmd == "gban":
+            session.add(
+                BlacklistEntry(
+                    scope="org",
+                    org_id=chat.org_id,
+                    kind="user",
+                    value=str(target_id),
+                    reason=reason,
+                )
+            )
+            actions.append(
+                Action(
+                    type="ban",
+                    user_id=str(target_id),
+                    text=reason,
+                    params={"target_chat_ids": other_ids},
+                )
+            )
+        elif cmd == "gunban":
+            actions.append(
+                Action(type="unban", user_id=str(target_id), params={"target_chat_ids": other_ids})
+            )
+        elif cmd == "gmute":
+            minutes = _duration_from(req, 60)
+            actions.append(
+                Action(
+                    type="mute",
+                    user_id=str(target_id),
+                    duration_minutes=minutes,
+                    text=reason,
+                    params={"target_chat_ids": other_ids, "global": True},
+                )
+            )
+        elif cmd == "gunmute":
+            actions.append(
+                Action(type="unmute", user_id=str(target_id), params={"target_chat_ids": other_ids})
+            )
+        else:
+            actions.append(
+                Action(
+                    type="kick",
+                    user_id=str(target_id),
+                    text=reason,
+                    params={"target_chat_ids": other_ids},
+                )
+            )
+        await session.flush()
+        return CommandResult(
+            text=f"Глобальное действие {cmd} для {req.target.username or target_id}: чатов в сети {len(org_chats)}.",
+            actions=actions,
+            silent=req.quiet,
+        )
+    if cmd in {"gmsg", "gpin"}:
+        text = str(req.meta.get("text") or " ".join(req.args)).strip()
+        org_chats = list(
+            (await session.execute(select(Chat).where(Chat.org_id == chat.org_id))).scalars().all()
+        )
+        other_ids = [c.external_id for c in org_chats if c.id != chat.id]
+        action_type = "reply" if cmd == "gmsg" else "pin"
+        if cmd == "gmsg" and not text:
+            return _error("Использование: gmsg <текст>")
+        return CommandResult(
+            text=f"Рассылка {cmd} по {len(org_chats)} чатам.",
+            actions=[
+                Action(
+                    type=action_type,
+                    text=text,
+                    params={"target_chat_ids": other_ids, "global": True},
+                )
+            ],
+        )
+    return _error(f"Неизвестная команда: {cmd}")

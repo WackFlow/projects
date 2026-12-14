@@ -1,0 +1,23 @@
+# Бренды: бренд|официальные домены через запятую|алиасы через запятую
+gosuslugi|gosuslugi.ru,esia.gosuslugi.ru|госуслуги,гос услуги,портал госуслуг,gosuslugi
+sberbank|sberbank.ru,sberbank.com,sber.ru,sberonline.ru|сбербанк,сбер,сбер онлайн,sberbank,sber
+tinkoff|tinkoff.ru,tbank.ru|тинькофф,тбанк,tinkoff,tbank
+alfa|alfa-bank.ru,alfabank.ru|альфа-банк,альфа банк,альфабанк,alfabank
+vtb|vtb.ru|втб,vtb
+gazprombank|gazprombank.ru|газпромбанк,gazprombank
+mail|mail.ru|мейл,mail.ru
+yandex|yandex.ru,ya.ru|яндекс,yandex
+vk|vk.com,vk.ru|вконтакте,vk
+telegram|telegram.org,telegram.me,t.me|телеграм,telegram
+nalog|nalog.gov.ru,nalog.ru|фнс,налоговая,nalog
+mvd|mvd.gov.ru,mvd.ru|мвд,полиция,mvd
+mos|mos.ru|мос,mos
+cbr|cbr.ru|цб,центробанк,cbr
+ozon|ozon.ru|озон,ozon
+wildberries|wildberries.ru|вайлдберриз,wildberries
+avito|avito.ru|авито,avito
+mgu|mgu.ru,msu.ru|мгу,мгу им ломоносова
+spbgu|spbu.ru|спбгу
+hse|hse.ru|вшэ,вышка
+bmstu|bmstu.ru|мгту,бауманка
+kantiana|kantiana.ru|бфу,кандиана

@@ -1,0 +1,70 @@
+"""Конфигурация движка из окружения (.env в корне проекта или hacaton/)."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(ROOT.parent / ".env", ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    brand_name: str = "ChatShield"
+    engine_host: str = "127.0.0.1"
+    engine_port: int = 8000
+    engine_base_url: str = "http://127.0.0.1:8000"
+    internal_service_token: str = "dev-internal-token-change-me"
+    database_url: str = "postgresql+asyncpg://postgres@localhost:5432/chat_shield"
+    test_database_url: str = "postgresql+asyncpg://postgres@localhost:5432/chat_shield_test"
+    redis_url: str = ""
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    public_url: str = "http://localhost:5173"
+    secret_key: str = "dev-secret-key-change-me-please-32b=="
+    llm_provider: str = "nanogpt"
+    llm_base_url: str = "https://nano-gpt.com/api/v1"
+    llm_model: str = "deepseek/deepseek-chat"
+    llm_api_key: str = ""
+    llm_max_tokens: int = 400
+    llm_timeout_seconds: float = 15.0
+    superadmin_telegram_ids: str = ""
+    telegram_moderator_bot_token: str = ""
+    telegram_config_bot_token: str = ""
+    telegram_support_bot_token: str = ""
+    telegram_moderator_bot_username: str = ""
+    telegram_config_bot_username: str = ""
+    telegram_support_bot_username: str = ""
+    bots_dry_run: bool = False
+    vk_group_token: str = ""
+    vk_group_id: str = ""
+    max_bot_token: str = ""
+    enable_rdap: bool = False
+    rate_limit_anonymous_per_minute: int = 60
+    rate_limit_api_key_per_minute: int = 600
+    daily_llm_limit_per_org: int = 2000
+    suspension_ttl_seconds: int = 172800
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    @property
+    def superadmin_ids(self) -> set[int]:
+        result: set[int] = set()
+        for raw in self.superadmin_telegram_ids.split(","):
+            raw = raw.strip()
+            if raw.isdigit():
+                result.add(int(raw))
+        return result
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

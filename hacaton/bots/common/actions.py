@@ -1,0 +1,125 @@
+"""Исполнение списка Action от движка через адаптер площадки."""
+
+from __future__ import annotations
+
+import inspect
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class ActionResult:
+    action_type: str
+    ok: bool
+    detail: str = ""
+
+
+METHODS: dict[str, str] = {
+    "delete_message": "delete_message",
+    "delete_user_messages": "delete_user_messages",
+    "delete_range": "delete_range",
+    "warn": "warn",
+    "mute": "mute",
+    "unmute": "unmute",
+    "ban": "ban",
+    "unban": "unban",
+    "kick": "kick",
+    "reply": "reply",
+    "notify": "notify",
+    "restrict_chat": "restrict_chat",
+    "unrestrict_chat": "unrestrict_chat",
+    "pin": "pin",
+    "unpin": "unpin",
+    "answer_callback": "answer_callback",
+    "reload_admins": "reload_admins",
+    "kick_new": "kick_new",
+    "kick_active": "kick_active",
+    "kick_deleted": "kick_deleted",
+}
+
+
+async def execute_actions(
+    actions: list[dict[str, Any]],
+    adapter: Any,
+    *,
+    chat_id: str | int | None = None,
+    callback_id: str | None = None,
+) -> list[ActionResult]:
+    results: list[ActionResult] = []
+    for raw in actions or []:
+        action = raw if isinstance(raw, dict) else raw.model_dump()
+        action_type = str(action.get("type", ""))
+        method_name = METHODS.get(action_type)
+        params = dict(action.get("params") or {})
+        if callback_id and action_type == "answer_callback":
+            params["callback_id"] = callback_id
+        if not method_name:
+            results.append(ActionResult(action_type, False, "неизвестное действие"))
+            continue
+        method = getattr(adapter, method_name, None)
+        if method is None or not callable(method):
+            results.append(ActionResult(action_type, False, "площадка не поддерживает действие"))
+            continue
+        target_chat = params.get("chat_id", chat_id)
+        kwargs: dict[str, Any] = {"chat_id": target_chat, "params": params}
+        if action_type == "delete_message":
+            kwargs["message_id"] = action.get("message_id")
+        elif action_type in {"delete_user_messages"}:
+            kwargs["user_id"] = action.get("user_id")
+        elif action_type == "warn":
+            kwargs["user_id"] = action.get("user_id")
+            kwargs["text"] = action.get("text") or ""
+        elif action_type == "mute":
+            kwargs["user_id"] = action.get("user_id")
+            kwargs["duration_minutes"] = action.get("duration_minutes") or 60
+        elif action_type in {"unmute", "unban"}:
+            kwargs["user_id"] = action.get("user_id")
+        elif action_type == "ban":
+            kwargs["user_id"] = action.get("user_id")
+            kwargs["delete_last_minutes"] = action.get("delete_last_minutes")
+            kwargs["text"] = action.get("text") or ""
+        elif action_type == "kick":
+            kwargs["user_id"] = action.get("user_id")
+            kwargs["text"] = action.get("text") or ""
+        elif action_type == "reply":
+            kwargs["text"] = action.get("text") or ""
+            kwargs["reply_to_message_id"] = params.get("reply_to_message_id")
+        elif action_type == "notify":
+            kwargs["text"] = action.get("text") or ""
+            kwargs["chat_id"] = params.get("log_chat_id") or target_chat
+        elif action_type in {"restrict_chat", "unrestrict_chat"}:
+            kwargs.pop("text", None)
+        elif action_type in {"pin", "unpin"}:
+            kwargs["message_id"] = action.get("message_id") or params.get("reply_message_id")
+            if action_type == "pin":
+                kwargs["text"] = action.get("text") or ""
+        elif action_type == "answer_callback":
+            kwargs["text"] = action.get("text") or ""
+            kwargs["callback_id"] = params.get("callback_id") or callback_id
+        elif action_type in {"kick_new", "kick_active"}:
+            kwargs["minutes"] = params.get("minutes")
+            kwargs["days"] = params.get("days")
+        try:
+            signature = inspect.signature(method)
+            if any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in signature.parameters.values()
+            ):
+                accepted = kwargs
+            else:
+                accepted = {k: v for k, v in kwargs.items() if k in signature.parameters}
+            outcome = await method(**accepted)
+            if isinstance(outcome, ActionResult):
+                results.append(outcome)
+            elif outcome is False or (isinstance(outcome, dict) and outcome.get("ok") is False):
+                detail = outcome.get("detail", "") if isinstance(outcome, dict) else "не выполнено"
+                results.append(ActionResult(action_type, False, str(detail)))
+            else:
+                results.append(ActionResult(action_type, True))
+        except Exception as exc:
+            logger.warning("Ошибка исполнения действия %s: %s", action_type, exc)
+            results.append(ActionResult(action_type, False, str(exc)))
+    return results

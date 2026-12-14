@@ -1,0 +1,58 @@
+"""Конфигурация ботов из окружения и .env."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(ROOT.parent / ".env")
+load_dotenv(ROOT / ".env")
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.getenv(name, default).strip()
+
+
+@dataclass(frozen=True, slots=True)
+class BotSettings:
+    brand_name: str
+    engine_base_url: str
+    internal_token: str
+    public_url: str
+    telegram_moderator_bot_token: str
+    telegram_config_bot_token: str
+    telegram_support_bot_token: str
+    telegram_moderator_bot_username: str
+    telegram_config_bot_username: str
+    telegram_support_bot_username: str
+    bots_dry_run: bool
+    vk_group_token: str
+    vk_group_id: str
+    max_bot_token: str
+
+    @property
+    def internal_headers(self) -> dict[str, str]:
+        return {"X-Internal-Token": self.internal_token}
+
+
+def get_bot_settings() -> BotSettings:
+    return BotSettings(
+        brand_name=_env("BRAND_NAME", "ChatShield"),
+        engine_base_url=_env("ENGINE_BASE_URL", "http://127.0.0.1:8000").rstrip("/"),
+        internal_token=_env("INTERNAL_SERVICE_TOKEN", "dev-internal-token-change-me"),
+        public_url=_env("PUBLIC_URL", "http://localhost:5173").rstrip("/"),
+        telegram_moderator_bot_token=_env("TELEGRAM_MODERATOR_BOT_TOKEN"),
+        telegram_config_bot_token=_env("TELEGRAM_CONFIG_BOT_TOKEN"),
+        telegram_support_bot_token=_env("TELEGRAM_SUPPORT_BOT_TOKEN"),
+        telegram_moderator_bot_username=_env("TELEGRAM_MODERATOR_BOT_USERNAME"),
+        telegram_config_bot_username=_env("TELEGRAM_CONFIG_BOT_USERNAME"),
+        telegram_support_bot_username=_env("TELEGRAM_SUPPORT_BOT_USERNAME"),
+        bots_dry_run=_env("BOTS_DRY_RUN", "false").lower() in {"1", "true", "yes"},
+        vk_group_token=_env("VK_GROUP_TOKEN"),
+        vk_group_id=_env("VK_GROUP_ID"),
+        max_bot_token=_env("MAX_BOT_TOKEN"),
+    )
