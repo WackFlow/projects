@@ -118,6 +118,7 @@ class EventResponse(BaseModel):
     llm_deflected: bool = False
     cluster_id: str | None = None
     simhash: str | None = None
+    dry_run: bool = False
 
 
 class CheckRequest(BaseModel):
@@ -165,6 +166,7 @@ class CheckResponse(BaseModel):
     llm_deflected: bool = False
     cluster_id: str | None = None
     simhash: str | None = None
+    dry_run: bool = False
 
 
 class CommandTarget(BaseModel):

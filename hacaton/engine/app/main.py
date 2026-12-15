@@ -20,6 +20,7 @@ from app.api import (
 from app.cache.base import get_cache
 from app.config import get_settings
 from app.db import close_db, get_session_factory
+from app.services.digest_service import run_digest_cycle
 from app.services.maintenance_service import (
     run_db_maintenance_cycle,
     run_demo_cleanup_cycle,
@@ -99,6 +100,21 @@ async def _db_maintenance_loop() -> None:
             logger.warning("Не удалось выполнить обслуживание БД", exc_info=True)
 
 
+async def _digest_loop() -> None:
+    while True:
+        await asyncio.sleep(max(60, int(get_settings().digest_interval_seconds)))
+        try:
+            async with get_session_factory()() as session:
+                result = await run_digest_cycle(session)
+                await session.commit()
+            if result and result.get("count"):
+                logger.info("Incident digests generated: %s", result.get("generated"))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Не удалось сформировать дайджесты", exc_info=True)
+
+
 async def _demo_cleanup_loop() -> None:
     while True:
         await asyncio.sleep(DEMO_CLEANUP_INTERVAL_SECONDS)
@@ -121,6 +137,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     webhook_task = asyncio.create_task(_webhook_loop())
     demo_cleanup_task = asyncio.create_task(_demo_cleanup_loop())
     db_maintenance_task = asyncio.create_task(_db_maintenance_loop())
+    digest_task = asyncio.create_task(_digest_loop())
     try:
         yield
     finally:
@@ -129,6 +146,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         webhook_task.cancel()
         demo_cleanup_task.cancel()
         db_maintenance_task.cancel()
+        digest_task.cancel()
         with suppress(asyncio.CancelledError):
             await purge_task
         with suppress(asyncio.CancelledError):
@@ -139,6 +157,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             await demo_cleanup_task
         with suppress(asyncio.CancelledError):
             await db_maintenance_task
+        with suppress(asyncio.CancelledError):
+            await digest_task
         await close_db()
         await get_cache().close()
 

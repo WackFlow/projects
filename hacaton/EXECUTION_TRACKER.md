@@ -2,10 +2,10 @@
 
 ## CURRENT_STATE
 
-- Current phase: 5, starting product governance. Phase 4 complete and verified: UTC daily org/global USD budget with platform/BYOK split + pre-I/O hard stop + idempotent request ledger + deadline propagation, FAST/STRONG two-tier routing with secondary provider, offline-trained TF-IDF deflection artifact + metrics, prompt/model/token/USD incident metadata + config/prompt audit, Ollama/vLLM presets, 64-bit SimHash rolling cluster IDs in incidents/stats, attachment/sender/topic/forward metadata inspection, policy simulator + appeal/feedback reason codes + SLA, deterministic mock L2 gate integrated into eval/verify.
-- Last green commit: Phase 4 checkpoint commit (see `git log -n 1 --oneline`), full synchronous `verify.ps1` exit 0 (engine 308 passed/1 skipped, vertical slice 34 passed, bots 137 passed, moderator 24 passed, web build + Space build, smoke, secret scan, eval gates + mock L2 gate PASS); Alembic `base -> head -> base -> head` cycle verified on disposable DB.
-- Current Alembic source head: `0013_llm_economics`; committed head `0013_llm_economics`.
-- Remaining: Phase 5-8 unchecked items below.
+- Current phase: 6, starting integrations. Phase 5 complete and verified: manual approval default with verified-domain/platform-invite auto-approval, onboarding progress, member invitations + owner/admin/viewer RBAC + ownership transfer + soft org deletion, email verification/password reset/change with session revocation, Trial/Free/Pro/Enterprise configurable quotas + Usage console, org/chat shadow dry-run mode with suppressed actions + dry_run incidents/traces, policy simulator + JSON export/import/one-click rollback, scheduled/on-demand incident digests, anti-phishing trainer, bot permissions/privacy diagnostics API/UI, ru/en toggle + accessibility/mobile/reduced-motion fixes.
+- Last green commit: Phase 5 checkpoint commit (see `git log -n 1 --oneline`), full synchronous `verify.ps1` exit 0 (engine 315 passed/1 skipped, vertical slice 34 passed, bots 137 passed, moderator 24 passed, web build + Space build, smoke, secret scan, eval gates + mock L2 gate PASS); Alembic `base -> head -> base -> head` cycle verified on disposable DB.
+- Current Alembic source head: `0014_product_governance`; committed head `0014_product_governance`.
+- Remaining: Phase 6-8 unchecked items below.
 - On resumption: read this file and `git log -n 5 --oneline` first. Continue at the first unchecked item. Update after each sub-deliverable and before each commit. Do not advance without a synchronous, full `verify.ps1` exit 0 and the named phase commit. Exercise every migration both ways on a disposable DB. Never inspect `.env` or credentials, spend on live providers, or deploy remotely.
 - Preserve approval/onboarding, Playground, Demo, all three Telegram bots, VK, networks/gban, signed webhooks, BYOK analytics, and the Space build.
 
@@ -75,16 +75,16 @@
 
 ## Phase 5: product governance
 
-- [ ] 5.1 Manual approval default, verified-domain/invite auto-approval, onboarding progress, bot permissions/privacy diagnostics API/UI.
-- [ ] 5.1 Email verification/reset/change, password change, org deletion, ownership transfer, invitations and owner/admin/viewer API/UI enforcement.
-- [ ] 5.2 Configurable Trial/Free, Pro, Enterprise chat/messages-day/LLM tokens+USD/webhook quotas and Usage & Quotas console.
-- [ ] 5.2 Org/chat shadow mode evaluates full cascade, records dry_run incidents/traces and suppresses destructive TG/VK actions.
-- [ ] 5.2 One-click historical policy rollback and JSON import/export API/UI.
-- [ ] 5.3 Scheduled/on-demand incident digests and live dashboard refresh.
-- [ ] 5.3 Interactive hygiene/anti-phishing self-check trainer in security/Playground.
-- [ ] 5.3 Mobile, keyboard, ARIA and reduced-motion audit/fixes; ru/en dictionary and console navigation toggle.
-- [ ] Checkpoint: RBAC, recovery, tiers, dry-run, rollback and import/export tests.
-- [ ] Rebuild web/dist-space, update tracker, full synchronous verification; commit `feat(product): RBAC, account recovery, tier quotas, shadow dry-run mode, policy rollback & JSON export`.
+- [x] 5.1 Manual approval default, verified-domain/invite auto-approval, onboarding progress, bot permissions/privacy diagnostics API/UI.
+- [x] 5.1 Email verification/reset/change, password change, org deletion, ownership transfer, invitations and owner/admin/viewer API/UI enforcement.
+- [x] 5.2 Configurable Trial/Free, Pro, Enterprise chat/messages-day/LLM tokens+USD/webhook quotas and Usage & Quotas console.
+- [x] 5.2 Org/chat shadow mode evaluates full cascade, records dry_run incidents/traces and suppresses destructive TG/VK actions.
+- [x] 5.2 One-click historical policy rollback and JSON import/export API/UI.
+- [x] 5.3 Scheduled/on-demand incident digests and live dashboard refresh.
+- [x] 5.3 Interactive hygiene/anti-phishing self-check trainer in security/Playground.
+- [x] 5.3 Mobile, keyboard, ARIA and reduced-motion audit/fixes; ru/en dictionary and console navigation toggle.
+- [x] Checkpoint: RBAC, recovery, tiers, dry-run, rollback and import/export tests.
+- [x] Rebuild web/dist-space, update tracker, full synchronous verification; commit `feat(product): RBAC, account recovery, tier quotas, shadow dry-run mode, policy rollback & JSON export`.
 
 ## Phase 6: integrations
 

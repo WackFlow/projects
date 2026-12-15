@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError, api, clearToken } from "../api";
+import { PolicyTools } from "../components/panel/UsagePanel";
 import type { PanelChat } from "../panel-types";
 
 function parseStopWords(raw: string): string[] {
@@ -733,6 +734,7 @@ export function Rules() {
               </span>
             </div>
           )}
+          {selectedChat && <PolicyTools chatId={selectedChat.id} />}
         </div>
       )}
     </>

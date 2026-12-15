@@ -896,6 +896,37 @@ async def support_pending_all(
     }
 
 
+class BotPermissionsReport(BaseModel):
+    chat_id: int
+    permissions: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/chats/{chat_id}/permissions")
+async def report_chat_permissions(
+    chat_id: int,
+    payload: dict[str, Any],
+    _: None = Depends(require_internal),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    chat = await session.get(Chat, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Чат не найден")
+    allowed = {
+        "can_delete_messages",
+        "can_restrict_members",
+        "can_ban_users",
+        "can_pin_messages",
+        "can_invite_users",
+        "can_manage_topics",
+        "is_admin",
+    }
+    data = {key: bool(value) for key, value in payload.items() if key in allowed}
+    data["reported_at"] = datetime.now(UTC).isoformat()
+    chat.bot_permissions = data
+    await session.commit()
+    return {"ok": True, "chat_id": chat.id, "bot_permissions": data}
+
+
 class SupportTicketStatusRequest(BaseModel):
     telegram_id: int
     ticket_id: int

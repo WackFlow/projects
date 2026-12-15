@@ -49,7 +49,11 @@ from app.services.face_control import (
     check_external_reputation,
 )
 from app.services.policy_service import create_initial_policy_version
-from app.services.quota_service import enforce_chat_quota, enforce_event_rate_quota
+from app.services.quota_service import (
+    enforce_chat_quota,
+    enforce_event_rate_quota,
+    enforce_message_quota,
+)
 from app.services.simhash import assign_simhash_cluster
 from app.services.stats import audit, bump_daily_stat, create_incident, dispatch_webhooks
 
@@ -634,6 +638,8 @@ async def handle_event(
         org = await session.get(Organization, chat.org_id)
     if org is not None:
         await enforce_event_rate_quota(session, org)
+        if event.type == "message":
+            await enforce_message_quota(session, org)
     await set_tenant_context(session, chat.org_id)
     keys = ingress.receipt_keys(chat, event)
     duplicate = await ingress.claim(session, chat, keys)
@@ -985,6 +991,101 @@ async def _process_event(
         l0_trace["metadata"] = metadata.summary
     trace["L0"] = l0_trace
     cluster_new = 1 if simhash_result is not None and not simhash_result.matched else 0
+    shadow_org = await session.get(Organization, chat.org_id)
+    shadow_mode = bool(chat.shadow_mode or (shadow_org is not None and shadow_org.shadow_mode))
+
+    if shadow_mode:
+        trace["dry_run"] = True
+        sim_kwargs = {
+            "simhash": simhash_result.simhash if simhash_result is not None else None,
+            "cluster_id": simhash_result.cluster_id if simhash_result is not None else None,
+        }
+        if outcome.action != "allow":
+            incident, duplicate = await _create_incident_once(
+                session,
+                message_revision=revision,
+                org_id=chat.org_id,
+                chat_id=chat.id,
+                platform=chat.platform,
+                external_chat_id=chat.external_id,
+                message_id=message_id,
+                platform_user_id=user.id,
+                username=user.username,
+                text=message.text,
+                verdict=outcome.action,
+                category=outcome.category,
+                categories=outcome.categories,
+                score=outcome.score,
+                findings=[as_dict(f) for f in outcome.findings],
+                trace=trace,
+                actions=[],
+                source=event.type,
+                status="auto",
+                dry_run=True,
+                meta_json={"metadata": metadata.summary} if metadata.summary else {},
+                **sim_kwargs,
+                **_llm_incident_kwargs(outcome),
+            )
+            _ = duplicate
+            await bump_daily_stat(
+                session,
+                chat=chat,
+                messages=1 if event.type == "message" else 0,
+                incidents=1,
+                category=outcome.category,
+                clusters=cluster_new,
+                **_stat_kwargs(outcome),
+            )
+            await dispatch_webhooks(
+                session,
+                org_id=chat.org_id,
+                event="incident",
+                payload={
+                    "incident_id": incident.id,
+                    "chat_id": chat.external_id,
+                    "platform": chat.platform,
+                    "verdict": outcome.action,
+                    "category": outcome.category,
+                    "score": outcome.score,
+                    "dry_run": True,
+                },
+            )
+            return EventResponse(
+                verdict=outcome.action,
+                action=outcome.action,
+                score=outcome.score,
+                category=outcome.category,
+                categories=outcome.categories,
+                layer=outcome.layer,
+                explanation=f"[DRY-RUN] {outcome.explanation}",
+                trace=trace,
+                incident_id=incident.id,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                dry_run=True,
+                **sim_kwargs,
+                **_llm_response_kwargs(outcome),
+            )
+        await bump_daily_stat(
+            session,
+            chat=chat,
+            messages=1 if event.type == "message" else 0,
+            clusters=cluster_new,
+            **_stat_kwargs(outcome),
+        )
+        return EventResponse(
+            verdict="allow",
+            action="allow",
+            score=outcome.score,
+            category=outcome.category,
+            categories=outcome.categories,
+            layer=outcome.layer,
+            explanation=f"[DRY-RUN] {outcome.explanation}",
+            trace=trace,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            dry_run=True,
+            **sim_kwargs,
+            **_llm_response_kwargs(outcome),
+        )
 
     if outcome.requires_manual_review:
         actions: list[Action] = []

@@ -6,6 +6,7 @@ import type { IncidentItem, MeData, StatsData } from "../../panel-types";
 import { VerdictBadge } from "../VerdictBadge";
 import { OutboxPanel } from "./OutboxPanel";
 import { StatsTab } from "./StatsTab";
+import { UsageAndOnboardingPanels } from "./UsagePanel";
 
 interface OverviewTabProps {
   me: MeData;
@@ -108,6 +109,8 @@ export function OverviewTab({ me }: OverviewTabProps) {
               </div>
             </div>
           </div>
+
+          <UsageAndOnboardingPanels />
 
           <div className="split-2 mt-16">
             <div className="panel-section" style={{ marginTop: 0 }}>

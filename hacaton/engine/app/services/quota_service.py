@@ -55,6 +55,27 @@ async def enforce_webhook_quota(session: AsyncSession, org: Organization) -> Non
         )
 
 
+async def enforce_message_quota(
+    session: AsyncSession,
+    org: Organization,
+    *,
+    now: datetime | None = None,
+) -> None:
+    limit = max(0, int(org.max_messages_per_day or 0))
+    if limit <= 0:
+        return
+    moment = now or datetime.now(UTC)
+    day = moment.astimezone(UTC).strftime("%Y-%m-%d")
+    cache = get_cache()
+    count = await cache.incr(f"quota:messages:{org.id}:{day}", 90000)
+    if count > limit:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Превышена дневная квота сообщений организации ({limit})",
+            headers={"Retry-After": "3600"},
+        )
+
+
 async def enforce_event_rate_quota(
     session: AsyncSession,
     org: Organization,

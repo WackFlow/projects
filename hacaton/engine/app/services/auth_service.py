@@ -172,15 +172,23 @@ async def create_organization(
     name: str,
     *,
     source: str = "web",
+    auto_approved: bool = False,
 ) -> Organization:
-    """Явно создать организацию: pending, кроме текущих суперадминов из allowlist."""
-    status = "approved" if user_is_superadmin(user) else "pending"
+    """Явно создать организацию: pending, кроме суперадминов/verified-domain/invite."""
+    from app.services.plan_service import apply_plan_fields, get_plans_config
+
+    status = "approved" if (user_is_superadmin(user) or auto_approved) else "pending"
     org = Organization(
         name=name.strip() or f"Организация {user.name or user.id}",
         slug=await _unique_slug(session, name or f"org-{user.id}"),
         status=status,
         owner_user_id=user.id,
+        plan="trial",
     )
+    plans = await get_plans_config(session)
+    apply_plan_fields(org, "trial", plans["trial"])
+    duration = int(plans["trial"].get("duration_days", 0) or 0)
+    org.trial_ends_at = datetime.now(UTC) + timedelta(days=duration) if duration > 0 else None
     session.add(org)
     await session.flush()
     session.add(Membership(org_id=org.id, user_id=user.id, role="owner"))
@@ -229,7 +237,15 @@ async def register_email(
     org_name: str,
     ip_address: str | None = None,
     user_agent: str | None = None,
+    invite_code: str | None = None,
 ) -> tuple[User, Organization, str] | None:
+    from app.services.invitation_service import (
+        InvitationError,
+        find_invitation,
+        is_verified_email_domain,
+        mark_invitation_accepted,
+    )
+
     email = email.strip().lower()
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         return None
@@ -237,12 +253,43 @@ async def register_email(
     existing = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if existing is not None:
         return None
+    invitation = None
+    if invite_code and invite_code.strip():
+        invitation = await find_invitation(session, invite_code, lock=True)
+        if invitation is None:
+            raise InvitationError("Приглашение недействительно или истекло")
+        if invitation.kind == "member":
+            if invitation.email and invitation.email != email:
+                raise InvitationError("Приглашение выдано на другой email")
+        elif invitation.kind != "org_approval":
+            raise InvitationError("Неподдерживаемый тип приглашения")
     user = User(
         email=email, password_hash=hash_password(password), name=name.strip() or email[:200]
     )
     session.add(user)
     await session.flush()
-    org = await create_organization(session, user, org_name)
+    org: Organization
+    if invitation is not None and invitation.kind == "member" and invitation.org_id is not None:
+        org = await session.get(Organization, invitation.org_id)
+        if org is None or org.deleted_at is not None:
+            raise InvitationError("Организация приглашения не найдена")
+        membership = (
+            await session.execute(
+                select(Membership).where(Membership.org_id == org.id, Membership.user_id == user.id)
+            )
+        ).scalar_one_or_none()
+        if membership is None:
+            session.add(Membership(org_id=org.id, user_id=user.id, role=invitation.role))
+        else:
+            membership.role = invitation.role
+        await mark_invitation_accepted(session, invitation, user_id=user.id)
+    else:
+        auto_approved = invitation is not None and invitation.kind == "org_approval"
+        if not auto_approved:
+            auto_approved = await is_verified_email_domain(session, email)
+        org = await create_organization(session, user, org_name, auto_approved=auto_approved)
+        if invitation is not None:
+            await mark_invitation_accepted(session, invitation, user_id=user.id)
     user.active_org_id = org.id
     token = await create_session(session, user.id, ip_address=ip_address, user_agent=user_agent)
     return user, org, token
@@ -370,13 +417,25 @@ async def user_primary_org(session: AsyncSession, user: User) -> tuple[Organizat
         ).scalar_one_or_none()
         if active is not None:
             org = await session.get(Organization, active.org_id)
-            if org is not None:
+            if org is not None and org.deleted_at is None:
                 return org, active.role
-    stmt = select(Membership).where(Membership.user_id == user.id).order_by(Membership.id.asc())
-    membership = (await session.execute(stmt)).scalars().first()
-    if membership is None:
-        return None, "viewer"
-    return await session.get(Organization, membership.org_id), membership.role
+    rows = list(
+        (
+            await session.execute(
+                select(Membership)
+                .join(Organization, Organization.id == Membership.org_id)
+                .where(Membership.user_id == user.id, Organization.deleted_at.is_(None))
+                .order_by(Membership.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for membership in rows:
+        org = await session.get(Organization, membership.org_id)
+        if org is not None:
+            return org, membership.role
+    return None, "viewer"
 
 
 def _owner_label(user: User | None) -> str:

@@ -2438,4 +2438,49 @@ input[type="time"]:focus {
   .inline-input {
     min-width: 0;
   }
+
+  .nav-toggle,
+  .btn,
+  .console-nav a,
+  select,
+  input,
+  textarea {
+    min-height: 44px;
+  }
+
+  .console-main {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 8px;
+  z-index: 1000;
+  padding: 8px 12px;
+  background: var(--color-ink, #111);
+  color: #fff;
+  border-radius: 6px;
+}
+
+.skip-link:focus {
+  left: 8px;
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-clay, #d97706);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

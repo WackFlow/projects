@@ -13,6 +13,7 @@ import {
 } from "../api";
 import { BrandMark } from "../components/BrandMark";
 import { Onboarding } from "../components/panel/Onboarding";
+import { getLang, type Lang, setLang, translate } from "../i18n";
 import type { MeData, OrganizationItem } from "../panel-types";
 import { useBrandLinks } from "../useBrand";
 
@@ -34,19 +35,19 @@ export function useConsole(): ConsoleContextValue {
   return value;
 }
 
-const NAV_ITEMS: { to: string; label: string }[] = [
-  { to: "/app/overview", label: "Обзор" },
-  { to: "/app/chats", label: "Чаты" },
-  { to: "/app/incidents", label: "Инциденты" },
-  { to: "/app/requests", label: "Заявки" },
-  { to: "/app/audience", label: "Аудитория" },
-  { to: "/app/analytics", label: "Аналитика" },
-  { to: "/app/rules", label: "Правила" },
-  { to: "/app/grids", label: "Сетки чатов" },
-  { to: "/app/webhooks", label: "Вебхуки" },
-  { to: "/app/llm", label: "LLM-судья" },
-  { to: "/app/playground", label: "Playground" },
-  { to: "/app/settings", label: "Настройки" },
+const NAV_ITEMS: { to: string; label: string; key: string }[] = [
+  { to: "/app/overview", label: "Обзор", key: "overview" },
+  { to: "/app/chats", label: "Чаты", key: "chats" },
+  { to: "/app/incidents", label: "Инциденты", key: "incidents" },
+  { to: "/app/requests", label: "Заявки", key: "requests" },
+  { to: "/app/audience", label: "Аудитория", key: "audience" },
+  { to: "/app/analytics", label: "Аналитика", key: "analytics" },
+  { to: "/app/rules", label: "Правила", key: "rules" },
+  { to: "/app/grids", label: "Сетки чатов", key: "grids" },
+  { to: "/app/webhooks", label: "Вебхуки", key: "webhooks" },
+  { to: "/app/llm", label: "LLM-судья", key: "llm" },
+  { to: "/app/playground", label: "Playground", key: "playground" },
+  { to: "/app/settings", label: "Настройки", key: "settings" },
 ];
 
 export function ConsoleLayout() {
@@ -65,6 +66,13 @@ export function ConsoleLayout() {
   const [newOrgName, setNewOrgName] = useState("");
   const [newOrgError, setNewOrgError] = useState("");
   const [newOrgSubmitting, setNewOrgSubmitting] = useState(false);
+  const [lang, setLangState] = useState<Lang>(getLang());
+
+  const toggleLang = useCallback(() => {
+    const next: Lang = lang === "ru" ? "en" : "ru";
+    setLang(next);
+    setLangState(next);
+  }, [lang]);
 
   const hasToken = hasAuthSession();
 
@@ -314,21 +322,34 @@ export function ConsoleLayout() {
   return (
     <ConsoleContext.Provider value={contextValue}>
       <div className="console">
+        <a className="skip-link" href="#app-main">
+          {lang === "en" ? "Skip to content" : "К содержимому"}
+        </a>
         <div className="console-mobile-bar">
           <Link to="/app/overview" className="brand">
             <BrandMark size="sm" decorative />
             <span className="brand-text">{links.brandName}</span>
           </Link>
-          <button
-            type="button"
-            className="nav-toggle"
-            onClick={() => setMenuOpen((value) => !value)}
-            aria-expanded={menuOpen}
-            aria-controls="console-sidebar"
-            aria-label="Меню консоли"
-          >
-            {menuOpen ? "Закрыть" : "Меню"}
-          </button>
+          <div className="inline-actions" style={{ marginTop: 0 }}>
+            <button
+              type="button"
+              className="btn btn-quiet btn-small"
+              onClick={toggleLang}
+              aria-label={translate(lang, "language")}
+            >
+              {lang.toUpperCase()}
+            </button>
+            <button
+              type="button"
+              className="nav-toggle"
+              onClick={() => setMenuOpen((value) => !value)}
+              aria-expanded={menuOpen}
+              aria-controls="console-sidebar"
+              aria-label={translate(lang, "menu")}
+            >
+              {menuOpen ? (lang === "en" ? "Close" : "Закрыть") : translate(lang, "menu")}
+            </button>
+          </div>
         </div>
 
         {menuOpen && (
@@ -467,7 +488,7 @@ export function ConsoleLayout() {
                   to={item.to}
                   className={({ isActive }) => (isActive ? "active" : "")}
                 >
-                  {item.label}
+                  {translate(lang, item.key)}
                 </NavLink>
               ))}
               {me.user.is_superadmin && (
@@ -500,13 +521,23 @@ export function ConsoleLayout() {
                 Настройки аккаунта
               </Link>
             </div>
-            <button type="button" className="btn btn-ghost btn-small" onClick={logout}>
-              Выйти
-            </button>
+            <div className="inline-actions" style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                onClick={toggleLang}
+                aria-label={translate(lang, "language")}
+              >
+                {lang === "ru" ? "EN" : "RU"}
+              </button>
+              <button type="button" className="btn btn-ghost btn-small" onClick={logout}>
+                {translate(lang, "logout")}
+              </button>
+            </div>
           </div>
         </aside>
 
-        <main className="console-main">
+        <main id="app-main" className="console-main" tabIndex={-1}>
           <Outlet />
         </main>
       </div>

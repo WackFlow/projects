@@ -253,6 +253,166 @@ export async function enableTotp(code: string): Promise<{ enabled: boolean }> {
   });
 }
 
+export interface OnboardingData {
+  org_id: number;
+  steps: { key: string; title: string; done: boolean }[];
+  completed: number;
+  total: number;
+  percent: number;
+  next_step: { key: string; title: string; done: boolean } | null;
+}
+
+export interface UsageData {
+  day: string;
+  plan: string;
+  trial_ends_at: string | null;
+  quotas: Record<string, number>;
+  usage: Record<string, number>;
+  limits: Record<string, number>;
+  exceeded: Record<string, boolean>;
+  plans_available: string[];
+}
+
+export interface BotDiagnosticsData {
+  chats: {
+    chat_id: number;
+    healthy: boolean;
+    missing_permissions: string[];
+    permissions: { permission: string; title: string; granted: boolean | string }[];
+  }[];
+  privacy: Record<string, unknown>;
+  summary: { chats_total: number; healthy: number; with_missing_permissions: number };
+}
+
+export async function fetchOnboarding(): Promise<OnboardingData> {
+  return api<OnboardingData>("/api/panel/onboarding/progress");
+}
+
+export async function fetchUsage(): Promise<UsageData> {
+  return api<UsageData>("/api/panel/usage");
+}
+
+export async function fetchBotDiagnostics(): Promise<BotDiagnosticsData> {
+  return api<BotDiagnosticsData>("/api/panel/diagnostics/bot");
+}
+
+export interface DigestRunItem {
+  id: number;
+  period_start: string;
+  period_end: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export async function fetchDigests(): Promise<DigestRunItem[]> {
+  const data = await api<{ items: DigestRunItem[] }>("/api/panel/digests");
+  return data.items;
+}
+
+export async function generateDigest(): Promise<DigestRunItem> {
+  const data = await api<{ digest: DigestRunItem }>("/api/panel/digests/generate", {
+    method: "POST",
+  });
+  return data.digest;
+}
+
+export interface TrainerScenario {
+  id: string;
+  title: string;
+  text: string;
+}
+
+export interface TrainerAnswer {
+  scenario_id: string;
+  correct: boolean;
+  expected: string;
+  category: string | null;
+  explanation: string;
+  red_flags: string[];
+}
+
+export async function fetchTrainerScenarios(): Promise<TrainerScenario[]> {
+  const data = await api<{ items: TrainerScenario[] }>("/api/panel/trainer/scenarios");
+  return data.items;
+}
+
+export async function answerTrainer(scenarioId: string, answer: string): Promise<TrainerAnswer> {
+  return api<TrainerAnswer>("/api/panel/trainer/answer", {
+    method: "POST",
+    body: JSON.stringify({ scenario_id: scenarioId, answer }),
+  });
+}
+
+export async function exportPolicy(chatId: number): Promise<Record<string, unknown>> {
+  return api<Record<string, unknown>>(`/api/panel/chats/${chatId}/policies/export`);
+}
+
+export async function importPolicy(
+  chatId: number,
+  document: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return api<Record<string, unknown>>(`/api/panel/chats/${chatId}/policies/import`, {
+    method: "POST",
+    body: JSON.stringify(document),
+  });
+}
+
+export async function rollbackPolicy(
+  chatId: number,
+  version: number,
+): Promise<Record<string, unknown>> {
+  return api<Record<string, unknown>>(`/api/panel/chats/${chatId}/policies/rollback`, {
+    method: "POST",
+    body: JSON.stringify({ version }),
+  });
+}
+
+export interface MemberItem {
+  user_id: number;
+  email: string | null;
+  name: string;
+  role: string;
+  is_owner: boolean;
+}
+
+export interface InvitationItem {
+  id: number;
+  email: string | null;
+  role: string;
+  token_prefix: string;
+  expires_at: string;
+  active: boolean;
+  accept_url?: string;
+}
+
+export async function fetchMembers(): Promise<MemberItem[]> {
+  const data = await api<{ items: MemberItem[] }>("/api/panel/organization/members");
+  return data.items;
+}
+
+export async function updateMemberRole(userId: number, role: string): Promise<void> {
+  await api<{ ok: boolean }>(`/api/panel/organization/members/${userId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ role }),
+  });
+}
+
+export async function fetchInvitations(): Promise<InvitationItem[]> {
+  const data = await api<{ items: InvitationItem[] }>("/api/panel/invitations");
+  return data.items;
+}
+
+export async function createInvitation(email: string, role: string): Promise<InvitationItem> {
+  return api<InvitationItem>("/api/panel/invitations", {
+    method: "POST",
+    body: JSON.stringify({ email: email || undefined, role }),
+  });
+}
+
+export async function revokeInvitation(id: number): Promise<void> {
+  await api<{ ok: boolean }>(`/api/panel/invitations/${id}`, { method: "DELETE" });
+}
+
 export async function disableTotp(code: string): Promise<{ enabled: boolean }> {
   return api<{ ok: boolean; enabled: boolean }>("/api/panel/auth/2fa/disable", {
     method: "POST",

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { categoryLabel, checkText } from "../api";
 import type { CheckRequest, CheckResponse } from "../api-types";
 import { BrandMark } from "../components/BrandMark";
+import { TrainerPanel } from "../components/panel/UsagePanel";
 import { VerdictBadge } from "../components/VerdictBadge";
 
 interface Preset {
@@ -697,6 +698,7 @@ export function Playground({ embedded = false }: PlaygroundProps) {
           </div>
         </div>
       </section>
+      {!embedded && <TrainerPanel />}
     </main>
   );
 }

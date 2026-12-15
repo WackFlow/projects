@@ -135,6 +135,18 @@ class Settings(BaseSettings):
     simhash_shingle_size: int = 3
     tfidf_deflect_threshold: float = 0.35
     appeal_sla_hours: int = 24
+    verified_email_domains: str = ""
+    invitation_ttl_days: int = 7
+    digest_interval_seconds: int = 86400
+    digest_period_hours: int = 24
+
+    @property
+    def verified_email_domain_list(self) -> list[str]:
+        return [
+            item.strip().lower().lstrip("@")
+            for item in self.verified_email_domains.split(",")
+            if item.strip()
+        ]
 
     @property
     def secret_key_ring_list(self) -> list[str]:

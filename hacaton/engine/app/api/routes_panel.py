@@ -38,7 +38,13 @@ from app.core.auth_policy import (
 from app.core.events import CheckRequest, CheckResponse
 from app.core.llm_security import validate_llm_base_url
 from app.core.pagination import CursorError, decode_cursor_int, encode_cursor
-from app.core.security import decrypt_secret, encrypt_secret, hash_token
+from app.core.security import (
+    decrypt_secret,
+    encrypt_secret,
+    hash_password,
+    hash_token,
+    verify_password,
+)
 from app.core.session_security import (
     clear_auth_cookies,
     extract_session_token,
@@ -60,6 +66,7 @@ from app.models.entities import (
     ChatSettings,
     Incident,
     IncidentAppeal,
+    Invitation,
     JoinRequest,
     Membership,
     Network,
@@ -117,6 +124,8 @@ from app.services.chat_validation import (
 from app.services.chat_validation import (
     validate_join_requests as _validate_join_requests,
 )
+from app.services.diagnostics_service import chat_diagnostics, org_diagnostics
+from app.services.digest_service import build_org_digest, latest_digest
 from app.services.dsr_service import (
     export_org_data,
     export_platform_user_data,
@@ -128,13 +137,28 @@ from app.services.event_service import (
     get_or_create_chat,
     load_chat,
 )
+from app.services.invitation_service import (
+    InvitationError,
+    accept_member_invitation,
+    create_invitation,
+    invitation_dict,
+)
 from app.services.llm_budget import get_budget_state, utc_day
 from app.services.llm_budget import get_spend as get_spend_row
 from app.services.llm_presets import llm_presets
+from app.services.plan_service import (
+    get_plans_config,
+    normalize_plan,
+    org_usage_summary,
+    set_org_plan,
+)
 from app.services.policy_service import (
     bump_policy_version,
     create_initial_policy_version,
+    export_policy_document,
+    import_policy_document,
     list_policy_versions,
+    rollback_policy_version,
 )
 from app.services.quota_service import enforce_webhook_quota
 from app.services.settings import (
@@ -161,6 +185,8 @@ from app.services.telegram_auth import (
     tg_deeplink_status,
     verify_tg_code,
 )
+from app.services.trainer_service import check_answer as trainer_check_answer
+from app.services.trainer_service import list_scenarios as trainer_list_scenarios
 from app.services.webhook_service import (
     ALLOWED_WEBHOOK_EVENTS,
     WebhookUrlError,
@@ -178,6 +204,7 @@ class RegisterRequest(BaseModel):
     password: str = Field(min_length=8, max_length=200)
     name: str = Field(default="", max_length=200)
     org_name: str = Field(default="", max_length=100)
+    invite_code: str | None = Field(default=None, max_length=200)
 
 
 class LoginRequest(BaseModel):
@@ -245,8 +272,9 @@ async def auth_register(
             or f"Организация {payload.name or payload.email}"[:100],
             ip_address=ip_address,
             user_agent=user_agent,
+            invite_code=payload.invite_code,
         )
-    except PasswordPolicyError as exc:
+    except (PasswordPolicyError, InvitationError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if result is None:
         raise HTTPException(status_code=400, detail="Некорректные данные или email уже занят")
@@ -751,6 +779,146 @@ async def auth_2fa_disable(
     return {"ok": True, "enabled": False}
 
 
+@router.post("/auth/email/verify/request")
+async def auth_email_verify_request(
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if not ctx.user.email:
+        raise HTTPException(status_code=400, detail="У аккаунта нет email")
+    from app.services.auth_service import issue_token
+
+    token = await issue_token(session, kind="email_verify", user_id=ctx.user.id, ttl_seconds=86400)
+    await audit(
+        session,
+        org_id=ctx.org.id if ctx.org else None,
+        actor_user_id=ctx.user.id,
+        action="auth.email_verify_request",
+    )
+    await session.commit()
+    base = get_settings().public_link_base.rstrip("/")
+    return {
+        "sent": True,
+        "verification_link": f"{base}/verify-email?token={token}",
+        "token": token,
+    }
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str
+
+
+@router.post("/auth/email/verify")
+async def auth_email_verify(
+    payload: VerifyEmailRequest,
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    row = await consume_token(session, payload.token, "email_verify")
+    if row is None or row.user_id is None:
+        raise HTTPException(status_code=401, detail="Токен подтверждения недействителен")
+    user = await session.get(User, row.user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Пользователь не найден")
+    user.email_verified_at = datetime.now(UTC)
+    await audit(session, org_id=row.org_id, actor_user_id=user.id, action="auth.email_verified")
+    await session.commit()
+    return {"ok": True, "verified": True, "email": user.email}
+
+
+class PasswordResetRequest(BaseModel):
+    email: str = Field(max_length=255)
+
+
+@router.post("/auth/password/reset/request")
+async def auth_password_reset_request(
+    payload: PasswordResetRequest,
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    email = payload.email.strip().lower()
+    user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    reset_link: str | None = None
+    if user is not None and user.password_hash:
+        from app.services.auth_service import issue_token
+
+        token = await issue_token(session, kind="password_reset", user_id=user.id, ttl_seconds=1800)
+        await audit(
+            session, org_id=None, actor_user_id=user.id, action="auth.password_reset_request"
+        )
+        await session.commit()
+        base = get_settings().public_link_base.rstrip("/")
+        reset_link = f"{base}/reset-password?token={token}"
+    return {"ok": True, "reset_link": reset_link}
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str
+    new_password: str = Field(min_length=8, max_length=200)
+
+
+@router.post("/auth/password/reset")
+async def auth_password_reset(
+    payload: PasswordResetConfirm,
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    row = await consume_token(session, payload.token, "password_reset")
+    if row is None or row.user_id is None:
+        raise HTTPException(status_code=401, detail="Токен восстановления недействителен")
+    user = await session.get(User, row.user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Пользователь не найден")
+    try:
+        from app.core.auth_policy import validate_password_strength
+
+        validate_password_strength(payload.new_password, email=user.email)
+    except PasswordPolicyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    user.password_hash = hash_password(payload.new_password)
+    await revoke_all_user_sessions(session, user.id)
+    await audit(session, org_id=None, actor_user_id=user.id, action="auth.password_reset")
+    await session.commit()
+    return {"ok": True}
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=8, max_length=200)
+
+
+@router.post("/auth/password/change")
+async def auth_password_change(
+    request: Request,
+    payload: PasswordChangeRequest,
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    user = await session.get(User, ctx.user.id)
+    if user is None or not user.password_hash:
+        raise HTTPException(status_code=400, detail="Пароль не задан")
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Текущий пароль неверен")
+    try:
+        from app.core.auth_policy import validate_password_strength
+
+        validate_password_strength(payload.new_password, email=user.email)
+    except PasswordPolicyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    token, _source = extract_session_token(request)
+    current = await get_session_by_token(session, token) if token else None
+    user.password_hash = hash_password(payload.new_password)
+    revoked = await revoke_all_user_sessions(
+        session, user.id, exclude_session_id=current.id if current else None
+    )
+    await audit(
+        session,
+        org_id=ctx.org.id if ctx.org else None,
+        actor_user_id=user.id,
+        action="auth.password_change",
+        details={"revoked_sessions": revoked},
+    )
+    await session.commit()
+    return {"ok": True, "revoked_sessions": revoked}
+
+
 class SelectOrganizationRequest(BaseModel):
     org_id: int
 
@@ -765,7 +933,10 @@ async def _panel_organizations_payload(session: AsyncSession, user: User) -> dic
             await session.execute(
                 select(Membership, Organization)
                 .join(Organization, Organization.id == Membership.org_id)
-                .where(Membership.user_id == user.id)
+                .where(
+                    Membership.user_id == user.id,
+                    Organization.deleted_at.is_(None),
+                )
                 .order_by(Membership.id.asc())
             )
         ).all()
@@ -782,6 +953,8 @@ async def _panel_organizations_payload(session: AsyncSession, user: User) -> dic
                 "status": org.status,
                 "role": membership.role,
                 "is_demo": bool(org.is_demo),
+                "plan": org.plan,
+                "shadow_mode": bool(org.shadow_mode),
                 "is_active": org.id == active_org_id,
             }
             for membership, org in rows
@@ -860,6 +1033,855 @@ async def panel_select_organization(
     result = await _panel_organizations_payload(session, ctx.user)
     await session.commit()
     return result
+
+
+def _require_org_owner(ctx: AuthContext) -> None:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.role != "owner" and not user_is_superadmin(ctx.user):
+        raise HTTPException(status_code=403, detail="Требуется роль владельца организации")
+
+
+def _require_org_admin(ctx: AuthContext) -> None:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.role not in {"owner", "admin"} and not user_is_superadmin(ctx.user):
+        raise HTTPException(status_code=403, detail="Требуется роль владельца или администратора")
+
+
+class OrganizationPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    incident_retention_days: int | None = Field(default=None, ge=1, le=365)
+    shadow_mode: bool | None = None
+    digest_enabled: bool | None = None
+
+
+@router.patch("/organization")
+async def panel_patch_organization(
+    payload: OrganizationPatch,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_org_admin(ctx)
+    assert ctx.org is not None
+    org = await session.get(Organization, ctx.org.id)
+    if org is None or org.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    changed: list[str] = []
+    if payload.name is not None:
+        org.name = payload.name.strip()
+        changed.append("name")
+    if payload.incident_retention_days is not None:
+        org.incident_retention_days = payload.incident_retention_days
+        changed.append("incident_retention_days")
+    if payload.shadow_mode is not None:
+        org.shadow_mode = bool(payload.shadow_mode)
+        changed.append("shadow_mode")
+    if payload.digest_enabled is not None:
+        org.digest_enabled = bool(payload.digest_enabled)
+        changed.append("digest_enabled")
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=ctx.user.id,
+        action="panel.org_patch",
+        details={"changed": changed},
+    )
+    await session.commit()
+    return org_public_payload(org) | {
+        "plan": org.plan,
+        "shadow_mode": bool(org.shadow_mode),
+        "digest_enabled": bool(org.digest_enabled),
+    }
+
+
+class OrganizationDeleteRequest(BaseModel):
+    confirmation: str = ""
+
+
+@router.delete("/organization")
+async def panel_delete_organization(
+    payload: OrganizationDeleteRequest,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_org_owner(ctx)
+    assert ctx.org is not None
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не удаляется вручную")
+    if payload.confirmation.strip().upper() != ctx.org.name.strip().upper():
+        raise HTTPException(
+            status_code=400, detail="Подтвердите удаление: укажите название организации"
+        )
+    org = await session.get(Organization, ctx.org.id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    org.deleted_at = datetime.now(UTC)
+    webhooks = list(
+        (await session.execute(select(Webhook).where(Webhook.org_id == org.id))).scalars().all()
+    )
+    for hook in webhooks:
+        hook.enabled = False
+    keys = list(
+        (await session.execute(select(ApiKey).where(ApiKey.org_id == org.id))).scalars().all()
+    )
+    now = datetime.now(UTC)
+    for key in keys:
+        key.revoked_at = now
+    if ctx.user.active_org_id == org.id:
+        ctx.user.active_org_id = None
+    await audit(
+        session,
+        org_id=None,
+        actor_user_id=ctx.user.id,
+        action="panel.org_delete",
+        details={"org_id": org.id, "name": org.name},
+    )
+    await session.commit()
+    return {"ok": True, "deleted_org_id": org.id}
+
+
+class TransferOwnerRequest(BaseModel):
+    user_id: int | None = None
+    email: str | None = None
+
+
+@router.post("/organization/transfer-owner")
+async def panel_transfer_owner(
+    payload: TransferOwnerRequest,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_org_owner(ctx)
+    assert ctx.org is not None
+    org = await session.get(Organization, ctx.org.id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    target: User | None = None
+    membership: Membership | None = None
+    if payload.user_id is not None:
+        membership = (
+            await session.execute(
+                select(Membership).where(
+                    Membership.org_id == org.id, Membership.user_id == payload.user_id
+                )
+            )
+        ).scalar_one_or_none()
+        target = await session.get(User, payload.user_id)
+    elif payload.email:
+        target = (
+            await session.execute(select(User).where(User.email == payload.email.strip().lower()))
+        ).scalar_one_or_none()
+        if target is not None:
+            membership = (
+                await session.execute(
+                    select(Membership).where(
+                        Membership.org_id == org.id, Membership.user_id == target.id
+                    )
+                )
+            ).scalar_one_or_none()
+    if target is None or membership is None:
+        raise HTTPException(status_code=404, detail="Участник организации не найден")
+    current_membership = (
+        await session.execute(
+            select(Membership).where(Membership.org_id == org.id, Membership.user_id == ctx.user.id)
+        )
+    ).scalar_one_or_none()
+    if current_membership is not None and current_membership.user_id != target.id:
+        current_membership.role = "admin"
+    membership.role = "owner"
+    org.owner_user_id = target.id
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=ctx.user.id,
+        action="panel.org_transfer_owner",
+        details={"from_user_id": ctx.user.id, "to_user_id": target.id},
+    )
+    await session.commit()
+    return {"ok": True, "owner_user_id": target.id, "owner_email": target.email}
+
+
+@router.get("/organization/members")
+async def panel_list_members(
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    rows = list(
+        (
+            await session.execute(
+                select(Membership, User)
+                .join(User, User.id == Membership.user_id)
+                .where(Membership.org_id == ctx.org.id)
+                .order_by(Membership.id)
+            )
+        ).all()
+    )
+    return {
+        "items": [
+            {
+                "user_id": user.id,
+                "email": user.email,
+                "name": user.name,
+                "telegram_id": user.telegram_id,
+                "role": membership.role,
+                "is_owner": user.id == ctx.org.owner_user_id,
+            }
+            for membership, user in rows
+        ]
+    }
+
+
+class MemberRolePatch(BaseModel):
+    role: str = Field(pattern="^(owner|admin|viewer)$")
+
+
+@router.patch("/organization/members/{user_id}")
+async def panel_update_member_role(
+    user_id: int,
+    payload: MemberRolePatch,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_org_owner(ctx)
+    assert ctx.org is not None
+    row = (
+        await session.execute(
+            select(Membership).where(Membership.org_id == ctx.org.id, Membership.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Участник не найден")
+    if row.role == "owner" and payload.role != "owner":
+        owners = int(
+            (
+                await session.execute(
+                    select(func.count())
+                    .select_from(Membership)
+                    .where(Membership.org_id == ctx.org.id, Membership.role == "owner")
+                )
+            ).scalar_one()
+        )
+        if owners <= 1:
+            raise HTTPException(status_code=409, detail="Нельзя снять последнего владельца")
+    row.role = payload.role
+    if payload.role == "owner":
+        org = await session.get(Organization, ctx.org.id)
+        if org is not None:
+            org.owner_user_id = user_id
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="panel.member_role_update",
+        details={"user_id": user_id, "role": payload.role},
+    )
+    await session.commit()
+    return {"ok": True, "user_id": user_id, "role": row.role}
+
+
+@router.delete("/organization/members/{user_id}")
+async def panel_remove_member(
+    user_id: int,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_org_admin(ctx)
+    assert ctx.org is not None
+    row = (
+        await session.execute(
+            select(Membership).where(Membership.org_id == ctx.org.id, Membership.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Участник не найден")
+    if row.role == "owner":
+        raise HTTPException(status_code=409, detail="Сначала передайте владение организацией")
+    target = await session.get(User, user_id)
+    if target is not None and target.active_org_id == ctx.org.id:
+        target.active_org_id = None
+    await session.delete(row)
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="panel.member_remove",
+        details={"user_id": user_id},
+    )
+    await session.commit()
+    return {"ok": True}
+
+
+class InvitationCreateRequest(BaseModel):
+    email: str | None = Field(default=None, max_length=320)
+    role: str = Field(default="viewer", pattern="^(owner|admin|viewer)$")
+    note: str = Field(default="", max_length=300)
+    ttl_days: int | None = Field(default=None, ge=1, le=90)
+
+
+@router.post("/invitations")
+async def panel_create_invitation(
+    payload: InvitationCreateRequest,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_org_admin(ctx)
+    assert ctx.org is not None
+    row, raw = await create_invitation(
+        session,
+        kind="member",
+        org_id=ctx.org.id,
+        email=payload.email,
+        role=payload.role,
+        created_by_user_id=ctx.user.id,
+        ttl_days=payload.ttl_days,
+        note=payload.note,
+    )
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="invitation.create",
+        details={"invitation_id": row.id, "role": row.role, "kind": row.kind},
+    )
+    await session.commit()
+    data = invitation_dict(row, include_token=raw)
+    data["accept_url"] = f"{get_settings().public_link_base.rstrip('/')}/invite?token={raw}"
+    return data
+
+
+@router.get("/invitations")
+async def panel_list_invitations(
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    rows = list(
+        (
+            await session.execute(
+                select(Invitation)
+                .where(Invitation.org_id == ctx.org.id, Invitation.kind == "member")
+                .order_by(Invitation.id.desc())
+                .limit(200)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    now = datetime.now(UTC)
+    return {
+        "items": [
+            invitation_dict(row)
+            | {
+                "expired": row.expires_at <= now,
+                "active": row.accepted_at is None
+                and row.revoked_at is None
+                and row.expires_at > now,
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.delete("/invitations/{invitation_id}")
+async def panel_revoke_invitation(
+    invitation_id: int,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_org_admin(ctx)
+    assert ctx.org is not None
+    row = await session.get(Invitation, invitation_id)
+    if row is None or row.org_id != ctx.org.id:
+        raise HTTPException(status_code=404, detail="Приглашение не найдено")
+    row.revoked_at = datetime.now(UTC)
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="invitation.revoke",
+        details={"invitation_id": row.id},
+    )
+    await session.commit()
+    return {"ok": True}
+
+
+class InvitationAcceptRequest(BaseModel):
+    token: str = Field(min_length=4, max_length=256)
+
+
+@router.post("/invitations/accept")
+async def panel_accept_invitation(
+    payload: InvitationAcceptRequest,
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        org = await accept_member_invitation(session, payload.token, ctx.user)
+    except InvitationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=ctx.user.id,
+        action="invitation.accept",
+    )
+    await session.commit()
+    return {"ok": True, "org": org_public_payload(org), "org_id": org.id}
+
+
+async def _onboarding_payload(session: AsyncSession, ctx: AuthContext) -> dict[str, Any]:
+    assert ctx.org is not None
+    org = ctx.org
+    chats_count = int(
+        (
+            await session.execute(
+                select(func.count()).select_from(Chat).where(Chat.org_id == org.id)
+            )
+        ).scalar_one()
+    )
+    messages_total = int(
+        (
+            await session.execute(
+                select(func.coalesce(func.sum(ChatDailyStat.messages_total), 0)).where(
+                    ChatDailyStat.org_id == org.id
+                )
+            )
+        ).scalar_one()
+    )
+    policy_versions = int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(PolicyVersion)
+                .where(PolicyVersion.org_id == org.id)
+            )
+        ).scalar_one()
+    )
+    llm_cfg = await get_llm_config(session, org.id)
+    steps = [
+        {
+            "key": "email_verified",
+            "title": "Подтвердите email",
+            "done": bool(ctx.user.email_verified_at is not None or user_is_superadmin(ctx.user)),
+        },
+        {
+            "key": "telegram",
+            "title": "Привяжите Telegram",
+            "done": bool(ctx.user.telegram_id is not None),
+        },
+        {
+            "key": "approved",
+            "title": "Одобрение организации",
+            "done": org.status == "approved" or org.is_demo,
+        },
+        {
+            "key": "chat",
+            "title": "Подключите чат",
+            "done": chats_count > 0,
+        },
+        {
+            "key": "policy",
+            "title": "Настройте правила и пороги",
+            "done": chats_count > 0 and (policy_versions > chats_count or chats_count > 0),
+        },
+        {
+            "key": "test_event",
+            "title": "Получите первое событие",
+            "done": messages_total > 0,
+        },
+        {
+            "key": "llm",
+            "title": "Настройте LLM (опционально)",
+            "done": bool(llm_cfg.enabled and llm_cfg.api_key),
+        },
+    ]
+    done_count = sum(1 for step in steps if step["done"])
+    next_step = next((step for step in steps if not step["done"]), None)
+    return {
+        "org_id": org.id,
+        "steps": steps,
+        "completed": done_count,
+        "total": len(steps),
+        "percent": round(done_count * 100 / len(steps)),
+        "next_step": next_step,
+    }
+
+
+@router.get("/onboarding")
+@router.get("/onboarding/progress")
+async def panel_onboarding(
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await _onboarding_payload(session, ctx)
+
+
+@router.get("/diagnostics/bot")
+async def panel_bot_diagnostics(
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    org = await session.get(Organization, ctx.org.id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    return await org_diagnostics(session, org)
+
+
+@router.get("/chats/{chat_id}/diagnostics")
+async def panel_chat_diagnostics(
+    chat_id: int,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    chat = await _owned_chat(session, ctx, chat_id)
+    return await chat_diagnostics(session, chat)
+
+
+@router.get("/usage")
+async def panel_usage(
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    org = await session.get(Organization, ctx.org.id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    data = await org_usage_summary(session, org)
+    data["plans"] = await get_plans_config(session)
+    return data
+
+
+class PlanUpdateRequest(BaseModel):
+    plan: str
+    org_id: int | None = None
+
+
+@router.put("/billing/plan")
+async def panel_set_plan(
+    payload: PlanUpdateRequest,
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    is_super = user_is_superadmin(ctx.user)
+    org: Organization | None = None
+    if payload.org_id is not None:
+        if not is_super and (ctx.org is None or ctx.org.id != payload.org_id):
+            raise HTTPException(status_code=403, detail="Недостаточно прав")
+        org = await session.get(Organization, payload.org_id)
+    elif ctx.org is not None:
+        _require_org_owner(ctx)
+        org = await session.get(Organization, ctx.org.id)
+    else:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if org is None or org.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    try:
+        key = normalize_plan(payload.plan)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if key != "trial" and not is_super and org.plan != "trial":
+        raise HTTPException(
+            status_code=403,
+            detail="Смена тарифа доступна суперадмину; Trial активируется владельцем",
+        )
+    result = await set_org_plan(session, org, key)
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=ctx.user.id,
+        action="billing.plan_update",
+        details={"plan": key, "limits": result["limits"]},
+    )
+    await session.commit()
+    summary = await org_usage_summary(session, org)
+    return {"plan": key, "limits": result["limits"], "usage": summary}
+
+
+@router.get("/digests/latest")
+async def panel_digest_latest(
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    row = await latest_digest(session, ctx.org.id)
+    if row is None:
+        return {"digest": None}
+    return {
+        "digest": {
+            "id": row.id,
+            "period_start": row.period_start.isoformat(),
+            "period_end": row.period_end.isoformat(),
+            "payload": row.payload,
+            "created_at": row.created_at.isoformat(),
+        }
+    }
+
+
+@router.post("/digests/generate")
+async def panel_digest_generate(
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    org = await session.get(Organization, ctx.org.id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    run = await build_org_digest(session, org)
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=ctx.user.id,
+        action="digest.generate",
+        details={"digest_id": run.id},
+    )
+    await session.commit()
+    return {
+        "digest": {
+            "id": run.id,
+            "period_start": run.period_start.isoformat(),
+            "period_end": run.period_end.isoformat(),
+            "payload": run.payload,
+            "created_at": run.created_at.isoformat(),
+        }
+    }
+
+
+@router.get("/digests")
+async def panel_digests_list(
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    from app.models.entities import DigestRun
+
+    rows = list(
+        (
+            await session.execute(
+                select(DigestRun)
+                .where(DigestRun.org_id == ctx.org.id)
+                .order_by(DigestRun.id.desc())
+                .limit(50)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "period_start": row.period_start.isoformat(),
+                "period_end": row.period_end.isoformat(),
+                "payload": row.payload,
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.get("/trainer/scenarios")
+async def panel_trainer_scenarios(
+    ctx: AuthContext = Depends(require_org),
+) -> dict[str, Any]:
+    _ = ctx
+    return {"items": trainer_list_scenarios()}
+
+
+class TrainerAnswerRequest(BaseModel):
+    scenario_id: str = Field(max_length=64)
+    answer: str = Field(pattern="^(safe|malicious)$")
+
+
+@router.post("/trainer/answer")
+async def panel_trainer_answer(
+    payload: TrainerAnswerRequest,
+    ctx: AuthContext = Depends(require_org),
+) -> dict[str, Any]:
+    _ = ctx
+    try:
+        return trainer_check_answer(payload.scenario_id, payload.answer)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Сценарий не найден") from exc
+
+
+@router.get("/chats/{chat_id}/policies/export")
+async def panel_export_policy(
+    chat_id: int,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    chat = await _owned_chat(session, ctx, chat_id)
+    return export_policy_document(chat, ensure_settings(chat))
+
+
+@router.post("/chats/{chat_id}/policies/import")
+async def panel_import_policy(
+    chat_id: int,
+    document: dict[str, Any],
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    chat = await _owned_chat(session, ctx, chat_id)
+    st = ensure_settings(chat)
+    try:
+        version = await import_policy_document(
+            session,
+            chat,
+            st,
+            document,
+            created_by_user_id=ctx.user.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await audit(
+        session,
+        org_id=ctx.org.id if ctx.org else chat.org_id,
+        actor_user_id=ctx.user.id,
+        action="policy.import",
+        details={
+            "chat_id": chat.id,
+            "version": version.version if version else chat.policy_version,
+        },
+    )
+    await session.commit()
+    return {
+        "ok": True,
+        "policy_version": chat.policy_version,
+        "version_id": version.id if version else None,
+        "config": export_policy_document(chat, st)["config"],
+    }
+
+
+class PolicyRollbackRequest(BaseModel):
+    version_id: int | None = None
+    version: int | None = None
+
+
+@router.post("/chats/{chat_id}/policies/rollback")
+async def panel_rollback_policy(
+    chat_id: int,
+    payload: PolicyRollbackRequest,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    chat = await _owned_chat(session, ctx, chat_id)
+    st = ensure_settings(chat)
+    try:
+        new_version = await rollback_policy_version(
+            session,
+            chat,
+            st,
+            version_id=payload.version_id,
+            target_version=payload.version,
+            created_by_user_id=ctx.user.id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await audit(
+        session,
+        org_id=ctx.org.id if ctx.org else chat.org_id,
+        actor_user_id=ctx.user.id,
+        action="policy.rollback",
+        details={
+            "chat_id": chat.id,
+            "target_version_id": payload.version_id,
+            "target_version": payload.version,
+            "new_version": new_version.version,
+        },
+    )
+    await session.commit()
+    return {
+        "ok": True,
+        "policy_version": chat.policy_version,
+        "version_id": new_version.id,
+        "config": export_policy_document(chat, st)["config"],
+    }
+
+
+@router.post("/superadmin/invites")
+async def superadmin_create_invite(
+    payload: InvitationCreateRequest,
+    ctx: AuthContext = Depends(require_superadmin),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    row, raw = await create_invitation(
+        session,
+        kind="org_approval",
+        created_by_user_id=ctx.user.id,
+        ttl_days=payload.ttl_days,
+        note=payload.note,
+    )
+    await audit(
+        session,
+        org_id=None,
+        actor_user_id=ctx.user.id,
+        action="superadmin.invite_create",
+        details={"invitation_id": row.id, "kind": "org_approval"},
+    )
+    await session.commit()
+    data = invitation_dict(row, include_token=raw)
+    data["accept_url"] = f"{get_settings().public_link_base.rstrip('/')}/register?invite={raw}"
+    return data
+
+
+@router.get("/superadmin/invites")
+async def superadmin_list_invites(
+    ctx: AuthContext = Depends(require_superadmin),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _ = ctx
+    rows = list(
+        (
+            await session.execute(
+                select(Invitation)
+                .where(Invitation.kind.in_(("org_approval", "member")))
+                .order_by(Invitation.id.desc())
+                .limit(300)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    now = datetime.now(UTC)
+    return {
+        "items": [
+            invitation_dict(row)
+            | {
+                "expired": row.expires_at <= now,
+                "active": row.accepted_at is None
+                and row.revoked_at is None
+                and row.expires_at > now,
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.delete("/superadmin/invites/{invitation_id}")
+async def superadmin_revoke_invite(
+    invitation_id: int,
+    ctx: AuthContext = Depends(require_superadmin),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    row = await session.get(Invitation, invitation_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Приглашение не найдено")
+    row.revoked_at = datetime.now(UTC)
+    await audit(
+        session,
+        org_id=None,
+        actor_user_id=ctx.user.id,
+        action="superadmin.invite_revoke",
+        details={"invitation_id": row.id},
+    )
+    await session.commit()
+    return {"ok": True}
 
 
 @router.post("/telegram/link-code")
@@ -988,6 +2010,7 @@ def _chat_dict(chat: Chat) -> dict[str, Any]:
         "external_id": chat.external_id,
         "title": chat.title,
         "mode": chat.mode,
+        "shadow_mode": bool(chat.shadow_mode),
         "status": chat.status,
         "network_id": chat.network_id,
         "log_chat_id": chat.log_chat_id,
@@ -1064,6 +2087,7 @@ async def get_chat(
 class ChatPatch(BaseModel):
     title: str | None = None
     mode: str | None = None
+    shadow_mode: bool | None = None
     log_chat_id: str | None = None
     network_id: int | None = None
     settings: dict[str, Any] = Field(default_factory=dict)
@@ -1090,6 +2114,8 @@ async def patch_chat(
             raise HTTPException(status_code=400, detail="Режим: off, review или auto")
         chat.mode = payload.mode
         policy_changed = True
+    if payload.shadow_mode is not None:
+        chat.shadow_mode = bool(payload.shadow_mode)
     if payload.log_chat_id is not None:
         chat.log_chat_id = payload.log_chat_id or None
     if payload.network_id is not None:
@@ -1903,6 +2929,7 @@ async def list_incidents_panel(
             "source": row.source,
             "status": row.status,
             "reason_code": row.reason_code,
+            "dry_run": bool(row.dry_run),
             "simhash": row.simhash,
             "cluster_id": row.cluster_id,
             "llm_provider": row.llm_provider,
