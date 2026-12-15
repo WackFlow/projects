@@ -14,7 +14,12 @@ import type {
   BulkRequestPayload,
   BulkRequestPreviewResponse,
   BulkRequestResult,
+  ChatGrid,
   DownloadedFile,
+  GridApplyPolicyPayload,
+  GridApplyPolicyResponse,
+  GridGbanResponse,
+  GridGunbanResponse,
   IntegrationsPayload,
   IntegrationsResponse,
   JoinRequestsResponse,
@@ -28,9 +33,17 @@ import type {
   RollbackResult,
   TelegramLinkCodeResponse,
   TelegramLinkStatusResponse,
+  WebhookDeliveryItem,
+  WebhookItem,
 } from "./panel-types";
 
-const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? "";
+const API_BASE = (
+  (import.meta.env.VITE_API_BASE_URL as string | undefined) ??
+  (import.meta.env.VITE_API_URL as string | undefined) ??
+  ""
+)
+  .trim()
+  .replace(/\/+$/, "");
 const TOKEN_KEY = "cs_panel_token";
 
 export function getToken(): string | null {
@@ -507,4 +520,119 @@ export async function downloadAnalyticsExport(params: {
     parseContentDispositionFilename(response.headers.get("Content-Disposition")) ??
     `${params.kind}.${params.format}`;
   return { blob, filename };
+}
+
+export async function fetchGrids(): Promise<ChatGrid[]> {
+  const data = await api<{ items: ChatGrid[] }>("/api/panel/grids");
+  return data.items;
+}
+
+export async function createGrid(payload: {
+  name: string;
+  description?: string;
+  chat_ids: number[];
+}): Promise<ChatGrid> {
+  return api<ChatGrid>("/api/panel/grids", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateGrid(
+  gridId: number,
+  payload: { name?: string; description?: string; chat_ids?: number[] },
+): Promise<ChatGrid> {
+  return api<ChatGrid>(`/api/panel/grids/${gridId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteGrid(
+  gridId: number,
+): Promise<{ ok: boolean; id: number; detached_chat_ids: number[] }> {
+  return api<{ ok: boolean; id: number; detached_chat_ids: number[] }>(
+    `/api/panel/grids/${gridId}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function applyGridPolicy(
+  gridId: number,
+  payload: GridApplyPolicyPayload,
+): Promise<GridApplyPolicyResponse> {
+  return api<GridApplyPolicyResponse>(`/api/panel/grids/${gridId}/apply-policy`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function gridGban(
+  gridId: number,
+  payload: { user_id: string; username?: string; reason?: string },
+): Promise<GridGbanResponse> {
+  return api<GridGbanResponse>(`/api/panel/grids/${gridId}/gban`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function gridGunban(
+  gridId: number,
+  payload: { user_id: string; reason?: string },
+): Promise<GridGunbanResponse> {
+  return api<GridGunbanResponse>(`/api/panel/grids/${gridId}/gunban`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchWebhooks(): Promise<WebhookItem[]> {
+  const data = await api<{ items: WebhookItem[] }>("/api/panel/webhooks");
+  return data.items;
+}
+
+export async function createWebhook(payload: {
+  name?: string;
+  url: string;
+  secret: string;
+  events: string[];
+  network_id?: number | null;
+  enabled?: boolean;
+}): Promise<WebhookItem> {
+  return api<WebhookItem>("/api/panel/webhooks", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateWebhook(
+  webhookId: number,
+  payload: {
+    name?: string;
+    url?: string;
+    secret?: string;
+    events?: string[];
+    network_id?: number | null;
+    enabled?: boolean;
+  },
+): Promise<WebhookItem> {
+  return api<WebhookItem>(`/api/panel/webhooks/${webhookId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteWebhook(webhookId: number): Promise<{ ok: boolean }> {
+  return api<{ ok: boolean }>(`/api/panel/webhooks/${webhookId}`, { method: "DELETE" });
+}
+
+export async function fetchWebhookDeliveries(
+  webhookId: number,
+  limit = 50,
+): Promise<WebhookDeliveryItem[]> {
+  const data = await api<{ items: WebhookDeliveryItem[] }>(
+    `/api/panel/webhooks/${webhookId}/deliveries?limit=${limit}`,
+  );
+  return data.items;
 }

@@ -564,3 +564,96 @@ export interface SuperadminOverview {
   };
   platform_llm: { configured: boolean; model: string | null; enabled: boolean };
 }
+
+export interface GridChatItem {
+  id: number;
+  platform: string;
+  external_id: string;
+  title: string | null;
+  mode: string;
+  policy_version: number;
+  review_threshold: number;
+  block_threshold: number;
+  enabled_categories: string[];
+}
+
+export interface ChatGrid {
+  id: number;
+  name: string;
+  description: string;
+  created_at: string | null;
+  chats: GridChatItem[];
+  chats_count: number;
+  modes: string[];
+}
+
+export interface GridApplyPolicyPayload {
+  mode?: string;
+  review_threshold?: number;
+  block_threshold?: number;
+  enabled_categories?: string[];
+  custom_rules_text?: string;
+  rules_text?: string;
+  welcome_text?: string;
+  stop_words?: string[];
+}
+
+export interface GridApplyPolicyResponse {
+  ok: boolean;
+  grid_id: number;
+  applied: number;
+  fields: string[];
+  chat_ids: number[];
+  policy_versions: Record<string, number>;
+  execution_ids: number[];
+}
+
+export interface GridGbanResponse {
+  ok: boolean;
+  grid_id: number;
+  user_id: string;
+  blacklist_entry_id: number;
+  executions: number;
+  execution_ids: number[];
+}
+
+export interface GridGunbanResponse {
+  ok: boolean;
+  grid_id: number;
+  user_id: string;
+  removed_entries: number;
+  executions: number;
+  execution_ids: number[];
+}
+
+export interface WebhookItem {
+  id: number;
+  name: string;
+  url: string;
+  network_id: number | null;
+  network_name: string | null;
+  events: string[];
+  enabled: boolean;
+  secret_configured: boolean;
+  secret_masked: string;
+  created_at: string | null;
+  deliveries_total?: number;
+  deliveries_failed?: number;
+}
+
+export interface WebhookDeliveryItem {
+  id: number;
+  webhook_id: number;
+  event: string;
+  target_host: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  http_status: number | null;
+  error: string;
+  next_attempt_at: string | null;
+  last_attempt_at: string | null;
+  delivered_at: string | null;
+  created_at: string | null;
+  expires_at: string | null;
+}

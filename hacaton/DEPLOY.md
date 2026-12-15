@@ -52,6 +52,8 @@ nano .env
 - `TELEGRAM_MODERATOR_BOT_TOKEN=...`, `TELEGRAM_CONFIG_BOT_TOKEN=...`, `TELEGRAM_SUPPORT_BOT_TOKEN=...`
 - `TELEGRAM_MODERATOR_BOT_USERNAME=EasyConturMod_bot`, `TELEGRAM_CONFIG_BOT_USERNAME=EasyContur_app`, `TELEGRAM_SUPPORT_BOT_USERNAME=EasyConturHelp_bot`
 - `SUPERADMIN_TELEGRAM_IDS=...` (Telegram ID владельца/суперадмина, через запятую)
+- `SPACE_ALLOWED_ORIGINS=...` — origin витрины Space через запятую (например `https://showcase.space.example,https://*.space.example`); `https://easycontur.cloud-ip.cc` остаётся в CORS автоматически из `PUBLIC_BASE_URL`
+- `ALLOWED_WEBHOOK_HOSTS=...` — опциональный белый список доменов исходящих вебхуков (если пусто — разрешены любые публичные хосты после SSRF-проверки)
 
 Пример генерации секретов (не коммитьте вывод и `.env` в git):
 
@@ -76,14 +78,14 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Сервисы: `postgres` (healthcheck), `redis` (healthcheck), `engine` (при старте `alembic -c alembic.ini upgrade head`, затем `uvicorn ... --proxy-headers --forwarded-allow-ips="*"`, healthcheck `/health`), `telegram_moderator` и `telegram_config` (long polling, ждут healthy `engine`), `caddy` (`80/443`, TLS и статика). Порт `8000` у `engine` наружу не опубликован.
+Сервисы (8): `postgres` (healthcheck), `redis` (healthcheck), `engine` (при старте `alembic -c alembic.ini upgrade head`, затем `uvicorn ... --proxy-headers --forwarded-allow-ips="*"`, healthcheck `/health`), `telegram_moderator`, `telegram_config`, `telegram_support`, `vk_adapter` (long polling, ждут healthy `engine`), `caddy` (`80/443`, TLS и статика `web/dist`). Порт `8000` у `engine` наружу не опубликован.
 
 ## 4. Логи и проверка
 
 ```bash
 docker compose ps
 docker compose logs -f --tail=100 engine caddy
-docker compose logs --tail=100 telegram_moderator telegram_config postgres redis
+docker compose logs --tail=100 telegram_moderator telegram_config telegram_support vk_adapter postgres redis
 ```
 
 Проверка HTTPS и закрытого internal API снаружи:
@@ -149,3 +151,31 @@ docker compose ps
 ```
 
 При ребилде `caddy` получает свежий фронт из нового образа (`/srv` не в named volume). Данные PostgreSQL/Redis и сертификаты Caddy лежат в именованных томах и сохраняются. Для остановки: `docker compose down` (без `-v`, если нужно сохранить тома).
+
+## 8. Сетки чатов, вебхуки и витрина Space
+
+- Миграция этапа 8 (`0007_stage8`) применяется автоматически при старте `engine`; проверка: `docker compose logs --tail=100 engine | grep 0007_stage8`. Таблица `webhook_deliveries` хранит журнал доставок с TTL 14 дней; секреты вебхуков лежат только в зашифрованном виде (`secret_enc`).
+- **Витрина для Space**: соберите статический бандл локально и загрузите содержимое `web/dist-space` на Space:
+  ```bash
+  cd hacaton/web
+  npm run build:space
+  ```
+  В `web/dist-space/index.html` и бандле зашит `VITE_API_BASE_URL=https://easycontur.cloud-ip.cc`, пути относительные (`base: "./"`), роутинг `HashRouter`. Домен Space добавьте в `SPACE_ALLOWED_ORIGINS` в `.env` на сервере и перезапустите `engine` (`docker compose up -d engine`).
+- **Проверка CORS** (должен вернуться `access-control-allow-origin`, равный Origin; для production то же самое):
+  ```bash
+  curl -i -X OPTIONS https://easycontur.cloud-ip.cc/api/public/config \
+    -H 'Origin: https://<ваш-space-домен>' \
+    -H 'Access-Control-Request-Method: GET'
+  curl -fsS https://easycontur.cloud-ip.cc/health
+  ```
+- **Проверка вебхуков**: в `/app/webhooks` создайте вебхук с публичным HTTPS URL и секретом (поле только на запись, после сохранения секрет не отображается). В журнале доставок должны появиться события `incident`/`antiraid`/`join_request`, состояния `delivered`/`pending`/`failed`, число попыток и HTTP-код; приватные адреса (`127.0.0.1`, `10.0.0.0/8`, `169.254.169.254`, `localhost`) должны отклоняться с `400`.
+
+### Чек-лист для защиты/демо
+
+1. `docker compose ps` — все 8 сервисов `Up`/`healthy`; `curl -fsS https://easycontur.cloud-ip.cc/health` → `status: ok`, `database: ok`.
+2. Открыть `https://easycontur.cloud-ip.cc` → лендинг, Playground (фишинг → `block`, безопасный текст → `allow`), демо-вход без регистрации.
+3. `/app/grids`: создать сетку из 2+ чатов (Telegram/VK), применить режим/пороги/категории массово, выполнить gban — показать запись `ActionExecution` в журнале/аудите и блокировку нарушителя в чатах сетки.
+4. `/app/webhooks`: создать вебхук (секрет только на запись), показать SSRF-отказ для `http://127.0.0.1/...`, журнал доставок и подпись `X-EasyContur-Signature` + `X-EasyContur-Timestamp`.
+5. Витрина Space: открыть загруженный `web/dist-space`, проверить демо/Playground против API `https://easycontur.cloud-ip.cc` и отсутствие ошибок CORS в DevTools.
+6. Проверить `/internal/events` снаружи → `404`; в логах `docker compose logs --tail=200 engine` нет токенов/секретов/паролей; `.env` не в git.
+7. Зафиксировать, что архив сообщений не ведётся, ПДн маскируются до внешних вызовов, журналы доставок имеют TTL, а gban хранит только минимальные метаданные.

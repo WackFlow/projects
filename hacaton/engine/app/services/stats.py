@@ -2,29 +2,22 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
 from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import sign_webhook
 from app.models.entities import (
     AuditLog,
     Chat,
     ChatDailyStat,
     Incident,
     Organization,
-    Webhook,
 )
-from app.pipeline.links import UnsafeUrlError, assert_safe_outbound_url
 
 logger = logging.getLogger(__name__)
-_background_tasks: set[asyncio.Task[Any]] = set()
 
 
 def today_str() -> str:
@@ -174,39 +167,17 @@ async def dispatch_webhooks(
     org_id: int,
     event: str,
     payload: dict[str, Any],
+    network_id: int | None = None,
 ) -> None:
-    stmt = select(Webhook).where(Webhook.org_id == org_id, Webhook.enabled.is_(True))
-    hooks = list((await session.execute(stmt)).scalars().all())
-    if not hooks:
-        return
-    body = json.dumps({"event": event, "data": payload}, ensure_ascii=False).encode("utf-8")
+    from app.services.webhook_service import enqueue_webhooks
 
-    async def send(url: str, secret: str) -> None:
-        signature = sign_webhook(secret, body)
-        try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                await client.post(
-                    url,
-                    content=body,
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-ChatShield-Event": event,
-                        "X-Signature": f"sha256={signature}",
-                    },
-                )
-        except httpx.HTTPError:
-            logger.info("Вебхук не доставлен")
-
-    for hook in hooks:
-        if not hook.enabled or not hook.url:
-            continue
-        if hook.events and event not in hook.events and "all" not in hook.events:
-            continue
-        try:
-            assert_safe_outbound_url(hook.url, resolve_dns=False)
-        except UnsafeUrlError:
-            logger.info("Вебхук пропущен: небезопасный URL")
-            continue
-        task = asyncio.create_task(send(hook.url, hook.secret))
-        _background_tasks.add(task)
-        task.add_done_callback(_background_tasks.discard)
+    try:
+        await enqueue_webhooks(
+            session,
+            org_id=org_id,
+            event=event,
+            payload=payload,
+            network_id=network_id,
+        )
+    except Exception:
+        logger.warning("Не удалось поставить вебхуки в очередь доставки", exc_info=False)

@@ -28,10 +28,9 @@ from app.api.routes_public import run_policy_check
 from app.cache.base import get_cache
 from app.config import get_settings
 from app.core.events import CheckRequest, CheckResponse
-from app.core.security import encrypt_secret, hash_token, new_token
+from app.core.security import encrypt_secret, hash_token
 from app.db import get_db
 from app.models.entities import (
-    DEFAULT_CONTENT_FILTERS,
     DEFAULT_FACE_CONTROL,
     DEFAULT_JOIN_REQUESTS,
     ActionExecution,
@@ -46,12 +45,14 @@ from app.models.entities import (
     Incident,
     JoinRequest,
     Membership,
+    Network,
     Organization,
     Strike,
     Ticket,
     User,
     UserActivity,
     Webhook,
+    WebhookDelivery,
 )
 from app.services import analytics_service
 from app.services.analytics_service import (
@@ -81,6 +82,15 @@ from app.services.auth_service import (
     user_primary_org,
     verify_telegram_login,
 )
+from app.services.chat_validation import (
+    validate_content_filters as _validate_content_filters,
+)
+from app.services.chat_validation import (
+    validate_face_control as _validate_face_control,
+)
+from app.services.chat_validation import (
+    validate_join_requests as _validate_join_requests,
+)
 from app.services.event_service import (
     ensure_settings,
     get_or_create_chat,
@@ -97,7 +107,7 @@ from app.services.settings import (
     get_setting,
     set_setting,
 )
-from app.services.stats import audit
+from app.services.stats import audit, dispatch_webhooks
 from app.services.support_service import (
     TICKET_STATUSES,
     normalize_ticket_status,
@@ -107,6 +117,11 @@ from app.services.telegram_auth import (
     start_tg_deeplink,
     tg_deeplink_status,
     verify_tg_code,
+)
+from app.services.webhook_service import (
+    ALLOWED_WEBHOOK_EVENTS,
+    WebhookUrlError,
+    validate_webhook_url,
 )
 
 router = APIRouter(prefix="/api/panel")
@@ -629,108 +644,6 @@ class ChatPatch(BaseModel):
     clear_lols_api_key: bool | None = None
 
 
-def _validate_content_filters(value: Any, current: dict[str, Any]) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise HTTPException(status_code=400, detail="content_filters: нужен объект")
-    merged = {
-        **DEFAULT_CONTENT_FILTERS,
-        **current,
-        "sticker_packs": list((current or {}).get("sticker_packs") or []),
-    }
-    bool_keys = {
-        "forwards",
-        "channel_posts",
-        "stickers",
-        "links",
-        "auto_unpin_channel_comments",
-    }
-    for key, item in value.items():
-        if key in bool_keys:
-            if not isinstance(item, bool):
-                raise HTTPException(status_code=400, detail=f"content_filters.{key}: bool")
-            merged[key] = item
-        elif key == "sticker_packs":
-            if not isinstance(item, list) or any(not isinstance(pack, str) for pack in item):
-                raise HTTPException(
-                    status_code=400, detail="content_filters.sticker_packs: список строк"
-                )
-            merged["sticker_packs"] = [pack[:120] for pack in item][:100]
-        else:
-            raise HTTPException(status_code=400, detail=f"content_filters: неизвестный ключ {key}")
-    return merged
-
-
-def _validate_face_control(value: Any, current: dict[str, Any]) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise HTTPException(status_code=400, detail="face_control: нужен объект")
-    merged = {
-        **DEFAULT_FACE_CONTROL,
-        **current,
-        "external_providers": list((current or {}).get("external_providers") or ["cas"]),
-    }
-    bool_keys = {
-        "enabled",
-        "captcha_enabled",
-        "block_folder_invites",
-        "external_check_enabled",
-    }
-    for key, item in value.items():
-        if key == "lols_api_key":
-            continue
-        if key in bool_keys:
-            if not isinstance(item, bool):
-                raise HTTPException(status_code=400, detail=f"face_control.{key}: bool")
-            merged[key] = item
-        elif key in {"medium_threshold", "high_threshold"}:
-            if not isinstance(item, int) or isinstance(item, bool) or not 0 <= item <= 100:
-                raise HTTPException(status_code=400, detail=f"face_control.{key}: 0..100")
-            merged[key] = item
-        elif key == "captcha_timeout_seconds":
-            if not isinstance(item, int) or isinstance(item, bool) or not 15 <= item <= 900:
-                raise HTTPException(
-                    status_code=400, detail="face_control.captcha_timeout_seconds: 15..900"
-                )
-            merged[key] = item
-        elif key == "external_providers":
-            if not isinstance(item, list) or any(not isinstance(p, str) for p in item):
-                raise HTTPException(
-                    status_code=400, detail="face_control.external_providers: список строк"
-                )
-            allowed_providers = {"cas", "lols"}
-            providers = [p.strip().lower() for p in item if p.strip()]
-            if any(p not in allowed_providers for p in providers):
-                raise HTTPException(status_code=400, detail="external_providers: cas или lols")
-            merged["external_providers"] = providers
-        else:
-            raise HTTPException(status_code=400, detail=f"face_control: неизвестный ключ {key}")
-    if int(merged["medium_threshold"]) > int(merged["high_threshold"]):
-        raise HTTPException(
-            status_code=400,
-            detail="face_control.medium_threshold не может быть больше high_threshold",
-        )
-    return merged
-
-
-def _validate_join_requests(value: Any, current: dict[str, Any]) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise HTTPException(status_code=400, detail="join_requests: нужен объект")
-    merged = {**DEFAULT_JOIN_REQUESTS, **current}
-    for key, item in value.items():
-        if key == "mode":
-            if item not in {"auto", "delayed", "manual"}:
-                raise HTTPException(
-                    status_code=400, detail="join_requests.mode: auto/delayed/manual"
-                )
-            merged["mode"] = item
-        elif key == "delay_minutes":
-            if not isinstance(item, int) or isinstance(item, bool) or not 0 <= item <= 1440:
-                raise HTTPException(status_code=400, detail="join_requests.delay_minutes: 0..1440")
-            merged["delay_minutes"] = item
-        else:
-            raise HTTPException(status_code=400, detail=f"join_requests: неизвестный ключ {key}")
-    return merged
-
-
 @router.patch("/chats/{chat_id}")
 async def patch_chat(
     chat_id: int,
@@ -957,6 +870,21 @@ async def _decide_request(
         actor_user_id=ctx.user.id,
         action="join_request.approve" if approve else "join_request.reject",
         details={"request_id": request.id, "execution_id": execution.id},
+    )
+    await dispatch_webhooks(
+        session,
+        org_id=ctx.org.id,
+        event="join_request",
+        payload={
+            "request_id": request.id,
+            "chat_id": chat.external_id,
+            "user_id": request.platform_user_id,
+            "status": request.status,
+            "decision": "approved" if approve else "rejected",
+            "risk_score": request.risk_score,
+            "source": "panel",
+        },
+        network_id=chat.network_id,
     )
     await session.commit()
     return {
@@ -1185,6 +1113,22 @@ async def apply_bulk_requests(
             attempt_extra={"request_id": request.id, "source": "panel_bulk_request"},
         )
         execution_ids.append(execution.id)
+        await dispatch_webhooks(
+            session,
+            org_id=ctx.org.id,
+            event="join_request",
+            payload={
+                "request_id": request.id,
+                "chat_id": chat.external_id,
+                "user_id": request.platform_user_id,
+                "status": request.status,
+                "decision": "approved" if approve else "rejected",
+                "risk_score": request.risk_score,
+                "source": "panel_bulk",
+                "action": payload.action,
+            },
+            network_id=chat.network_id,
+        )
     await audit(
         session,
         org_id=ctx.org.id,
@@ -2103,9 +2047,90 @@ async def playground_check(
 
 
 class WebhookCreate(BaseModel):
-    url: str
-    secret: str = ""
+    name: str = Field(default="", max_length=200)
+    url: str = Field(min_length=1, max_length=500)
+    secret: str = Field(min_length=8, max_length=200)
     events: list[str] = Field(default_factory=lambda: ["incident"])
+    network_id: int | None = None
+    enabled: bool = True
+
+
+class WebhookPatch(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    url: str | None = Field(default=None, min_length=1, max_length=500)
+    secret: str | None = Field(default=None, min_length=8, max_length=200)
+    events: list[str] | None = None
+    network_id: int | None = None
+    enabled: bool | None = None
+
+
+def _normalize_webhook_events(events: list[str]) -> list[str]:
+    if not events:
+        raise HTTPException(status_code=400, detail="events: выберите хотя бы одно событие")
+    result: list[str] = []
+    for raw in events:
+        event = str(raw).strip().lower()
+        if event != "all" and event not in ALLOWED_WEBHOOK_EVENTS:
+            allowed = ", ".join(sorted(ALLOWED_WEBHOOK_EVENTS))
+            raise HTTPException(status_code=400, detail=f"events: допустимо {allowed} или all")
+        if event not in result:
+            result.append(event)
+    return result
+
+
+async def _validate_webhook_network(
+    session: AsyncSession, ctx: AuthContext, network_id: int | None
+) -> int | None:
+    if network_id is None:
+        return None
+    assert ctx.org is not None
+    grid = await session.get(Network, network_id)
+    if grid is None or grid.org_id != ctx.org.id:
+        raise HTTPException(status_code=404, detail="Сетка чатов не найдена")
+    return network_id
+
+
+def _webhook_dict(row: Webhook, grid_name: str | None = None) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "name": row.name,
+        "url": row.url,
+        "network_id": row.network_id,
+        "network_name": grid_name,
+        "events": list(row.events or []),
+        "enabled": bool(row.enabled),
+        "secret_configured": bool(row.secret_enc),
+        "secret_masked": "••••••••" if row.secret_enc else "",
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+def _delivery_dict(row: WebhookDelivery) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "webhook_id": row.webhook_id,
+        "event": row.event,
+        "target_host": row.target_host,
+        "status": row.status,
+        "attempts": row.attempts,
+        "max_attempts": row.max_attempts,
+        "http_status": row.http_status,
+        "error": row.error,
+        "next_attempt_at": _iso(row.next_attempt_at),
+        "last_attempt_at": _iso(row.last_attempt_at),
+        "delivered_at": _iso(row.delivered_at),
+        "created_at": _iso(row.created_at),
+        "expires_at": _iso(row.expires_at),
+    }
+
+
+async def _owned_webhook(session: AsyncSession, ctx: AuthContext, webhook_id: int) -> Webhook:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    row = await session.get(Webhook, webhook_id)
+    if row is None or row.org_id != ctx.org.id:
+        raise HTTPException(status_code=404, detail="Вебхук не найден")
+    return row
 
 
 @router.get("/webhooks")
@@ -2114,20 +2139,39 @@ async def list_webhooks(
 ) -> dict[str, Any]:
     assert ctx.org is not None
     rows = list(
-        (await session.execute(select(Webhook).where(Webhook.org_id == ctx.org.id))).scalars().all()
+        (
+            await session.execute(
+                select(Webhook).where(Webhook.org_id == ctx.org.id).order_by(Webhook.id.desc())
+            )
+        )
+        .scalars()
+        .all()
     )
-    return {
-        "items": [
-            {
-                "id": row.id,
-                "url": row.url,
-                "events": row.events,
-                "enabled": row.enabled,
-                "created_at": row.created_at.isoformat(),
-            }
-            for row in rows
-        ]
-    }
+    grids = list(
+        (await session.execute(select(Network).where(Network.org_id == ctx.org.id))).scalars().all()
+    )
+    grid_names = {grid.id: grid.name for grid in grids}
+    counts_rows = (
+        await session.execute(
+            select(WebhookDelivery.webhook_id, WebhookDelivery.status, func.count())
+            .where(WebhookDelivery.org_id == ctx.org.id)
+            .group_by(WebhookDelivery.webhook_id, WebhookDelivery.status)
+        )
+    ).all()
+    totals: dict[int, dict[str, int]] = {}
+    for webhook_id, status, count in counts_rows:
+        entry = totals.setdefault(int(webhook_id), {"total": 0, "failed": 0})
+        entry["total"] += int(count)
+        if status == "failed":
+            entry["failed"] += int(count)
+    items = []
+    for row in rows:
+        item = _webhook_dict(row, grid_names.get(row.network_id) if row.network_id else None)
+        stats = totals.get(row.id, {"total": 0, "failed": 0})
+        item["deliveries_total"] = stats["total"]
+        item["deliveries_failed"] = stats["failed"]
+        items.append(item)
+    return {"items": items, "allowed_events": sorted(ALLOWED_WEBHOOK_EVENTS)}
 
 
 @router.post("/webhooks")
@@ -2140,10 +2184,24 @@ async def create_webhook(
         raise HTTPException(status_code=403, detail="Нет организации")
     if ctx.org.is_demo:
         raise HTTPException(status_code=403, detail="Демо-организация не может создавать вебхуки")
-    if not payload.url.startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="URL должен начинаться с http:// или https://")
-    secret = payload.secret or new_token("whsec_")
-    row = Webhook(org_id=ctx.org.id, url=payload.url, secret=secret, events=payload.events)
+    events = _normalize_webhook_events(payload.events)
+    network_id = await _validate_webhook_network(session, ctx, payload.network_id)
+    try:
+        url = validate_webhook_url(payload.url, resolve_dns=True)
+    except WebhookUrlError as exc:
+        raise HTTPException(status_code=400, detail=f"URL вебхука отклонён: {exc}") from exc
+    secret = payload.secret.strip()
+    if len(secret) < 8:
+        raise HTTPException(status_code=400, detail="Секрет вебхука: минимум 8 символов")
+    row = Webhook(
+        org_id=ctx.org.id,
+        network_id=network_id,
+        name=payload.name.strip()[:200],
+        url=url,
+        secret_enc=encrypt_secret(secret),
+        events=events,
+        enabled=bool(payload.enabled),
+    )
     session.add(row)
     await session.flush()
     await audit(
@@ -2151,10 +2209,75 @@ async def create_webhook(
         org_id=ctx.org.id,
         actor_user_id=ctx.user.id,
         action="webhook.create",
-        details={"webhook_id": row.id},
+        details={
+            "webhook_id": row.id,
+            "network_id": row.network_id,
+            "events": events,
+            "secret_configured": True,
+        },
     )
     await session.commit()
-    return {"id": row.id, "url": row.url, "secret": secret, "events": row.events}
+    grid_name = None
+    if row.network_id is not None:
+        grid = await session.get(Network, row.network_id)
+        grid_name = grid.name if grid is not None else None
+    result = _webhook_dict(row, grid_name)
+    result["deliveries_total"] = 0
+    result["deliveries_failed"] = 0
+    return result
+
+
+@router.patch("/webhooks/{webhook_id}")
+async def patch_webhook(
+    webhook_id: int,
+    payload: WebhookPatch,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может менять вебхуки")
+    row = await _owned_webhook(session, ctx, webhook_id)
+    fields = payload.model_fields_set
+    if "name" in fields and payload.name is not None:
+        row.name = payload.name.strip()[:200]
+    if "url" in fields and payload.url is not None:
+        try:
+            row.url = validate_webhook_url(payload.url, resolve_dns=True)
+        except WebhookUrlError as exc:
+            raise HTTPException(status_code=400, detail=f"URL вебхука отклонён: {exc}") from exc
+    if payload.secret is not None:
+        secret = payload.secret.strip()
+        if len(secret) < 8:
+            raise HTTPException(status_code=400, detail="Секрет вебхука: минимум 8 символов")
+        row.secret_enc = encrypt_secret(secret)
+    if payload.events is not None:
+        row.events = _normalize_webhook_events(payload.events)
+    if "network_id" in fields:
+        row.network_id = await _validate_webhook_network(session, ctx, payload.network_id)
+    if payload.enabled is not None:
+        row.enabled = bool(payload.enabled)
+    await session.flush()
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="webhook.update",
+        details={
+            "webhook_id": row.id,
+            "fields": sorted(fields),
+            "network_id": row.network_id,
+            "events": list(row.events or []),
+            "enabled": bool(row.enabled),
+        },
+    )
+    await session.commit()
+    grid_name = None
+    if row.network_id is not None:
+        grid = await session.get(Network, row.network_id)
+        grid_name = grid.name if grid is not None else None
+    return _webhook_dict(row, grid_name)
 
 
 @router.delete("/webhooks/{webhook_id}")
@@ -2165,12 +2288,77 @@ async def delete_webhook(
 ) -> dict[str, Any]:
     if ctx.org is None:
         raise HTTPException(status_code=403, detail="Нет организации")
-    row = await session.get(Webhook, webhook_id)
-    if row is None or row.org_id != ctx.org.id:
-        raise HTTPException(status_code=404, detail="Вебхук не найден")
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может удалять вебхуки")
+    row = await _owned_webhook(session, ctx, webhook_id)
     await session.delete(row)
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="webhook.delete",
+        details={"webhook_id": webhook_id},
+    )
     await session.commit()
     return {"ok": True}
+
+
+@router.get("/webhooks/deliveries")
+async def list_all_webhook_deliveries(
+    webhook_id: int | None = None,
+    status: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    filters = [WebhookDelivery.org_id == ctx.org.id]
+    if webhook_id is not None:
+        filters.append(WebhookDelivery.webhook_id == webhook_id)
+    if status:
+        if status not in {"pending", "delivered", "failed"}:
+            raise HTTPException(status_code=400, detail="status: pending, delivered или failed")
+        filters.append(WebhookDelivery.status == status)
+    rows = list(
+        (
+            await session.execute(
+                select(WebhookDelivery)
+                .where(*filters)
+                .order_by(WebhookDelivery.id.desc())
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {"items": [_delivery_dict(row) for row in rows]}
+
+
+@router.get("/webhooks/{webhook_id}/deliveries")
+async def list_webhook_deliveries(
+    webhook_id: int,
+    limit: int = Query(default=100, ge=1, le=500),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    await _owned_webhook(session, ctx, webhook_id)
+    rows = list(
+        (
+            await session.execute(
+                select(WebhookDelivery)
+                .where(
+                    WebhookDelivery.org_id == ctx.org.id,
+                    WebhookDelivery.webhook_id == webhook_id,
+                )
+                .order_by(WebhookDelivery.id.desc())
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {"webhook_id": webhook_id, "items": [_delivery_dict(row) for row in rows]}
 
 
 @router.get("/audit")

@@ -6,6 +6,7 @@ import {
   AppAnalytics,
   AppAudience,
   AppChats,
+  AppGrids,
   AppIncidents,
   AppLlm,
   AppOverview,
@@ -14,6 +15,7 @@ import {
   AppRules,
   AppSettings,
   AppSuperadmin,
+  AppWebhooks,
 } from "./pages/ConsolePages";
 import { Landing } from "./pages/Landing";
 import { Login } from "./pages/Login";
@@ -40,6 +42,8 @@ export function App() {
         <Route path="audience" element={<AppAudience />} />
         <Route path="analytics" element={<AppAnalytics />} />
         <Route path="rules" element={<AppRules />} />
+        <Route path="grids" element={<AppGrids />} />
+        <Route path="webhooks" element={<AppWebhooks />} />
         <Route path="llm" element={<AppLlm />} />
         <Route path="playground" element={<AppPlayground />} />
         <Route path="settings" element={<AppSettings />} />

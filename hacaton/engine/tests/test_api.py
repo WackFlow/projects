@@ -211,15 +211,23 @@ async def test_llm_settings_encryption_and_webhook(client: AsyncClient) -> None:
     assert "secret-key" not in str(effective)
     assert effective["model"] == "deepseek/test"
 
+    webhook_secret = "test-webhook-secret-value"
     webhook = await client.post(
         "/api/panel/webhooks",
         headers=_auth(token),
-        json={"url": "https://example.com/hook"},
+        json={
+            "url": "https://93.184.216.34/hook",
+            "secret": webhook_secret,
+            "events": ["incident"],
+        },
     )
-    assert webhook.status_code == 200
-    assert webhook.json()["secret"]
+    assert webhook.status_code == 200, webhook.text
+    assert "secret" not in webhook.json()
+    assert webhook.json()["secret_configured"] is True
+    assert webhook_secret not in webhook.text
     hooks = await client.get("/api/panel/webhooks", headers=_auth(token))
     assert len(hooks.json()["items"]) == 1
+    assert webhook_secret not in hooks.text
     hook_id = hooks.json()["items"][0]["id"]
     deleted = await client.delete(f"/api/panel/webhooks/{hook_id}", headers=_auth(token))
     assert deleted.status_code == 200

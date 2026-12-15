@@ -57,6 +57,8 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://easycontur.cloud-ip.cc}
       PUBLIC_URL: ${PUBLIC_BASE_URL:-https://easycontur.cloud-ip.cc}
       CORS_ORIGINS: ${CORS_ORIGINS:-https://easycontur.cloud-ip.cc}
+      SPACE_ALLOWED_ORIGINS: ${SPACE_ALLOWED_ORIGINS:-}
+      ALLOWED_WEBHOOK_HOSTS: ${ALLOWED_WEBHOOK_HOSTS:-}
     expose:
       - "8000"
     depends_on:

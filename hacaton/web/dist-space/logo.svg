@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="EasyContur">
+  <title>EasyContur</title>
+  <defs>
+    <linearGradient id="ec-bg" x1="8" y1="6" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f6ead7" />
+      <stop offset="1" stop-color="#e6d4b7" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="19" fill="url(#ec-bg)" />
+  <path d="M20 18.5c7.5-3.6 17.2-3.7 25.5-.3" stroke="#d8c3a2" stroke-width="1.6" stroke-linecap="round" />
+  <path d="M22 19.5h22M22 19.5v25c0 2.2 1.8 4 4 4h18M22 32h15" stroke="#c26345" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M31 25.5c7.2 0 13 5.6 13 12.2 0 4.4-2.4 8.2-6 10.3" stroke="#6f7d5f" stroke-width="2.2" stroke-linecap="round" opacity="0.8" />
+  <path d="M44 44c-3.4 1.8-7.5 2.2-11.5 1.2" stroke="#c26345" stroke-width="1.6" stroke-linecap="round" opacity="0.55" />
+  <circle cx="45.5" cy="19" r="3.2" fill="#c26345" />
+</svg>

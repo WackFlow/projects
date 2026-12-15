@@ -12,7 +12,7 @@ const SIZE_MAP: Record<"sm" | "md" | "lg", number> = {
   lg: 56,
 };
 
-const SOURCES = ["/logo.svg", "/logo.png"];
+const SOURCES = [`${import.meta.env.BASE_URL}logo.svg`, `${import.meta.env.BASE_URL}logo.png`];
 
 export function BrandMark({ size = "md", className, decorative = false }: BrandMarkProps) {
   const [sourceIndex, setSourceIndex] = useState(0);

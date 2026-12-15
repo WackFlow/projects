@@ -21,6 +21,7 @@ from app.models.entities import (
     DEFAULT_CONTENT_FILTERS,
     DEFAULT_FACE_CONTROL,
     DEFAULT_JOIN_REQUESTS,
+    BlacklistEntry,
     CaptchaChallenge,
     Chat,
     ChatSettings,
@@ -484,6 +485,7 @@ async def _l0_message_filter(
                     "action_taken": action_taken,
                     "source": source,
                 },
+                network_id=chat.network_id,
             )
         response = EventResponse(
             actions=actions,
@@ -564,6 +566,36 @@ async def _l0_message_filter(
             },
             short_text="Ночной режим: отправка сообщений временно ограничена.",
         )
+    return None
+
+
+async def _global_ban_scope(session: AsyncSession, chat: Chat, user_id: str | int) -> str | None:
+    """Вернуть scope глобального бана (сетка/организация/платформа) или None."""
+    value = str(user_id)
+    rows = list(
+        (
+            await session.execute(
+                select(BlacklistEntry).where(
+                    BlacklistEntry.kind == "user",
+                    BlacklistEntry.value == value,
+                    BlacklistEntry.scope.in_(("network", "org", "platform")),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        if (
+            row.scope == "network"
+            and chat.network_id is not None
+            and row.network_id == chat.network_id
+        ):
+            return "network"
+        if row.scope == "org" and row.org_id == chat.org_id:
+            return "org"
+        if row.scope == "platform" and (row.org_id is None or row.org_id == chat.org_id):
+            return "platform"
     return None
 
 
@@ -664,6 +696,28 @@ async def handle_event(
     message = event.message
     if user.is_bot:
         return EventResponse(layer="L0", trace={"L0": {"skipped": "bot", "bot": True}})
+    ban_scope = await _global_ban_scope(session, chat, user.id)
+    if ban_scope is not None:
+        banned_actions: list[Action] = []
+        if event.type == "message" and message.id is not None:
+            banned_actions.append(Action(type="delete_message", message_id=str(message.id)))
+        banned_actions.append(
+            Action(
+                type="ban",
+                user_id=user.id,
+                text="Глобальный бан: пользователь заблокирован в рамках сетки/организации.",
+            )
+        )
+        return EventResponse(
+            actions=banned_actions,
+            verdict="block",
+            action="block",
+            layer="L0",
+            score=100,
+            explanation="Глобальный бан",
+            trace={"L0": {"global_ban": True, "scope": ban_scope}},
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
     if _is_privileged(chat, settings, user.id, user.username, user.is_admin):
         return EventResponse(
             layer="L0",
@@ -767,6 +821,7 @@ async def handle_event(
                     "category": Category.SPAM.value,
                     "verdict": "block",
                 },
+                network_id=chat.network_id,
             )
             response = EventResponse(
                 actions=actions,
@@ -824,6 +879,19 @@ async def handle_event(
                 return _duplicate_from_incident(incident, started)
             await bump_daily_stat(
                 session, chat=chat, messages=1, incidents=1, category=Category.SPAM.value
+            )
+            await dispatch_webhooks(
+                session,
+                org_id=chat.org_id,
+                event="antiraid",
+                payload={
+                    "incident_id": incident.id,
+                    "chat_id": chat.external_id,
+                    "verdict": "block",
+                    "type": "duplicate_messages",
+                    "score": 92,
+                },
+                network_id=chat.network_id,
             )
             response = EventResponse(
                 actions=actions,
@@ -949,6 +1017,7 @@ async def handle_event(
                 "user_id": user.id,
                 "username": user.username,
             },
+            network_id=chat.network_id,
         )
         response = EventResponse(
             actions=actions,
@@ -1183,6 +1252,7 @@ async def handle_event(
             "user_id": user.id,
             "username": user.username,
         },
+        network_id=chat.network_id,
     )
     response = EventResponse(
         actions=actions,
@@ -1241,6 +1311,28 @@ async def _handle_join(
 ) -> EventResponse:
     if event.user is None:
         return EventResponse(layer="L0")
+    ban_scope = await _global_ban_scope(session, chat, event.user.id)
+    if ban_scope is not None:
+        return EventResponse(
+            actions=[
+                Action(
+                    type="ban",
+                    user_id=event.user.id,
+                    text="Глобальный бан: вход заблокирован в рамках сетки/организации.",
+                ),
+                Action(
+                    type="notify",
+                    text=f"⛔ Глобальный бан ({ban_scope}): {event.user.username or event.user.id}.",
+                ),
+            ],
+            verdict="block",
+            action="block",
+            layer="L0",
+            score=100,
+            explanation="Глобальный бан",
+            trace={"L0": {"global_ban": True, "scope": ban_scope}},
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
     scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
     join_seen_key = f"join_seen:{event.user.id}"
     if await scoped.get(join_seen_key):
@@ -1407,8 +1499,15 @@ async def _handle_join(
             await dispatch_webhooks(
                 session,
                 org_id=chat.org_id,
-                event="raid",
-                payload={"incident_id": incident.id, "joins": joins, "chat_id": chat.external_id},
+                event="antiraid",
+                payload={
+                    "incident_id": incident.id,
+                    "joins": joins,
+                    "chat_id": chat.external_id,
+                    "verdict": "block",
+                    "type": "join_flood",
+                },
+                network_id=chat.network_id,
             )
             audience_event.status = "raid"
             await session.flush()
@@ -1478,6 +1577,7 @@ async def _handle_join(
                     "source": "face_control",
                     "risk_score": risk.score,
                 },
+                network_id=chat.network_id,
             )
             audience_event.status = "blocked"
             await session.flush()
@@ -1593,6 +1693,78 @@ async def _handle_join_request(
         return EventResponse(layer="L0")
     scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
     now = datetime.now(UTC)
+    ban_scope = await _global_ban_scope(session, chat, event.user.id)
+    if ban_scope is not None:
+        join_cfg = {**DEFAULT_JOIN_REQUESTS, **(settings.join_requests or {})}
+        mode = str(join_cfg.get("mode", "auto") or "auto")
+        request = JoinRequest(
+            org_id=chat.org_id,
+            chat_id=chat.id,
+            platform=chat.platform,
+            platform_user_id=str(event.user.id),
+            username=event.user.username,
+            invite_link=event.invite_link,
+            risk_score=100,
+            risk_factors=["global_ban"],
+            status="rejected",
+            mode=mode,
+            created_at=now,
+            decided_at=now,
+            expires_at=now + timedelta(hours=48),
+        )
+        session.add(request)
+        await session.flush()
+        await record_audience_event(
+            session,
+            chat,
+            event.user,
+            "join_request",
+            invite_link=event.invite_link,
+            via_folder=event.via_chat_folder_invite_link,
+            risk_score=100,
+            risk_factors=["global_ban"],
+            status="rejected",
+            now=now,
+        )
+        await dispatch_webhooks(
+            session,
+            org_id=chat.org_id,
+            event="join_request",
+            payload={
+                "request_id": request.id,
+                "chat_id": chat.external_id,
+                "user_id": str(event.user.id),
+                "status": "rejected",
+                "decision": "rejected",
+                "risk_score": 100,
+                "source": "global_ban",
+            },
+            network_id=chat.network_id,
+        )
+        return EventResponse(
+            actions=[
+                Action(
+                    type="decline_join_request",
+                    user_id=str(event.user.id),
+                    params={"invite_link": event.invite_link, "global_ban": True},
+                )
+            ],
+            verdict="block",
+            action="block",
+            layer="L0",
+            score=100,
+            explanation="Глобальный бан: заявка отклонена",
+            trace={
+                "L0": {
+                    "global_ban": True,
+                    "scope": ban_scope,
+                    "join_request": True,
+                    "request_id": request.id,
+                    "status": "rejected",
+                }
+            },
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
     fc, external_checked, external_flagged = await _external_reputation_for_join(
         settings, scoped, str(event.user.id)
     )
@@ -1636,6 +1808,21 @@ async def _handle_join_request(
             risk_factors=risk.factors,
             status="rejected",
             now=now,
+        )
+        await dispatch_webhooks(
+            session,
+            org_id=chat.org_id,
+            event="join_request",
+            payload={
+                "request_id": request.id,
+                "chat_id": chat.external_id,
+                "user_id": str(event.user.id),
+                "status": "rejected",
+                "decision": "rejected",
+                "risk_score": risk.score,
+                "source": "night_mode",
+            },
+            network_id=chat.network_id,
         )
         actions = [
             Action(

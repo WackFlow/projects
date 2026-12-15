@@ -115,6 +115,7 @@ Invoke-Section "1/8 Репозиторий, окружение и обязате
     }
     $requiredArtifacts = @(
         @{ Path = "engine/tests/test_vertical_slice.py"; Desc = "тесты API, изоляции, edit/dedup, LLM, лимитов, демо и приватности" },
+        @{ Path = "engine/tests/test_stage8_engine.py"; Desc = "тесты этапа 8: сетки чатов, gban, HMAC-вебхуки, SSRF и витрина Space" },
         @{ Path = "bots/tests/test_moderator_mvp.py"; Desc = "тесты Telegram Модератора MVP: события, действия, 10 команд, журнал" }
     )
     $missing = @()
@@ -197,10 +198,10 @@ Invoke-Section "5/8 Боты: Ruff, pytest" {
     Invoke-Native "pytest acceptance: test_moderator_mvp.py" $python @("-m", "pytest", "bots\tests\test_moderator_mvp.py", "-q") $hacaton
 }
 
-Invoke-Section "6/8 Веб: Biome, tsc --noEmit, vite build" {
+Invoke-Section "6/8 Веб: Biome, tsc --noEmit, vite build и сборка витрины Space" {
     if ($SkipWeb) {
-        $skipped.Add("Web: Biome/tsc/vite build (-SkipWeb)") | Out-Null
-        Write-Host "  пропущено (-SkipWeb: Biome, tsc --noEmit, vite build)" -ForegroundColor DarkYellow
+        $skipped.Add("Web: Biome/tsc/vite build/space (-SkipWeb)") | Out-Null
+        Write-Host "  пропущено (-SkipWeb: Biome, tsc --noEmit, vite build, dist-space)" -ForegroundColor DarkYellow
         return
     }
     if (-not (Test-Path -LiteralPath $web)) {
@@ -213,6 +214,26 @@ Invoke-Section "6/8 Веб: Biome, tsc --noEmit, vite build" {
     Invoke-Native "biome check (web)" $biome.Source @("check", "src") $web
     Invoke-Native "tsc --noEmit (web)" "npx.cmd" @("--no-install", "tsc", "--noEmit") $web
     Invoke-Native "vite build (web)" "npx.cmd" @("--no-install", "vite", "build") $web
+    Invoke-Native "vite build --mode space (web/dist-space)" "npm.cmd" @("run", "build:space") $web
+
+    $spaceDir = Join-Path $web "dist-space"
+    $spaceIndex = Join-Path $spaceDir "index.html"
+    if (-not (Test-Path -LiteralPath $spaceIndex)) {
+        throw "Не собран статический бандл Space: $spaceIndex"
+    }
+    $indexContent = Get-Content -LiteralPath $spaceIndex -Raw
+    if ($indexContent -notmatch 'id="root"') {
+        throw "dist-space/index.html не содержит корневой элемент #root"
+    }
+    if ($indexContent -notmatch 'easycontur\.cloud-ip\.cc') {
+        throw "dist-space/index.html не содержит API-базу https://easycontur.cloud-ip.cc"
+    }
+    $spaceAssets = Get-ChildItem -LiteralPath (Join-Path $spaceDir "assets") -Filter "*.js" -ErrorAction SilentlyContinue
+    $bundleText = ($spaceAssets | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
+    if ($bundleText -notmatch 'https://easycontur\.cloud-ip\.cc') {
+        throw "Бандл dist-space не содержит VITE_API_BASE_URL=https://easycontur.cloud-ip.cc"
+    }
+    Write-Host "  витрина Space: dist-space/index.html + assets с API https://easycontur.cloud-ip.cc" -ForegroundColor Green
 }
 
 Invoke-Section "7/8 Smoke API без платной LLM и без санкций в живых чатах" {

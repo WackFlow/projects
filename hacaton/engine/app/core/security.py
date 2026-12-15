@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import secrets
+import time
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -57,3 +58,30 @@ def hash_token(token: str) -> str:
 
 def sign_webhook(secret: str, payload: bytes) -> str:
     return hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+
+def sign_webhook_request(secret: str, timestamp: str, body: bytes) -> str:
+    """HMAC-SHA256 по строке `timestamp.body` — timestamp защищает от replay."""
+    message = f"{timestamp}.".encode() + body
+    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def verify_webhook_signature(
+    secret: str,
+    timestamp: str,
+    body: bytes,
+    signature: str,
+    *,
+    tolerance_seconds: int = 300,
+) -> bool:
+    try:
+        sent_at = int(timestamp)
+    except (TypeError, ValueError):
+        return False
+    if abs(int(time.time()) - sent_at) > tolerance_seconds:
+        return False
+    expected = sign_webhook_request(secret, timestamp, body)
+    provided = signature.strip()
+    if provided.startswith("sha256="):
+        provided = provided[len("sha256=") :]
+    return hmac.compare_digest(provided, expected)

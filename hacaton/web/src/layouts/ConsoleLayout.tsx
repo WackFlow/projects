@@ -38,6 +38,8 @@ const NAV_ITEMS: { to: string; label: string }[] = [
   { to: "/app/audience", label: "Аудитория" },
   { to: "/app/analytics", label: "Аналитика" },
   { to: "/app/rules", label: "Правила" },
+  { to: "/app/grids", label: "Сетки чатов" },
+  { to: "/app/webhooks", label: "Вебхуки" },
   { to: "/app/llm", label: "LLM-судья" },
   { to: "/app/playground", label: "Playground" },
   { to: "/app/settings", label: "Настройки" },
@@ -176,7 +178,7 @@ export function ConsoleLayout() {
       const data = await selectOrganization(nextId);
       setOrganizations(data.organizations);
       setActiveOrgId(data.active_org_id ?? nextId);
-      window.location.assign("/app/overview");
+      navigate("/app/overview");
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         clearToken();

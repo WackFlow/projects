@@ -23,7 +23,7 @@ from app.services.analysis_service import analyze_text
 from app.services.event_service import ensure_settings, load_chat
 from app.services.policy_service import bump_policy_version
 from app.services.settings import get_brand_name
-from app.services.stats import audit
+from app.services.stats import audit, dispatch_webhooks
 
 
 async def _bump_policy(session: AsyncSession, chat: Chat, settings: ChatSettings) -> None:
@@ -517,6 +517,18 @@ async def handle_command(
             actor_type="bot",
             action="chat.raid",
             details={"chat_id": chat.id, "ttl_seconds": ttl},
+        )
+        await dispatch_webhooks(
+            session,
+            org_id=chat.org_id,
+            event="antiraid",
+            payload={
+                "chat_id": chat.external_id,
+                "type": "manual_raid",
+                "verdict": "block",
+                "source": "command",
+            },
+            network_id=chat.network_id,
         )
         return CommandResult(
             text="Анти-рейд включён.",
@@ -1042,32 +1054,61 @@ async def handle_command(
         return CommandResult(text=f"Автокик неактивных настроен на {days} дн.")
 
     if cmd in {"gban", "gunban", "gmute", "gunmute", "gkick"}:
-        org_chats = list(
-            (await session.execute(select(Chat).where(Chat.org_id == chat.org_id))).scalars().all()
-        )
+        scope_name = "network" if chat.network_id is not None else "org"
+        target_stmt = select(Chat).where(Chat.org_id == chat.org_id)
+        if chat.network_id is not None:
+            target_stmt = target_stmt.where(Chat.network_id == chat.network_id)
+        org_chats = list((await session.execute(target_stmt)).scalars().all())
         other_ids = [c.external_id for c in org_chats if c.id != chat.id]
         actions: list[Action] = []
         if cmd == "gban":
-            session.add(
-                BlacklistEntry(
-                    scope="org",
-                    org_id=chat.org_id,
-                    kind="user",
-                    value=str(target_id),
-                    reason=reason,
-                )
+            entry_stmt = select(BlacklistEntry).where(
+                BlacklistEntry.scope == scope_name,
+                BlacklistEntry.org_id == chat.org_id,
+                BlacklistEntry.kind == "user",
+                BlacklistEntry.value == str(target_id),
             )
+            if chat.network_id is not None:
+                entry_stmt = entry_stmt.where(BlacklistEntry.network_id == chat.network_id)
+            existing_entry = (await session.execute(entry_stmt)).scalar_one_or_none()
+            if existing_entry is None:
+                session.add(
+                    BlacklistEntry(
+                        scope=scope_name,
+                        org_id=chat.org_id,
+                        network_id=chat.network_id,
+                        kind="user",
+                        value=str(target_id),
+                        reason=reason,
+                    )
+                )
+            else:
+                existing_entry.reason = reason
             actions.append(
                 Action(
                     type="ban",
                     user_id=str(target_id),
                     text=reason,
-                    params={"target_chat_ids": other_ids},
+                    params={"target_chat_ids": other_ids, "network_id": chat.network_id},
                 )
             )
         elif cmd == "gunban":
+            entry_stmt = select(BlacklistEntry).where(
+                BlacklistEntry.scope == scope_name,
+                BlacklistEntry.org_id == chat.org_id,
+                BlacklistEntry.kind == "user",
+                BlacklistEntry.value == str(target_id),
+            )
+            if chat.network_id is not None:
+                entry_stmt = entry_stmt.where(BlacklistEntry.network_id == chat.network_id)
+            for entry in (await session.execute(entry_stmt)).scalars().all():
+                await session.delete(entry)
             actions.append(
-                Action(type="unban", user_id=str(target_id), params={"target_chat_ids": other_ids})
+                Action(
+                    type="unban",
+                    user_id=str(target_id),
+                    params={"target_chat_ids": other_ids, "network_id": chat.network_id},
+                )
             )
         elif cmd == "gmute":
             minutes = _duration_from(req, 60)
@@ -1094,16 +1135,21 @@ async def handle_command(
                 )
             )
         await session.flush()
+        scope_label = "сетке" if scope_name == "network" else "организации"
         return CommandResult(
-            text=f"Глобальное действие {cmd} для {req.target.username or target_id}: чатов в сети {len(org_chats)}.",
+            text=(
+                f"Глобальное действие {cmd} для {req.target.username or target_id}: "
+                f"чатов в {scope_label} {len(org_chats)}."
+            ),
             actions=actions,
             silent=req.quiet,
         )
     if cmd in {"gmsg", "gpin"}:
         text = str(req.meta.get("text") or " ".join(req.args)).strip()
-        org_chats = list(
-            (await session.execute(select(Chat).where(Chat.org_id == chat.org_id))).scalars().all()
-        )
+        target_stmt = select(Chat).where(Chat.org_id == chat.org_id)
+        if chat.network_id is not None:
+            target_stmt = target_stmt.where(Chat.network_id == chat.network_id)
+        org_chats = list((await session.execute(target_stmt)).scalars().all())
         other_ids = [c.external_id for c in org_chats if c.id != chat.id]
         action_type = "reply" if cmd == "gmsg" else "pin"
         if cmd == "gmsg" and not text:

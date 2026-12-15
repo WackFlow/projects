@@ -1417,7 +1417,11 @@ async def test_stage3_demo_isolation_and_forbidden(
         client.post(
             "/api/panel/webhooks",
             headers=_auth(token_one),
-            json={"url": "https://example.com/hook"},
+            json={
+                "url": "https://93.184.216.34/hook",
+                "secret": "demo-forbidden-secret",
+                "events": ["incident"],
+            },
         ),
         client.post(
             "/internal/chats/ensure",

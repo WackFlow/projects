@@ -25,7 +25,7 @@ from app.models.entities import (
 )
 from app.services.face_control import RiskAssessment
 from app.services.policy_service import bump_policy_version
-from app.services.stats import audit
+from app.services.stats import audit, dispatch_webhooks
 from app.services.support_service import purge_old_tickets
 
 AUDIENCE_TTL_DAYS = 7
@@ -241,6 +241,22 @@ async def create_join_request(
         status=status,
         now=moment,
     )
+    if status in {"approved", "rejected"}:
+        await dispatch_webhooks(
+            session,
+            org_id=chat.org_id,
+            event="join_request",
+            payload={
+                "request_id": request.id,
+                "chat_id": chat.external_id,
+                "user_id": str(user.id),
+                "status": status,
+                "decision": status,
+                "risk_score": int(risk.score),
+                "source": "auto",
+            },
+            network_id=chat.network_id,
+        )
     return JoinRequestDecision(request=request, actions=actions, audience_event=audience_event)
 
 
@@ -286,6 +302,21 @@ async def release_delayed_join_requests(
                         "risk_score": request.risk_score,
                     },
                     attempt_extra={"request_id": request.id},
+                )
+                await dispatch_webhooks(
+                    session,
+                    org_id=request.org_id,
+                    event="join_request",
+                    payload={
+                        "request_id": request.id,
+                        "chat_id": chat.external_id,
+                        "user_id": request.platform_user_id,
+                        "status": "approved",
+                        "decision": "approved",
+                        "risk_score": request.risk_score,
+                        "source": "delayed_release",
+                    },
+                    network_id=chat.network_id,
                 )
             released += 1
         else:

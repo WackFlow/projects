@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -9,6 +10,20 @@ from urllib.parse import urlsplit
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _normalize_origin(raw: str) -> str | None:
+    candidate = raw.strip().rstrip("/")
+    if not candidate:
+        return None
+    if candidate == "*":
+        return "*"
+    parsed = urlsplit(candidate)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    return f"{parsed.scheme}://{parsed.netloc}"
 
 
 class Settings(BaseSettings):
@@ -27,6 +42,8 @@ class Settings(BaseSettings):
     test_database_url: str = "postgresql+asyncpg://postgres@localhost:5432/chat_shield_test"
     redis_url: str = ""
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    space_allowed_origins: str = ""
+    allowed_webhook_hosts: str = ""
     public_base_url: str = ""
     public_url: str = "http://localhost:5173"
     secret_key: str = "dev-secret-key-change-me-please-32b=="
@@ -60,17 +77,40 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        origins = [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+        origins: list[str] = []
+        raw_values = [*self.cors_origins.split(","), *self.space_allowed_origins.split(",")]
+        for raw in raw_values:
+            origin = _normalize_origin(raw)
+            if origin == "*":
+                if "*" not in origins:
+                    origins.append("*")
+            elif origin and "*" not in origin and origin not in origins:
+                origins.append(origin)
         for raw in (self.public_link_base, self.public_url):
-            candidate = raw.strip().rstrip("/")
-            if not candidate:
-                continue
-            parsed = urlsplit(candidate)
-            if parsed.scheme in {"http", "https"} and parsed.netloc:
-                origin = f"{parsed.scheme}://{parsed.netloc}"
-                if origin not in origins:
-                    origins.append(origin)
+            origin = _normalize_origin(raw)
+            if origin and "*" not in origin and origin not in origins:
+                origins.append(origin)
         return origins
+
+    @property
+    def cors_origin_regex(self) -> str:
+        patterns: list[str] = []
+        raw_values = [*self.cors_origins.split(","), *self.space_allowed_origins.split(",")]
+        for raw in raw_values:
+            origin = _normalize_origin(raw)
+            if not origin or origin == "*" or "*" not in origin:
+                continue
+            escaped = re.escape(origin).replace(r"\*", r"[a-zA-Z0-9.-]+")
+            pattern = f"^{escaped}$"
+            if pattern not in patterns:
+                patterns.append(pattern)
+        return "|".join(patterns)
+
+    @property
+    def allowed_webhook_host_set(self) -> frozenset[str]:
+        return frozenset(
+            item.strip().lower() for item in self.allowed_webhook_hosts.split(",") if item.strip()
+        )
 
     @property
     def superadmin_ids(self) -> set[int]:

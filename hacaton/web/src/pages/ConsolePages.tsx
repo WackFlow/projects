@@ -5,11 +5,13 @@ import { OverviewTab } from "../components/panel/OverviewTab";
 import { useConsole } from "../layouts/ConsoleLayout";
 import { Analytics } from "./Analytics";
 import { Audience } from "./Audience";
+import { Grids } from "./Grids";
 import { Playground } from "./Playground";
 import { Requests } from "./Requests";
 import { Rules } from "./Rules";
 import { Settings } from "./Settings";
 import { Superadmin } from "./Superadmin";
+import { Webhooks } from "./Webhooks";
 
 export function AppOverview() {
   const { me } = useConsole();
@@ -39,6 +41,14 @@ export function AppAnalytics() {
 
 export function AppRules() {
   return <Rules />;
+}
+
+export function AppGrids() {
+  return <Grids />;
+}
+
+export function AppWebhooks() {
+  return <Webhooks />;
 }
 
 export function AppLlm() {
