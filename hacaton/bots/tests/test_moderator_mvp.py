@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,6 +23,7 @@ from bots.common.telegram import CachedAdminChecker, TelegramExecutor
 from bots.telegram_moderator import main as moderator
 
 MODERATOR_BOT_ID = 999
+ENGINE_DIR = Path(__file__).resolve().parents[2] / "engine"
 
 
 def _chat(
@@ -301,62 +303,8 @@ class FakeEngineClient:
         }
 
 
-class DedupEngineClient(FakeEngineClient):
-    """Дедупликация событий по (chat, message_id, text)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.seen: dict[tuple[str, str, str], int | None] = {}
-        self.incident_counter = 0
-
-    async def send_event(self, event: dict[str, Any]) -> dict[str, Any]:
-        self.events.append(copy.deepcopy(event))
-        chat = str((event.get("chat") or {}).get("external_id") or "")
-        message = event.get("message") or {}
-        message_id = str(message.get("id") or "")
-        text = str(message.get("text") or "").strip()
-        key = (chat, message_id, text)
-        if key in self.seen:
-            response = _event_response(
-                actions=[],
-                verdict="block",
-                incident_id=self.seen[key],
-                layer="L0",
-                trace={"L0": {"duplicate": True}},
-            )
-            self.event_responses.append(copy.deepcopy(response))
-            return response
-        bad = "фишинг" in text.lower()
-        if not bad:
-            self.seen[key] = None
-            response = _event_response(actions=[], verdict="allow")
-            self.event_responses.append(copy.deepcopy(response))
-            return response
-        self.incident_counter += 1
-        incident_id = self.incident_counter
-        self.seen[key] = incident_id
-        user = event.get("user") or {}
-        actions = [
-            {"type": "delete_message", "message_id": message_id, "params": {}},
-            {"type": "warn", "user_id": str(user.get("id") or ""), "text": "фишинг"},
-            {
-                "type": "reply",
-                "text": "Сообщение удалено: фишинг",
-                "params": {"reply_to_message_id": message_id},
-            },
-        ]
-        response = _event_response(
-            actions=actions,
-            verdict="block",
-            incident_id=incident_id,
-            score=95,
-            category="PHISHING",
-            categories=["PHISHING"],
-            layer="L1",
-            explanation="фишинг-ссылка",
-        )
-        self.event_responses.append(copy.deepcopy(response))
-        return response
+def _delete_calls(bot: FakeBot) -> list[dict[str, Any]]:
+    return [kwargs for name, kwargs in bot.calls if name == "delete_message"]
 
 
 async def _dispatch_message(
@@ -904,81 +852,173 @@ async def test_left_chat_member_is_not_sent_as_event() -> None:
 
 
 @pytest.mark.asyncio
-async def test_edit_dedup_actions_and_journal_once_per_revision() -> None:
-    bot = FakeBot()
-    client = DedupEngineClient()
-    executor = TelegramExecutor(bot)
-    checker = CachedAdminChecker(bot)
-    chat = _chat(-1010, title="Чат дедупликации")
-    author = _user(20, username="writer", full_name="Автор")
+async def test_edit_dedup_end_to_end_through_real_fastapi_engine() -> None:
+    import os
+    import sys
 
-    await _dispatch_edit(
-        _message(
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    if str(ENGINE_DIR) not in sys.path:
+        sys.path.insert(0, str(ENGINE_DIR))
+    os.environ.setdefault("INTERNAL_SERVICE_TOKEN", "dev-internal-token-change-me")
+    default_db = "postgresql+asyncpg://postgres@localhost:5432/chat_shield_test"
+    test_url = os.environ.get("TEST_DATABASE_URL") or default_db
+    os.environ.setdefault("DATABASE_URL", test_url)
+
+    from app.cache.base import MemoryCache, set_cache
+    from app.db import normalize_db_url, set_engine_for_tests
+    from app.main import create_app
+    from app.models.entities import ActionExecution, Base, Incident
+
+    db_engine = create_async_engine(normalize_db_url(test_url), poolclass=NullPool)
+    async with db_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    set_engine_for_tests(db_engine)
+    set_cache(MemoryCache())
+    application = create_app()
+    internal_token = os.environ["INTERNAL_SERVICE_TOKEN"]
+    internal_headers = {"X-Internal-Token": internal_token}
+    client: EngineClient | None = None
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=application),
+            base_url="http://engine.test",
+        ) as api:
+            started = await api.post(
+                "/internal/config/start",
+                headers=internal_headers,
+                json={"telegram_id": 555001, "username": "owner", "name": "Owner"},
+            )
+            assert started.status_code == 200, started.text
+            code_resp = await api.post(
+                "/internal/config/chat-link-code",
+                headers=internal_headers,
+                json={"telegram_id": 555001},
+            )
+            assert code_resp.status_code == 200, code_resp.text
+            code = code_resp.json()["code"]
+            linked = await api.post(
+                "/internal/link-chat",
+                headers=internal_headers,
+                json={
+                    "code": code,
+                    "external_chat_id": "-100777",
+                    "title": "E2E чат",
+                    "actor_telegram_id": 555001,
+                },
+            )
+            assert linked.status_code == 200, linked.text
+            configured = await api.post(
+                "/internal/config/chat-settings",
+                headers=internal_headers,
+                json={
+                    "telegram_id": 555001,
+                    "external_chat_id": "-100777",
+                    "mode": "auto",
+                    "review_threshold": 40,
+                    "block_threshold": 70,
+                },
+            )
+            assert configured.status_code == 200, configured.text
+
+        client = EngineClient(
+            "http://engine.test",
+            internal_token,
+            transport=httpx.ASGITransport(app=application),
+        )
+        bot = FakeBot()
+        executor = TelegramExecutor(bot)
+        checker = CachedAdminChecker(bot)
+        chat = _chat(-100777, title="E2E чат")
+        author = _user(20, username="writer", full_name="Автор")
+        factory = async_sessionmaker(db_engine, expire_on_commit=False)
+
+        await _dispatch_edit(
+            _message(
+                chat=chat,
+                from_user=author,
+                text="Обычный привет",
+                message_id=900,
+            ),
+            bot=bot,
+            client=client,
+            checker=checker,
+            executor=executor,
+        )
+        assert _delete_calls(bot) == []
+
+        violation = _message(
             chat=chat,
             from_user=author,
-            text="Обычный привет",
+            text="Срочно! Ваш аккаунт Госуслуг заблокирован, подтвердите на gosuslugi-pay.ru",
             message_id=900,
-        ),
-        bot=bot,
-        client=client,
-        checker=checker,
-        executor=executor,
-    )
-    assert client.events[-1]["type"] == "edit"
-    assert client.incident_counter == 0
-    assert [name for name, _ in bot.calls if name == "delete_message"] == []
-    assert client.report_calls == []
+        )
+        await _dispatch_edit(
+            violation,
+            bot=bot,
+            client=client,
+            checker=checker,
+            executor=executor,
+        )
+        assert len(_delete_calls(bot)) == 1
+        async with factory() as session:
+            incidents = list((await session.execute(select(Incident))).scalars().all())
+            executions = list((await session.execute(select(ActionExecution))).scalars().all())
+        assert len(incidents) == 1
+        assert incidents[0].message_revision
+        assert executions
+        executions_first = len(executions)
+        assert all(row.incident_id == incidents[0].id for row in executions)
 
-    violation = _message(
-        chat=chat,
-        from_user=author,
-        text="Это фишинг, срочно переходите по ссылке",
-        message_id=900,
-    )
-    await _dispatch_edit(
-        violation,
-        bot=bot,
-        client=client,
-        checker=checker,
-        executor=executor,
-    )
-    assert client.incident_counter == 1
-    deletes = [kw for name, kw in bot.calls if name == "delete_message"]
-    assert len(deletes) == 1
-    assert deletes[0] == {"chat_id": -1010, "message_id": 900}
-    assert len(client.report_calls) == 1
-    assert len(client.report_calls[0]) == 3
-    assert {item["incident_id"] for item in client.report_calls[0]} == {1}
+        await _dispatch_edit(
+            violation,
+            bot=bot,
+            client=client,
+            checker=checker,
+            executor=executor,
+        )
+        assert len(_delete_calls(bot)) == 1
+        async with factory() as session:
+            incidents_dup = list((await session.execute(select(Incident))).scalars().all())
+            executions_dup = list((await session.execute(select(ActionExecution))).scalars().all())
+        assert len(incidents_dup) == 1
+        assert len(executions_dup) == executions_first
 
-    await _dispatch_edit(
-        violation,
-        bot=bot,
-        client=client,
-        checker=checker,
-        executor=executor,
-    )
-    assert client.event_responses[-1]["trace"]["L0"]["duplicate"] is True
-    assert client.event_responses[-1]["actions"] == []
-    assert client.incident_counter == 1
-    assert len([name for name, _ in bot.calls if name == "delete_message"]) == 1
-    assert len(client.report_calls) == 1
-
-    await _dispatch_edit(
-        _message(
+        new_violation = _message(
             chat=chat,
             from_user=author,
-            text="Ещё один фишинг в новой редакции",
+            text="Аккаунт Госуслуг заблокирован! Срочно подтвердите данные на gosuslugi-pay.ru/login",
             message_id=900,
-        ),
-        bot=bot,
-        client=client,
-        checker=checker,
-        executor=executor,
-    )
-    assert client.incident_counter == 2
-    assert len([name for name, _ in bot.calls if name == "delete_message"]) == 2
-    assert len(client.report_calls) == 2
-    assert {item["incident_id"] for item in client.report_calls[1]} == {2}
+        )
+        await _dispatch_edit(
+            new_violation,
+            bot=bot,
+            client=client,
+            checker=checker,
+            executor=executor,
+        )
+        assert len(_delete_calls(bot)) == 2
+        async with factory() as session:
+            incidents_new = list(
+                (await session.execute(select(Incident).order_by(Incident.id))).scalars().all()
+            )
+            executions_new = list((await session.execute(select(ActionExecution))).scalars().all())
+        assert len(incidents_new) == 2
+        revisions = {incident.message_revision for incident in incidents_new}
+        assert len(revisions) == 2
+        assert None not in revisions
+        assert len(executions_new) > executions_first
+        assert {row.incident_id for row in executions_new} == {
+            incident.id for incident in incidents_new
+        }
+    finally:
+        if client is not None:
+            await client.close()
+        await db_engine.dispose()
+        set_cache(None)
 
 
 @pytest.mark.asyncio
@@ -1012,10 +1052,20 @@ async def test_event_block_journal_items_are_structured() -> None:
         executor=executor,
     )
     action_calls = [c for c in bot.calls if c[0] != "get_chat_administrators"]
-    assert [name for name, _ in action_calls] == ["delete_message", "send_message"]
+    assert [name for name, _ in action_calls] == [
+        "delete_message",
+        "send_message",
+        "send_message",
+    ]
     assert action_calls[0][1] == {"chat_id": -1001, "message_id": 77}
-    assert action_calls[1][1]["chat_id"] == -1001
-    assert action_calls[1][1]["reply_to_message_id"] == 77
+    assert action_calls[1][1] == {
+        "chat_id": -1001,
+        "text": "фишинг",
+        "reply_to_message_id": 77,
+    }
+    assert action_calls[2][1]["chat_id"] == -1001
+    assert action_calls[2][1]["text"] == "Нарушение удалено"
+    assert action_calls[2][1]["reply_to_message_id"] == 77
 
     assert len(client.report_calls) == 1
     items = client.report_calls[0]
@@ -1049,6 +1099,117 @@ async def test_event_block_journal_items_are_structured() -> None:
         assert item["result"]["error_type"] == ""
         assert item["result"]["error_code"] is None
         assert "detail" in item["result"]
+
+
+@pytest.mark.asyncio
+async def test_warn_executor_sends_telegram_message_and_returns_rights_failure() -> None:
+    bot = FakeBot()
+    executor = TelegramExecutor(bot)
+    ok = await executor.warn(-1001, 501, "⚠️ Предупреждение", {"reply_to_message_id": "77"})
+    assert ok is True
+    assert bot.calls[-1] == (
+        "send_message",
+        {"chat_id": -1001, "text": "⚠️ Предупреждение", "reply_to_message_id": 77},
+    )
+
+    bot.errors["send_message"] = _forbidden(
+        DeleteMessage(chat_id=-1001, message_id=77),
+        "Forbidden: not enough rights to send message",
+    )
+    failed = await executor.warn(-1001, 501, "⚠️ Предупреждение", {})
+    assert isinstance(failed, dict)
+    assert failed["ok"] is False
+    assert failed["error_type"] == "TelegramForbiddenError"
+    assert failed["error_code"] == 403
+    assert "not enough rights" in failed["detail"]
+
+
+@pytest.mark.asyncio
+async def test_warn_event_success_and_rights_failure_are_journaled() -> None:
+    bot = FakeBot()
+    client = FakeEngineClient(
+        event_handler=lambda _event: _event_response(
+            actions=[{"type": "warn", "user_id": "501", "text": "⚠️ Предупреждение"}],
+            verdict="block",
+            incident_id=401,
+        )
+    )
+    executor = TelegramExecutor(bot)
+    checker = CachedAdminChecker(bot)
+    await _dispatch_message(
+        _message(text="нарушение правил", message_id=77),
+        bot=bot,
+        client=client,
+        checker=checker,
+        executor=executor,
+    )
+    send_calls = [kw for name, kw in bot.calls if name == "send_message"]
+    assert send_calls[-1] == {
+        "chat_id": -1001,
+        "text": "⚠️ Предупреждение",
+        "reply_to_message_id": 77,
+    }
+    assert len(client.report_calls) == 1
+    warn_item = client.report_calls[0][0]
+    assert warn_item["action_type"] == "warn"
+    assert warn_item["verdict"]["verdict"] == "block"
+    assert warn_item["attempt"]["type"] == "warn"
+    assert warn_item["result"]["ok"] is True
+    assert warn_item["result"]["error_type"] == ""
+
+    bot.errors["send_message"] = _forbidden(
+        DeleteMessage(chat_id=-1001, message_id=78),
+        "Forbidden: not enough rights to send message",
+    )
+    await _dispatch_message(
+        _message(text="ещё одно нарушение", message_id=78),
+        bot=bot,
+        client=client,
+        checker=checker,
+        executor=executor,
+    )
+    assert len(client.report_calls) == 2
+    failed_item = client.report_calls[1][0]
+    assert failed_item["action_type"] == "warn"
+    assert failed_item["result"]["ok"] is False
+    assert failed_item["result"]["error_type"] == "TelegramForbiddenError"
+    assert failed_item["result"]["error_code"] == 403
+    assert "not enough rights" in failed_item["result"]["detail"]
+
+
+@pytest.mark.asyncio
+async def test_warn_flood_retry_after_exhausted_returns_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FloodBot(FakeBot):
+        def __init__(self) -> None:
+            super().__init__()
+            self.send_attempts = 0
+
+        async def send_message(self, **kwargs: Any) -> Any:
+            self.send_attempts += 1
+            self.calls.append(("send_message", kwargs))
+            raise TelegramRetryAfter(
+                method=DeleteMessage(chat_id=kwargs["chat_id"], message_id=1),
+                message="Too Many Requests: retry after 0",
+                retry_after=0,
+            )
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    bot = FloodBot()
+    executor = TelegramExecutor(bot)
+    failed = await executor.warn(-1001, 501, "⚠️ Предупреждение", {})
+    assert isinstance(failed, dict)
+    assert failed["ok"] is False
+    assert failed["error_type"] == "TelegramRetryAfter"
+    assert failed["error_code"] == 429
+    assert bot.send_attempts == 3
+    assert sleeps
 
 
 @pytest.mark.asyncio

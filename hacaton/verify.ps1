@@ -39,6 +39,7 @@ $env:TELEGRAM_CONFIG_BOT_TOKEN = ""
 $env:TELEGRAM_SUPPORT_BOT_TOKEN = ""
 
 $failures = [System.Collections.Generic.List[string]]::new()
+$skipped = [System.Collections.Generic.List[string]]::new()
 
 function Add-Failure {
     param([string]$Message)
@@ -198,7 +199,8 @@ Invoke-Section "5/8 Боты: Ruff, pytest" {
 
 Invoke-Section "6/8 Веб: Biome, tsc --noEmit, vite build" {
     if ($SkipWeb) {
-        Write-Host "  пропущено (-SkipWeb)" -ForegroundColor DarkYellow
+        $skipped.Add("Web: Biome/tsc/vite build (-SkipWeb)") | Out-Null
+        Write-Host "  пропущено (-SkipWeb: Biome, tsc --noEmit, vite build)" -ForegroundColor DarkYellow
         return
     }
     if (-not (Test-Path -LiteralPath $web)) {
@@ -215,6 +217,7 @@ Invoke-Section "6/8 Веб: Biome, tsc --noEmit, vite build" {
 
 Invoke-Section "7/8 Smoke API без платной LLM и без санкций в живых чатах" {
     if ($SkipSmoke) {
+        $skipped.Add("Smoke API (-SkipSmoke)") | Out-Null
         Write-Host "  пропущено (-SkipSmoke)" -ForegroundColor DarkYellow
         return
     }
@@ -270,10 +273,17 @@ Invoke-Section "7/8 Smoke API без платной LLM и без санкций
 }
 
 Invoke-Section "8/8 Секреты и git" {
-    if (-not $SkipScan) {
+    if ($SkipScan) {
+        $skipped.Add("Секреты: ws scan (-SkipScan)") | Out-Null
+        Write-Host "  скан секретов пропущен (-SkipScan)" -ForegroundColor DarkYellow
+    } else {
+        $wsCommand = Get-Command ws -ErrorAction SilentlyContinue
+        if (-not $wsCommand) {
+            throw "ws не найден в PATH — скан секретов не выполнен (для осознанного пропуска используйте -SkipScan)"
+        }
         Push-Location -LiteralPath $projectRoot
         try {
-            & ws scan
+            & $wsCommand.Source scan
             if ($LASTEXITCODE -ne 0) {
                 throw "ws scan нашёл секреты"
             }
@@ -283,6 +293,10 @@ Invoke-Section "8/8 Секреты и git" {
     }
     if (Test-Path -LiteralPath (Join-Path $projectRoot ".git")) {
         $tracked = & git -C $projectRoot ls-files
+        $gitTrackedCode = $LASTEXITCODE
+        if ($gitTrackedCode -ne 0) {
+            throw "git ls-files завершился с кодом $gitTrackedCode"
+        }
         $badEnv = $tracked | Where-Object { $_ -match '(^|/)\.env($|\.)' -and $_ -notmatch '\.env\.example$' }
         if ($badEnv) {
             throw ".env попал в индекс git: $($badEnv -join ', ')"
@@ -292,6 +306,9 @@ Invoke-Section "8/8 Секреты и git" {
             throw ".env не исключён правилами .gitignore"
         }
         Write-Host "  .env не в индексе и игнорируется git" -ForegroundColor Green
+    } else {
+        $skipped.Add("git-проверка (.git отсутствует)") | Out-Null
+        Write-Host "  проверка индекса git пропущена: .git отсутствует" -ForegroundColor DarkYellow
     }
 }
 
@@ -301,6 +318,11 @@ if ($failures.Count -gt 0) {
         Write-Host "  $($i + 1). $($failures[$i])" -ForegroundColor Red
     }
     exit 1
+}
+
+if ($skipped.Count -gt 0) {
+    Write-Host "`nПРОЙДЕНО С ПРОПУСКАМИ ($($skipped -join '; '))" -ForegroundColor Yellow
+    exit 0
 }
 
 Write-Host "`nВСЕ ПРОВЕРКИ ПРОЙДЕНЫ" -ForegroundColor Green

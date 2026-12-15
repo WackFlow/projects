@@ -285,7 +285,7 @@ def test_ssrf_guard_blocks_internal_targets() -> None:
     )
 
 
-def test_l1_and_link_intel_do_not_open_links(
+def test_l1_does_not_open_links(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def forbidden(*args: object, **kwargs: object) -> object:

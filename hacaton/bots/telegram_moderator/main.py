@@ -104,7 +104,7 @@ def _attach_reply_target(actions: list[Any], message_id: Any) -> list[dict[str, 
     result: list[dict[str, Any]] = []
     for raw in actions:
         copy = _action_to_dict(raw)
-        if copy.get("type") == "reply":
+        if copy.get("type") in {"reply", "warn"}:
             params = dict(copy.get("params") or {})
             params.setdefault("reply_to_message_id", str(message_id) if message_id else None)
             copy["params"] = params

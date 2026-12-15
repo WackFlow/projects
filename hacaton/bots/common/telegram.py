@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
@@ -465,7 +466,27 @@ class TelegramExecutor:
             return {"ok": True}
         return self._failure("нет списка id для массового удаления")
 
-    async def warn(self, chat_id: Any, user_id: Any, text: str, params: dict[str, Any]) -> bool:
+    async def warn(
+        self, chat_id: Any, user_id: Any, text: str, params: dict[str, Any]
+    ) -> bool | dict[str, Any]:
+        if not chat_id:
+            return self._failure("нет chat_id для предупреждения")
+        warning_text = (text or "").strip() or "⚠️ Предупреждение"
+        reply_id = params.get("reply_to_message_id") or params.get("reply_message_id")
+        failure: CallOutcome | None = None
+        for target in self._chats(chat_id, params):
+            kwargs: dict[str, Any] = {
+                "chat_id": _tg_id(target),
+                "text": warning_text[:4096],
+            }
+            if reply_id:
+                with contextlib.suppress(TypeError, ValueError):
+                    kwargs["reply_to_message_id"] = int(reply_id)
+            outcome = await self._call_outcome(lambda kw=kwargs: self.bot.send_message(**kw))
+            if not outcome.ok and failure is None:
+                failure = outcome
+        if failure is not None:
+            return self._outcome_failure(failure)
         return True
 
     async def mute(

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -350,26 +351,77 @@ def evaluate_rules_fixture(
     }
 
 
+def _validate_thresholds(thresholds: dict[str, Any]) -> None:
+    if not isinstance(thresholds, dict):
+        raise ValueError("Конфиг порогов должен быть JSON-объектом")
+    if "max_safe_fp" not in thresholds:
+        raise ValueError("В конфиге порогов отсутствует max_safe_fp (fail-closed)")
+    max_safe_fp = thresholds["max_safe_fp"]
+    if (
+        isinstance(max_safe_fp, bool)
+        or not isinstance(max_safe_fp, (int, float))
+        or not math.isfinite(float(max_safe_fp))
+        or not 0.0 <= float(max_safe_fp) <= 1.0
+    ):
+        raise ValueError("max_safe_fp должен быть числом в диапазоне [0, 1]")
+    min_recall = thresholds.get("min_recall")
+    if not isinstance(min_recall, dict):
+        raise ValueError("В конфиге порогов отсутствует объект min_recall (fail-closed)")
+    for category in HOLDOUT_CATEGORIES:
+        if category not in min_recall:
+            raise ValueError(
+                f"В min_recall отсутствует порог для категории {category} (fail-closed)"
+            )
+        value = min_recall[category]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or not 0.0 <= float(value) <= 1.0
+        ):
+            raise ValueError(f"min_recall.{category} должен быть числом в диапазоне [0, 1]")
+
+
 def build_gate_result(
     holdout_report: dict[str, Any],
     thresholds: dict[str, Any],
     rules_report: dict[str, Any],
 ) -> dict[str, Any]:
+    _validate_thresholds(thresholds)
     failed: list[str] = []
-    min_recall = thresholds.get("min_recall", {})
-    max_safe_fp = float(thresholds.get("max_safe_fp", 1.0))
+    min_recall = thresholds["min_recall"]
+    max_safe_fp = float(thresholds["max_safe_fp"])
     per_category = holdout_report["per_category"]
     for category in HOLDOUT_CATEGORIES:
-        required = float(min_recall.get(category, 0.0))
+        required = float(min_recall[category])
         actual = float(per_category[category]["recall"])
         if actual < required:
             failed.append(f"recall {category}: {actual:.4f} < {required:.4f}")
     safe_fp_rate = float(holdout_report["overall"]["safe_fp_rate"])
     if safe_fp_rate > max_safe_fp:
         failed.append(f"safe_fp_rate: {safe_fp_rate:.4f} > {max_safe_fp:.4f}")
-    rules_category = rules_report.get("per_category", {}).get("RULES", {})
-    if rules_report.get("available") and rules_category.get("total", 0) == 0:
-        failed.append("rules_policy_fixture: нет примеров категории RULES")
+
+    if not isinstance(rules_report, dict) or not rules_report.get("available"):
+        failed.append("rules_policy_fixture: файл недоступен")
+    else:
+        rules_category = rules_report.get("per_category", {}).get("RULES", {})
+        rules_overall = rules_report.get("overall", {})
+        rules_total = int(rules_category.get("total", 0) or 0)
+        if rules_total <= 0:
+            failed.append("rules_policy_fixture: нет примеров категории RULES")
+        else:
+            if "recall" not in rules_category:
+                failed.append("rules_policy_fixture: отсутствует метрика recall")
+            else:
+                rules_recall = float(rules_category["recall"])
+                if rules_recall < 1.0:
+                    failed.append(f"rules_policy_fixture recall: {rules_recall:.4f} < 1.0000")
+            if "safe_fp" not in rules_overall:
+                failed.append("rules_policy_fixture: отсутствует метрика safe_fp")
+            else:
+                rules_safe_fp = int(rules_overall["safe_fp"] or 0)
+                if rules_safe_fp > 0:
+                    failed.append(f"rules_policy_fixture safe_fp: {rules_safe_fp} > 0")
     return {
         "thresholds": thresholds,
         "passed": not failed,
@@ -434,7 +486,11 @@ def main() -> int:
         review_threshold=args.review_threshold,
         lists=lists,
     )
-    gates = build_gate_result(holdout_report, thresholds, rules_report)
+    try:
+        gates = build_gate_result(holdout_report, thresholds, rules_report)
+    except ValueError as exc:
+        print(f"ОШИБКА КОНФИГА ПОРОГОВ: {exc}", file=sys.stderr)
+        return 1
     report = {
         "generated_at": datetime.now(UTC).isoformat(),
         "review_threshold": args.review_threshold,
