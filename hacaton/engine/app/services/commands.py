@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import secrets
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -44,14 +45,14 @@ PUBLIC_COMMANDS = {
 }
 
 HELP_TEXT = """Команды модерации (префиксы / ! .; работают русские синонимы):
-Наказания: warn/пред, unwarn, warns, mute/мут, dmute, unmute/размут, mute_media, mute_inline, mute_invite, mute_polls, ban/бан, pban, unban/разбан, kick/кик, banlist, warnlist. Цель — ответом, @username или id. Время: 1m, 1h, 1d, «2 дня». Причина — следующей строкой. Добавьте «тихо», чтобы не писать в чат.
-Анти-рейд: kickall, kickalloff, kickallnew, kick_active, ro, rooff, unmuteall, unbanall, autokick.
-Чистка: dm, purge, purge_user, kick_deleted.
-Списки и права: addwl, delwl, un, botaddadmin, botdeladmin, reload_admins, filter_stop_word.
-Чат: rules, welcome, pin, unpin, msg, on, off, report, «созыв модерации».
-Журнал и статистика: lastlog, setlog, dellog, testlog, status, statusmsg, me, stats, topmsg.
+Наказания: warn/пред/варн, unwarn/анварн, warns, mute/мут, dmute, smute, unmute/размут, mute_media, mute_inline, mute_invite, mute_polls, ban/бан, pban, dban, sban, unban/разбан, kick/кик, dkick, skick, banlist, warnlist. Цель — ответом, @username или id. Время: 1m, 1h, 1d, «2 дня». Причина — следующей строкой. d* удаляет триггерное сообщение, s* работает тихо.
+Анти-рейд: kickall, kickalloff, kickallnew, kick_active, ro [срок], rooff, raid, raidoff, unmuteall, unbanall, autokick.
+Чистка: dm, wipe, purge, purge_user, kick_deleted.
+Списки и права: wl/whitelist/белыйсписок, addwl, delwl, un, botaddadmin, botdeladmin, reload_admins, filter_stop_word, diag.
+Чат: rules, welcome, pin, unpin, msg, on, off, report/жалоба, «созыв модерации».
+Журнал и статистика: lastlog, setlog, dellog, testlog, status, statusmsg, me, stats/стата, topmsg.
 Сетка: gban, gunban, gmute, gunmute, gkick, gmsg, gpin.
-Служебные: ping, id, chat, help, check, mode, threshold."""
+Служебные: ping, id, chat, help, check/проверка, mode, threshold, diag/диаг."""
 
 STOP_WORDS_HELP = "Использование: filter_stop_word add <слово> | del <слово> | list"
 
@@ -171,7 +172,9 @@ async def handle_command(
     aliases = {
         "пред": "warn",
         "предупреждение": "warn",
+        "варн": "warn",
         "снятьпред": "unwarn",
+        "анварн": "unwarn",
         "преды": "warns",
         "мут": "mute",
         "размут": "unmute",
@@ -183,16 +186,26 @@ async def handle_command(
         "правила": "rules",
         "приветствие": "welcome",
         "статистика": "stats",
+        "стата": "stats",
         "списокбанов": "banlist",
         "списокпредов": "warnlist",
         "вызвать": "report",
         "созыв": "report",
+        "жалоба": "report",
         "помощь": "help",
         "ид": "id",
         "чат": "chat",
         "статус": "status",
         "проверить": "check",
+        "проверка": "check",
         "тихо": "help",
+        "тишина": "ro",
+        "рейд": "raid",
+        "диаг": "diag",
+        "whitelist": "wl",
+        "белыйсписок": "wl",
+        "закреп": "pin",
+        "откреп": "unpin",
     }
     cmd = aliases.get(cmd, cmd)
     if cmd not in PUBLIC_COMMANDS and not _is_admin(req, settings):
@@ -439,6 +452,139 @@ async def handle_command(
         ]
         return CommandResult(text="Топ по сообщениям:\n" + "\n".join(lines))
 
+    if cmd == "diag":
+        return CommandResult(
+            text="Диагностика прав бота в чате.",
+            actions=[Action(type="bot_diag")],
+        )
+    if cmd == "ro":
+        duration = _duration_from(req, 0) or None
+        if duration is None and req.args and str(req.args[0]).isdigit():
+            duration = max(1, int(str(req.args[0])))
+        settings.lockdown = True
+        settings.ro_until = datetime.now(UTC) + timedelta(minutes=duration) if duration else None
+        await session.flush()
+        await _bump_policy(session, chat, settings)
+        await audit(
+            session,
+            org_id=chat.org_id,
+            actor_user_id=None,
+            actor_type="bot",
+            action="chat.ro",
+            details={"chat_id": chat.id, "minutes": duration},
+        )
+        text = (
+            f"Чат переведён в режим «только чтение» на {duration} мин."
+            if duration
+            else "Чат переведён в режим «только чтение»."
+        )
+        return CommandResult(
+            text=text,
+            actions=[Action(type="restrict_chat", params={"readonly": True, "minutes": duration})],
+        )
+    if cmd == "rooff":
+        settings.lockdown = False
+        settings.ro_until = None
+        await session.flush()
+        await _bump_policy(session, chat, settings)
+        scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
+        await scoped.delete("antiraid:active")
+        await audit(
+            session,
+            org_id=chat.org_id,
+            actor_user_id=None,
+            actor_type="bot",
+            action="chat.rooff",
+            details={"chat_id": chat.id},
+        )
+        return CommandResult(
+            text="Режим «только чтение» снят.",
+            actions=[Action(type="unrestrict_chat", params={"readonly": False})],
+        )
+    if cmd == "raid":
+        settings.lockdown = True
+        settings.ro_until = None
+        await session.flush()
+        await _bump_policy(session, chat, settings)
+        antiraid = settings.antiraid or {}
+        ttl = int(antiraid.get("protection_ttl_seconds", 600) or 600)
+        scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
+        await scoped.set("antiraid:active", True, ttl)
+        await audit(
+            session,
+            org_id=chat.org_id,
+            actor_user_id=None,
+            actor_type="bot",
+            action="chat.raid",
+            details={"chat_id": chat.id, "ttl_seconds": ttl},
+        )
+        return CommandResult(
+            text="Анти-рейд включён.",
+            actions=[Action(type="restrict_chat", params={"raid": True, "lockdown": True})],
+        )
+    if cmd == "raidoff":
+        settings.lockdown = False
+        settings.ro_until = None
+        await session.flush()
+        await _bump_policy(session, chat, settings)
+        scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
+        await scoped.delete("antiraid:active")
+        await audit(
+            session,
+            org_id=chat.org_id,
+            actor_user_id=None,
+            actor_type="bot",
+            action="chat.raidoff",
+            details={"chat_id": chat.id},
+        )
+        return CommandResult(
+            text="Анти-рейд выключен.",
+            actions=[
+                Action(
+                    type="unrestrict_chat",
+                    params={"readonly": False, "raid": False, "lockdown": False},
+                )
+            ],
+        )
+    if cmd == "wl":
+        removal_words = {"del", "remove", "удалить"}
+        helper_words = removal_words | {"add", "добавить"}
+        args = list(req.args or [])
+        remove = any(arg.lower() in removal_words for arg in args)
+        cleaned = [arg for arg in args if arg.lower() not in helper_words]
+        value: str | None = None
+        if req.target.user_id:
+            value = str(req.target.user_id)
+        elif req.target.username:
+            value = req.target.username.lstrip("@")
+        elif cleaned:
+            value = cleaned[0].lstrip("@")
+        values = list(settings.whitelist or [])
+        if not value:
+            listed = ", ".join(str(v) for v in values) or "—"
+            return CommandResult(text=f"Белый список: {listed}")
+        if remove:
+            values = [v for v in values if str(v).lower() != value.lower()]
+            action_label = "removed"
+        else:
+            if not any(str(v).lower() == value.lower() for v in values):
+                values.append(value)
+            action_label = "added"
+        settings.whitelist = values
+        await session.flush()
+        await _bump_policy(session, chat, settings)
+        await audit(
+            session,
+            org_id=chat.org_id,
+            actor_user_id=None,
+            actor_type="bot",
+            action="chat.whitelist",
+            details={"chat_id": chat.id, "action": action_label, "value": value},
+        )
+        return CommandResult(
+            text=f"Белый список обновлён: {value} {'добавлен' if action_label == 'added' else 'удалён'}."
+        )
+
     target_id = await _resolve_target(session, chat, req)
     if req.target.username and target_id is None:
         username = req.target.username.lstrip("@")
@@ -455,6 +601,7 @@ async def handle_command(
             "warns",
             "mute",
             "dmute",
+            "smute",
             "unmute",
             "mute_media",
             "mute_inline",
@@ -462,8 +609,12 @@ async def handle_command(
             "mute_polls",
             "ban",
             "pban",
+            "dban",
+            "sban",
             "unban",
             "kick",
+            "dkick",
+            "skick",
             "addwl",
             "delwl",
             "un",
@@ -471,6 +622,7 @@ async def handle_command(
             "botdeladmin",
             "dm",
             "purge_user",
+            "wipe",
             "gban",
             "gunban",
             "gmute",
@@ -521,7 +673,10 @@ async def handle_command(
             return _error("У пользователя нет активных предупреждений.")
         strike.active = False
         await session.flush()
-        return CommandResult(text=f"Предупреждение снято с {req.target.username or target_id}.")
+        return CommandResult(
+            text=f"Предупреждение снято с {req.target.username or target_id}.",
+            actions=[Action(type="unwarn", user_id=str(target_id))],
+        )
     if cmd == "warns":
         stmt = select(Strike).where(
             Strike.chat_id == chat.id,
@@ -546,20 +701,29 @@ async def handle_command(
             return CommandResult(text="Предупреждений нет.")
         lines = [f"{r.platform_user_id}: {r.reason[:60]}" for r in rows]
         return CommandResult(text="Предупреждения:\n" + "\n".join(lines))
-    if cmd in {"mute", "dmute", "mute_media", "mute_inline", "mute_invite", "mute_polls"}:
-        default_minutes = (
-            1440
-            if cmd in {"dmute", "mute_media", "mute_inline", "mute_invite", "mute_polls"}
-            else 60
-        )
+    if cmd in {
+        "mute",
+        "dmute",
+        "smute",
+        "mute_media",
+        "mute_inline",
+        "mute_invite",
+        "mute_polls",
+    }:
+        default_minutes = {
+            "mute_media": 1440,
+            "mute_inline": 1440,
+            "mute_invite": 1440,
+            "mute_polls": 1440,
+        }.get(cmd, 60)
         minutes = _duration_from(req, default_minutes)
         mode = {
             "mute_media": "media",
             "mute_inline": "inline",
             "mute_invite": "invite",
             "mute_polls": "polls",
-            "dmute": "all_day",
         }.get(cmd)
+        silent = bool(req.quiet or cmd == "smute")
         action = Action(
             type="mute",
             user_id=str(target_id),
@@ -569,7 +733,7 @@ async def handle_command(
         actions = [action]
         if cmd == "dmute" and req.target.message_id:
             actions.insert(0, Action(type="delete_message", message_id=req.target.message_id))
-        if not req.quiet:
+        if not silent:
             actions.append(
                 Action(
                     type="reply",
@@ -593,7 +757,7 @@ async def handle_command(
         return CommandResult(
             text=f"Мут {minutes} мин. выдан {req.target.username or target_id}.",
             actions=actions,
-            silent=req.quiet,
+            silent=silent,
         )
     if cmd == "unmute":
         stmt = select(Strike).where(
@@ -609,9 +773,10 @@ async def handle_command(
             text=f"Ограничения сняты с {req.target.username or target_id}.",
             actions=[Action(type="unmute", user_id=str(target_id))],
         )
-    if cmd in {"ban", "pban"}:
+    if cmd in {"ban", "pban", "dban", "sban"}:
+        silent = bool(req.quiet or cmd == "sban")
         actions = []
-        if cmd == "pban" and req.target.message_id:
+        if cmd in {"pban", "dban"} and req.target.message_id:
             actions.append(Action(type="delete_message", message_id=req.target.message_id))
         actions.append(
             Action(
@@ -622,7 +787,7 @@ async def handle_command(
                 params={"purge_hours": 48} if cmd == "pban" else {},
             )
         )
-        if not req.quiet:
+        if not silent:
             actions.append(
                 Action(
                     type="reply", text=f"🚫 {req.target.username or target_id} забанен: {reason}"
@@ -643,7 +808,7 @@ async def handle_command(
         return CommandResult(
             text=f"Бан выдан {req.target.username or target_id}.",
             actions=actions,
-            silent=req.quiet,
+            silent=silent,
         )
     if cmd == "unban":
         stmt = select(Strike).where(
@@ -659,11 +824,16 @@ async def handle_command(
             text=f"Пользователь {req.target.username or target_id} разбанен.",
             actions=[Action(type="unban", user_id=str(target_id))],
         )
-    if cmd == "kick":
+    if cmd in {"kick", "dkick", "skick"}:
+        silent = bool(req.quiet or cmd == "skick")
+        actions: list[Action] = []
+        if cmd == "dkick" and req.target.message_id:
+            actions.append(Action(type="delete_message", message_id=req.target.message_id))
+        actions.append(Action(type="kick", user_id=str(target_id), text=reason))
         return CommandResult(
             text=f"Пользователь {req.target.username or target_id} кикнут.",
-            actions=[Action(type="kick", user_id=str(target_id), text=reason)],
-            silent=req.quiet,
+            actions=actions,
+            silent=silent,
         )
     if cmd == "banlist":
         stmt = (
@@ -763,6 +933,34 @@ async def handle_command(
             actions=[
                 Action(type="delete_range", params={"user_id": str(target_id), "count": count})
             ],
+        )
+    if cmd == "wipe":
+        count = 20
+        joined_args = " ".join(req.args or [])
+        match = re.search(r"\d+", joined_args)
+        if match:
+            count = max(1, min(100, int(match.group(0))))
+        token = secrets.token_urlsafe(18)
+        scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
+        await scoped.set(
+            f"confirm:wipe:{token}",
+            {
+                "requester_id": str(req.actor.id),
+                "target_id": str(target_id),
+                "count": count,
+                "message_id": req.target.message_id,
+                "chat_external_id": chat.external_id,
+            },
+            90,
+        )
+        return CommandResult(
+            text=(
+                f"Подтвердите удаление последних {count} сообщений "
+                f"пользователя {req.target.username or target_id}."
+            ),
+            actions=[],
+            requires_confirmation=True,
+            confirmation_token=token,
         )
     if cmd == "kick_deleted":
         return CommandResult(

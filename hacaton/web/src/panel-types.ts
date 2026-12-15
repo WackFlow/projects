@@ -26,6 +26,41 @@ export interface MeData {
   public_url: string;
 }
 
+export interface ContentFiltersSettings {
+  forwards: boolean;
+  channel_posts: boolean;
+  stickers: boolean;
+  links: boolean;
+  auto_unpin_channel_comments: boolean;
+  sticker_packs: string[];
+}
+
+export interface FaceControlSettings {
+  enabled: boolean;
+  captcha_enabled: boolean;
+  block_folder_invites: boolean;
+  captcha_timeout_seconds: number;
+  medium_threshold: number;
+  high_threshold: number;
+  external_check_enabled: boolean;
+  external_providers: string[];
+  lols_api_key_configured?: boolean;
+}
+
+export type JoinRequestsMode = "auto" | "delayed" | "manual";
+
+export interface JoinRequestsSettings {
+  mode: JoinRequestsMode;
+  delay_minutes: number;
+}
+
+export interface NightModeSettings {
+  enabled: boolean;
+  start: string;
+  end: string;
+  restrict_new: boolean;
+}
+
 export interface PanelChatSettings {
   review_threshold: number;
   block_threshold: number;
@@ -37,6 +72,10 @@ export interface PanelChatSettings {
   punishment_matrix: Record<string, unknown> | null;
   link_policy: Record<string, unknown> | null;
   antiraid: Record<string, unknown> | null;
+  content_filters?: ContentFiltersSettings | null;
+  face_control?: FaceControlSettings | null;
+  join_requests?: JoinRequestsSettings | null;
+  lols_api_key_configured?: boolean;
   admins?: unknown;
   whitelist?: unknown;
   lockdown?: unknown;
@@ -212,4 +251,162 @@ export interface ApiKeyCreated {
   api_key: string;
   prefix: string;
   scopes: string[] | null;
+}
+
+// ---------------- Stage 6: заявки на вступление ----------------
+
+export type JoinRequestStatus = "pending" | "delayed" | "approved" | "rejected" | "expired";
+
+export interface JoinRequestItem {
+  id: number;
+  chat_id: number;
+  external_chat_id: string | null;
+  platform: string;
+  user_id: string;
+  username: string | null;
+  invite_link: string | null;
+  risk_score: number;
+  risk_factors: string[];
+  status: JoinRequestStatus | string;
+  mode: string;
+  created_at: string;
+  available_at: string | null;
+  decided_at: string | null;
+  expires_at: string | null;
+}
+
+export interface JoinRequestsResponse {
+  items: JoinRequestItem[];
+  total: number;
+  settings?: {
+    mode?: JoinRequestsMode | string;
+    delay_minutes?: number;
+    medium_threshold?: number;
+    high_threshold?: number;
+  } | null;
+}
+
+export interface RequestActionResponse {
+  ok: boolean;
+  id: number;
+  status: string;
+  execution_id?: number | null;
+}
+
+export type BulkRequestAction = "approve_clean" | "reject_selected" | "reject_by_link";
+
+export interface BulkRequestPayload {
+  action: BulkRequestAction;
+  chat_id?: number | null;
+  request_ids?: number[];
+  invite_link?: string | null;
+}
+
+export interface BulkRequestPreviewItem {
+  id: number;
+  user_id: string;
+  username: string | null;
+  risk_score: number;
+  invite_link: string | null;
+  status: string;
+}
+
+export interface BulkRequestPreviewResponse {
+  confirmation_token: string;
+  expires_in: number;
+  action: string;
+  count: number;
+  preview: BulkRequestPreviewItem[];
+}
+
+export interface BulkRequestResult {
+  ok: boolean;
+  processed: number;
+  execution_ids: number[];
+}
+
+// ---------------- Stage 6: аудитория и анти-рейд ----------------
+
+export interface AudienceItem {
+  id: number;
+  chat_id: number;
+  external_chat_id: string | null;
+  user_id: string;
+  username: string | null;
+  invite_link: string | null;
+  via_chat_folder_invite_link: boolean;
+  risk_score: number;
+  risk_factors: string[];
+  event_type: string;
+  status: string;
+  joined_at: string;
+  rolled_back_at: string | null;
+}
+
+export interface InviteLinkStats {
+  invite_link: string;
+  joins: number;
+  suspicious: number;
+  last_join_at: string | null;
+}
+
+export interface AntiraidStatus {
+  active: boolean;
+  lockdown: boolean;
+  ro_until: string | null;
+  joins_last_minute: number;
+  threshold: number;
+}
+
+export interface AudienceResponse {
+  items: AudienceItem[];
+  total: number;
+  invite_links: InviteLinkStats[];
+  antiraid: AntiraidStatus;
+  note: string;
+}
+
+export interface RollbackPreviewPayload {
+  chat_id: number;
+  invite_link?: string | null;
+  window_minutes: number;
+}
+
+export interface RollbackPreviewItem {
+  id: number;
+  user_id: string;
+  username: string | null;
+  invite_link: string | null;
+  joined_at: string;
+  risk_score: number;
+  event_type: string;
+}
+
+export interface RollbackPreviewResponse {
+  confirmation_token: string;
+  expires_in: number;
+  count: number;
+  window_minutes: number;
+  invite_link: string | null;
+  preview: RollbackPreviewItem[];
+  note: string;
+}
+
+export interface RollbackPayload {
+  chat_id: number;
+  invite_link?: string | null;
+  window_minutes?: number;
+  confirmation_token: string;
+}
+
+export interface RollbackResult {
+  ok: boolean;
+  rolled_back: number;
+  executions: number;
+  execution_ids: number[];
+}
+
+export interface DownloadedFile {
+  blob: Blob;
+  filename: string;
 }

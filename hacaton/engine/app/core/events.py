@@ -20,6 +20,7 @@ class UserInfo(BaseModel):
     name: str | None = None
     is_admin: bool = False
     is_bot: bool = False
+    is_premium: bool = False
 
 
 class MessageInfo(BaseModel):
@@ -32,6 +33,10 @@ class MessageInfo(BaseModel):
     author_id: str | None = None
     author_username: str | None = None
     author_name: str | None = None
+    is_channel_post: bool = False
+    sticker_pack: str | None = None
+    is_automatic_forward: bool = False
+    has_link: bool = False
 
 
 class CallbackInfo(BaseModel):
@@ -40,12 +45,24 @@ class CallbackInfo(BaseModel):
 
 
 class Event(BaseModel):
-    type: Literal["message", "edit", "join", "leave", "command", "callback"]
+    type: Literal[
+        "message",
+        "edit",
+        "join",
+        "leave",
+        "command",
+        "callback",
+        "chat_member",
+        "chat_join_request",
+    ]
     platform: str = "telegram"
     chat: ChatInfo
     user: UserInfo | None = None
     message: MessageInfo | None = None
     callback: CallbackInfo | None = None
+    invite_link: str | None = None
+    via_chat_folder_invite_link: bool = False
+    member_status: str | None = None
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -148,3 +165,5 @@ class CommandResult(BaseModel):
     silent: bool = False
     error: str | None = None
     ok: bool = True
+    requires_confirmation: bool = False
+    confirmation_token: str | None = None

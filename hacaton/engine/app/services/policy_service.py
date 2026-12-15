@@ -28,6 +28,11 @@ def policy_snapshot(chat: Chat, settings: ChatSettings) -> dict[str, Any]:
         "whitelist": deepcopy(list(settings.whitelist or [])),
         "lockdown": bool(settings.lockdown),
         "welcome_text": settings.welcome_text or "",
+        "content_filters": deepcopy(dict(settings.content_filters or {})),
+        "face_control": deepcopy(dict(settings.face_control or {})),
+        "join_requests": deepcopy(dict(settings.join_requests or {})),
+        "lols_api_key_configured": bool(settings.lols_api_key_enc),
+        "ro_until": settings.ro_until.isoformat() if settings.ro_until else None,
     }
 
 

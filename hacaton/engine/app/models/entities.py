@@ -25,6 +25,50 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+DEFAULT_CONTENT_FILTERS: dict[str, Any] = {
+    "forwards": False,
+    "channel_posts": False,
+    "stickers": False,
+    "links": False,
+    "auto_unpin_channel_comments": False,
+    "sticker_packs": [],
+}
+
+DEFAULT_FACE_CONTROL: dict[str, Any] = {
+    "enabled": True,
+    "captcha_enabled": True,
+    "block_folder_invites": True,
+    "captcha_timeout_seconds": 120,
+    "medium_threshold": 40,
+    "high_threshold": 70,
+    "external_check_enabled": False,
+    "external_providers": ["cas"],
+}
+
+DEFAULT_JOIN_REQUESTS: dict[str, Any] = {
+    "mode": "auto",
+    "delay_minutes": 5,
+}
+
+
+def default_content_filters() -> dict[str, Any]:
+    return {
+        **DEFAULT_CONTENT_FILTERS,
+        "sticker_packs": [],
+    }
+
+
+def default_face_control() -> dict[str, Any]:
+    return {
+        **DEFAULT_FACE_CONTROL,
+        "external_providers": ["cas"],
+    }
+
+
+def default_join_requests() -> dict[str, Any]:
+    return dict(DEFAULT_JOIN_REQUESTS)
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -177,6 +221,17 @@ class ChatSettings(Base):
     admins: Mapped[list[str]] = mapped_column(JSON, default=list)
     whitelist: Mapped[list[str]] = mapped_column(JSON, default=list)
     lockdown: Mapped[bool] = mapped_column(Boolean, default=False)
+    content_filters: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=default_content_filters, server_default=text("'{}'::json")
+    )
+    face_control: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=default_face_control, server_default=text("'{}'::json")
+    )
+    join_requests: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=default_join_requests, server_default=text("'{}'::json")
+    )
+    lols_api_key_enc: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
+    ro_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
@@ -456,3 +511,68 @@ class AuthToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AudienceEvent(Base):
+    __tablename__ = "audience_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    chat_id: Mapped[int] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), index=True)
+    platform: Mapped[str] = mapped_column(String(30), default="telegram")
+    external_chat_id: Mapped[str] = mapped_column(String(120), default="")
+    platform_user_id: Mapped[str] = mapped_column(String(120), index=True)
+    username: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    invite_link: Mapped[str | None] = mapped_column(String(500), nullable=True, index=True)
+    via_chat_folder_invite_link: Mapped[bool] = mapped_column(Boolean, default=False)
+    risk_score: Mapped[int] = mapped_column(Integer, default=0)
+    risk_factors: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    event_type: Mapped[str] = mapped_column(String(30), default="join")
+    status: Mapped[str] = mapped_column(String(20), default="joined")
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class JoinRequest(Base):
+    __tablename__ = "join_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    chat_id: Mapped[int] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), index=True)
+    platform: Mapped[str] = mapped_column(String(30), default="telegram")
+    platform_user_id: Mapped[str] = mapped_column(String(120), index=True)
+    username: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    invite_link: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    risk_score: Mapped[int] = mapped_column(Integer, default=0)
+    risk_factors: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    mode: Mapped[str] = mapped_column(String(20), default="auto")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class CaptchaChallenge(Base):
+    __tablename__ = "captcha_challenges"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    chat_id: Mapped[int] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), index=True)
+    platform: Mapped[str] = mapped_column(String(30), default="telegram")
+    platform_user_id: Mapped[str] = mapped_column(String(120), index=True)
+    username: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    risk_score: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

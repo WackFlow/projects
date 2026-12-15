@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import require_internal
+from app.cache.base import get_cache
 from app.config import get_settings
 from app.db import get_db
 from app.models.entities import (
@@ -23,6 +24,7 @@ from app.models.entities import (
     Ticket,
     User,
 )
+from app.services.audience_service import run_maintenance
 from app.services.auth_service import (
     create_organization,
     ensure_telegram_user,
@@ -553,6 +555,81 @@ async def record_action_results(
         ids.append(row.id)
     await session.commit()
     return {"ok": True, "recorded": len(ids), "ids": ids}
+
+
+class ActionQueueResult(BaseModel):
+    ok: bool
+    detail: str = ""
+    error_type: str = ""
+    error_code: int | None = None
+
+
+@router.get("/action-queue")
+async def action_queue(
+    platform: str = Query(default="telegram"),
+    limit: int = Query(default=50, ge=1, le=200),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    stmt = (
+        select(ActionExecution, Chat)
+        .join(Chat, Chat.id == ActionExecution.chat_id)
+        .where(
+            ActionExecution.platform == platform,
+            text("(action_executions.result ->> 'pending') = 'true'"),
+        )
+        .order_by(ActionExecution.id.asc())
+        .limit(limit)
+    )
+    rows = list((await session.execute(stmt)).all())
+    return {
+        "items": [
+            {
+                "id": execution.id,
+                "chat_id": chat.external_id,
+                "chat_db_id": chat.id,
+                "platform": execution.platform,
+                "action": (execution.attempt or {}).get("payload"),
+                "attempt": execution.attempt,
+                "verdict": execution.verdict,
+                "created_at": execution.created_at.isoformat(),
+            }
+            for execution, chat in rows
+        ]
+    }
+
+
+@router.post("/action-queue/{execution_id}/result")
+async def action_queue_result(
+    execution_id: int,
+    payload: ActionQueueResult,
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    stmt = select(ActionExecution).where(ActionExecution.id == execution_id).with_for_update()
+    execution = (await session.execute(stmt)).scalar_one_or_none()
+    if execution is None:
+        raise HTTPException(status_code=404, detail="Действие не найдено")
+    result = dict(execution.result or {})
+    result.update(
+        {
+            "pending": False,
+            "ok": bool(payload.ok),
+            "detail": payload.detail,
+            "error_type": payload.error_type,
+            "error_code": payload.error_code,
+        }
+    )
+    execution.result = result
+    execution.ok = bool(payload.ok)
+    await session.flush()
+    await session.commit()
+    return {"ok": True, "id": execution.id}
+
+
+@router.post("/maintenance/run")
+async def maintenance_run(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    counts = await run_maintenance(session, get_cache())
+    await session.commit()
+    return counts
 
 
 @router.get("/adapters/{platform}")

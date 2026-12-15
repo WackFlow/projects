@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import math
+import secrets
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -14,10 +16,16 @@ from sqlalchemy.orm import selectinload
 
 from app.cache.base import Cache, get_cache
 from app.core.events import Action, Event, EventResponse
+from app.core.security import decrypt_secret, hash_token
 from app.models.entities import (
+    DEFAULT_CONTENT_FILTERS,
+    DEFAULT_FACE_CONTROL,
+    DEFAULT_JOIN_REQUESTS,
+    CaptchaChallenge,
     Chat,
     ChatSettings,
     Incident,
+    JoinRequest,
     Organization,
     Strike,
     UserActivity,
@@ -25,8 +33,18 @@ from app.models.entities import (
 from app.pipeline.base import Category, as_dict
 from app.pipeline.normalize import normalize_text
 from app.services.analysis_service import AnalysisOutcome, analyze_text
+from app.services.audience_service import (
+    create_join_request,
+    enqueue_action,
+    record_audience_event,
+)
+from app.services.face_control import (
+    RiskAssessment,
+    assess_join_risk,
+    check_external_reputation,
+)
 from app.services.policy_service import create_initial_policy_version
-from app.services.stats import bump_daily_stat, create_incident, dispatch_webhooks
+from app.services.stats import audit, bump_daily_stat, create_incident, dispatch_webhooks
 
 CONNECT_HINT = (
     "Этот чат ещё не подключён к платформе. Добавьте бота-конфигуратора, чтобы зарегистрировать "
@@ -40,6 +58,53 @@ class ChatOwnershipError(Exception):
 
 class DemoIngestError(ChatOwnershipError):
     """Приём событий для демо-организации запрещён."""
+
+
+def _parse_hhmm(value: Any, default: tuple[int, int]) -> tuple[int, int]:
+    try:
+        raw = str(value).strip()
+        hours_text, minutes_text = raw.split(":", 1)
+        hours = int(hours_text)
+        minutes = int(minutes_text)
+        if 0 <= hours <= 23 and 0 <= minutes <= 59:
+            return hours, minutes
+    except (TypeError, ValueError):
+        pass
+    return default
+
+
+def in_night_window(
+    now: datetime | None = None,
+    start: str = "23:00",
+    end: str = "07:00",
+) -> bool:
+    """Проверить попадание UTC-времени в ночное окно (включая переход через полночь)."""
+    moment = now or datetime.now(UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    current = moment.astimezone(UTC).time()
+    start_hm = _parse_hhmm(start, (23, 0))
+    end_hm = _parse_hhmm(end, (7, 0))
+    start_minutes = start_hm[0] * 60 + start_hm[1]
+    end_minutes = end_hm[0] * 60 + end_hm[1]
+    current_minutes = current.hour * 60 + current.minute
+    if start_minutes == end_minutes:
+        return True
+    if start_minutes < end_minutes:
+        return start_minutes <= current_minutes < end_minutes
+    return current_minutes >= start_minutes or current_minutes < end_minutes
+
+
+def _night_mode_active(
+    settings: ChatSettings, now: datetime | None = None
+) -> dict[str, Any] | None:
+    antiraid = settings.antiraid or {}
+    night = antiraid.get("night_mode")
+    if not isinstance(night, dict) or not night.get("enabled"):
+        return None
+    if in_night_window(now, str(night.get("start", "23:00")), str(night.get("end", "07:00"))):
+        return night
+    return None
 
 
 async def load_chat(session: AsyncSession, platform: str, external_id: str) -> Chat | None:
@@ -341,6 +406,167 @@ async def _create_incident_once(
         raise
 
 
+async def _l0_message_filter(
+    session: AsyncSession,
+    *,
+    chat: Chat,
+    settings: ChatSettings,
+    event: Event,
+    message: Any,
+    user: Any,
+    message_id: str,
+    revision: str,
+    started: float,
+    scoped: Cache,
+    dedup_key: str,
+) -> EventResponse | None:
+    filters = {**DEFAULT_CONTENT_FILTERS, **(settings.content_filters or {})}
+    now = datetime.now(UTC)
+
+    async def block(
+        *,
+        filter_name: str,
+        explanation: str,
+        source: str,
+        score: int,
+        trace_l0: dict[str, Any],
+        short_text: str,
+        action_taken: str = "delete",
+    ) -> EventResponse:
+        actions: list[Action] = []
+        if action_taken == "delete" and message.id is not None:
+            actions.append(Action(type="delete_message", message_id=str(message.id)))
+        elif action_taken == "delete" and message_id:
+            actions.append(Action(type="delete_message", message_id=message_id))
+        if short_text:
+            actions.append(Action(type="reply", text=short_text))
+        trace = {"L0": trace_l0}
+        incident, duplicate = await _create_incident_once(
+            session,
+            message_revision=revision,
+            org_id=chat.org_id,
+            chat_id=chat.id,
+            platform=chat.platform,
+            external_chat_id=chat.external_id,
+            message_id=message_id,
+            platform_user_id=user.id,
+            username=user.username,
+            text=message.text if hasattr(message, "text") else "",
+            verdict="block",
+            action_taken=action_taken,
+            category=Category.SPAM.value,
+            categories=[Category.SPAM.value],
+            score=score,
+            findings=[{"filter": filter_name}],
+            trace=trace,
+            actions=[a.model_dump() for a in actions],
+            source=source,
+            status="auto",
+        )
+        if not duplicate:
+            await bump_daily_stat(
+                session,
+                chat=chat,
+                messages=1 if event.type == "message" else 0,
+                incidents=1,
+                category=Category.SPAM.value,
+            )
+            await dispatch_webhooks(
+                session,
+                org_id=chat.org_id,
+                event="incident",
+                payload={
+                    "incident_id": incident.id,
+                    "chat_id": chat.external_id,
+                    "verdict": "block",
+                    "category": Category.SPAM.value,
+                    "score": score,
+                    "action_taken": action_taken,
+                    "source": source,
+                },
+            )
+        response = EventResponse(
+            actions=actions,
+            verdict="block",
+            action="block",
+            incident_id=incident.id,
+            score=score,
+            category=Category.SPAM.value,
+            categories=[Category.SPAM.value],
+            layer="L0",
+            explanation=explanation,
+            trace=trace,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+        await _remember_result(scoped, dedup_key, response)
+        return response
+
+    # Автооткрепление комментариев канала.
+    if message.is_automatic_forward and filters.get("auto_unpin_channel_comments"):
+        actions = [Action(type="unpin", message_id=str(message.id) if message.id else None)]
+        response = EventResponse(
+            actions=actions,
+            verdict="allow",
+            action="allow",
+            layer="L0",
+            explanation="Автооткрепление комментария канала",
+            trace={"L0": {"content_filter": "auto_unpin"}},
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+        await _remember_result(scoped, dedup_key, response)
+        return response
+
+    content_filter_name: str | None = None
+    if filters.get("forwards") and message.is_forwarded:
+        content_filter_name = "forwards"
+    elif filters.get("channel_posts") and message.is_channel_post:
+        content_filter_name = "channel_posts"
+    elif message.sticker_pack is not None and (
+        filters.get("stickers") or message.sticker_pack in (filters.get("sticker_packs") or [])
+    ):
+        content_filter_name = "stickers"
+    elif filters.get("links") and (message.urls or message.has_link):
+        content_filter_name = "links"
+    if content_filter_name:
+        return await block(
+            filter_name=content_filter_name,
+            explanation=f"Фильтр контента: {content_filter_name}",
+            source="content_filter",
+            score=85,
+            trace_l0={"content_filter": content_filter_name},
+            short_text=f"Сообщение удалено: запрещённый контент ({content_filter_name}).",
+        )
+
+    ro_active = bool(settings.lockdown) or (
+        settings.ro_until is not None and settings.ro_until > now
+    )
+    if ro_active:
+        return await block(
+            filter_name="readonly",
+            explanation="Режим тишины (/ro)",
+            source="readonly",
+            score=80,
+            trace_l0={"readonly": True, "lockdown": bool(settings.lockdown)},
+            short_text="Режим тишины: отправка сообщений временно ограничена.",
+        )
+
+    night = _night_mode_active(settings, now)
+    if night:
+        return await block(
+            filter_name="night_mode",
+            explanation="Ночной режим",
+            source="night_mode",
+            score=80,
+            trace_l0={
+                "night_mode": True,
+                "night_start": night.get("start", "23:00"),
+                "night_end": night.get("end", "07:00"),
+            },
+            short_text="Ночной режим: отправка сообщений временно ограничена.",
+        )
+    return None
+
+
 async def handle_event(
     session: AsyncSession,
     event: Event,
@@ -388,8 +614,19 @@ async def handle_event(
     await session.flush()
     await create_initial_policy_version(session, chat, settings)
 
-    if event.type == "join":
+    if event.type in {"join", "chat_member"}:
+        if event.type == "chat_member" and event.member_status not in {
+            None,
+            "member",
+            "restricted",
+        }:
+            return EventResponse(
+                layer="L0",
+                trace={"L0": {"skipped": "chat_member_status", "status": event.member_status}},
+            )
         return await _handle_join(session, chat, settings, event, cache, brand, started)
+    if event.type == "chat_join_request":
+        return await _handle_join_request(session, chat, settings, event, cache, brand, started)
     if event.type == "leave":
         if event.user:
             await _update_activity(
@@ -397,7 +634,7 @@ async def handle_event(
             )
         return EventResponse(layer="L0", trace={"L0": {"leave": True}})
     if event.type == "callback":
-        return await _handle_callback(session, chat, event, brand)
+        return await _handle_callback(session, chat, event, brand, cache=cache)
     if event.type == "command":
         return EventResponse(
             actions=[Action(type="reply", text="Команды обрабатываются через /internal/commands.")],
@@ -441,6 +678,22 @@ async def handle_event(
     cached_result = await scoped.get(dedup_key)
     if isinstance(cached_result, dict):
         return _duplicate_from_cached(cached_result, started)
+
+    filtered = await _l0_message_filter(
+        session,
+        chat=chat,
+        settings=settings,
+        event=event,
+        message=message,
+        user=user,
+        message_id=message_id,
+        revision=revision,
+        started=started,
+        scoped=scoped,
+        dedup_key=dedup_key,
+    )
+    if filtered is not None:
+        return filtered
 
     rate_count: int | None = None
     if event.type == "message":
@@ -932,6 +1185,34 @@ async def handle_event(
     return response
 
 
+async def _external_reputation_for_join(
+    settings: ChatSettings, scoped: Cache, user_id: str
+) -> tuple[dict[str, Any], bool, bool]:
+    fc = {**DEFAULT_FACE_CONTROL, **(settings.face_control or {})}
+    checked = False
+    flagged = False
+    if fc.get("external_check_enabled"):
+        providers = fc.get("external_providers") or ["cas"]
+        lols_key = decrypt_secret(settings.lols_api_key_enc) if settings.lols_api_key_enc else None
+        result = await check_external_reputation(
+            scoped, user_id, list(providers), lols_api_key=lols_key or None
+        )
+        checked = bool(result.get("checked"))
+        flagged = bool(result.get("flagged"))
+    return fc, checked, flagged
+
+
+def _risk_trace(risk: RiskAssessment) -> dict[str, Any]:
+    return {
+        "risk_score": risk.score,
+        "risk_band": risk.band,
+        "risk_factors": list(risk.factors),
+        "account_age_days": risk.age_days,
+        "external_checked": risk.external_checked,
+        "external_flagged": risk.external_flagged,
+    }
+
+
 async def _handle_join(
     session: AsyncSession,
     chat: Chat,
@@ -943,43 +1224,146 @@ async def _handle_join(
 ) -> EventResponse:
     if event.user is None:
         return EventResponse(layer="L0")
+    scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
+    join_seen_key = f"join_seen:{event.user.id}"
+    if await scoped.get(join_seen_key):
+        return EventResponse(
+            layer="L0",
+            trace={"L0": {"duplicate_join": True}},
+        )
+    await scoped.set(join_seen_key, True, 60)
+
     await _update_activity(session, chat, event.user.id, event.user.username, is_message=False)
-    actions: list[Action] = []
+    now = datetime.now(UTC)
+    fc, external_checked, external_flagged = await _external_reputation_for_join(
+        settings, scoped, str(event.user.id)
+    )
+    risk = assess_join_risk(
+        event.user,
+        face_control=fc,
+        via_chat_folder_invite_link=event.via_chat_folder_invite_link,
+        external_checked=external_checked,
+        external_flagged=external_flagged,
+        now=now,
+    )
+    audience_event = await record_audience_event(
+        session,
+        chat,
+        event.user,
+        event.type,
+        invite_link=event.invite_link,
+        via_folder=event.via_chat_folder_invite_link,
+        risk_score=risk.score,
+        risk_factors=risk.factors,
+        status="joined",
+        now=now,
+    )
+
     if settings.lockdown:
-        actions.append(
+        actions = [
             Action(
                 type="ban",
                 user_id=event.user.id,
                 text="Режим атаки: вход новых участников запрещён.",
-            )
-        )
-        actions.append(
+            ),
             Action(
                 type="notify",
                 text=f"🛡️ Режим атаки: {event.user.username or event.user.id} удалён при входе.",
-            )
-        )
+            ),
+        ]
+        audience_event.status = "blocked"
+        await session.flush()
         return EventResponse(
             actions=actions,
             verdict="block",
             action="block",
             layer="L0",
             explanation="Режим атаки (lockdown)",
-            trace={"L0": {"lockdown": True}},
+            trace={"L0": {"lockdown": True, **_risk_trace(risk)}},
             latency_ms=int((time.perf_counter() - started) * 1000),
         )
+
+    night = _night_mode_active(settings, now)
+    if night and bool(night.get("restrict_new", True)):
+        actions = [
+            Action(
+                type="kick",
+                user_id=event.user.id,
+                text="Ночной режим: вход новых участников ограничен.",
+            ),
+            Action(
+                type="notify",
+                text=f"🌙 Ночной режим: {event.user.username or event.user.id} удалён при входе.",
+            ),
+        ]
+        audience_event.status = "blocked"
+        await session.flush()
+        return EventResponse(
+            actions=actions,
+            verdict="block",
+            action="block",
+            layer="L0",
+            explanation="Ночной режим: вход ограничен",
+            trace={
+                "L0": {
+                    "night_mode": True,
+                    "restrict_new": True,
+                    **_risk_trace(risk),
+                }
+            },
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+
+    if await scoped.get("antiraid:active"):
+        actions = [
+            Action(
+                type="kick",
+                user_id=event.user.id,
+                text="Анти-рейд: вход новых участников временно ограничен.",
+            ),
+            Action(
+                type="notify",
+                text=f"🚨 Анти-рейд активен: {event.user.username or event.user.id} удалён при входе.",
+            ),
+        ]
+        audience_event.status = "blocked"
+        await session.flush()
+        return EventResponse(
+            actions=actions,
+            verdict="block",
+            action="block",
+            layer="L0",
+            explanation="Анти-рейд активен",
+            trace={"L0": {"antiraid": True, "antiraid_active": True, **_risk_trace(risk)}},
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+
     antiraid = settings.antiraid or {}
     if antiraid.get("enabled", True):
-        scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
         joins = await scoped.incr("joins", 60)
-        if joins >= int(antiraid.get("joins_per_minute", 10)):
-            actions.append(
+        threshold = int(antiraid.get("joins_per_minute", 10) or 10)
+        if joins >= threshold:
+            protection_ttl = int(antiraid.get("protection_ttl_seconds", 300) or 300)
+            await scoped.set("antiraid:active", True, protection_ttl)
+            actions = [
                 Action(
                     type="restrict_chat",
                     params={"raid": True, "lockdown": True},
                     text=f"🚨 Обнаружен рейд ({joins} входов/мин). Новые участники временно не могут писать.",
-                )
-            )
+                ),
+                Action(
+                    type="notify",
+                    text=f"🚨 Рейд в чате {chat.title or chat.external_id}: {joins} входов за минуту.",
+                ),
+            ]
+            trace = {
+                "L0": {
+                    "joins_per_minute": joins,
+                    "antiraid": True,
+                    "threshold": threshold,
+                    **_risk_trace(risk),
+                }
+            }
             incident = await create_incident(
                 session,
                 org_id=chat.org_id,
@@ -997,7 +1381,7 @@ async def _handle_join(
                 categories=[Category.SPAM.value],
                 score=95,
                 findings=[],
-                trace={"L0": {"joins_per_minute": joins}},
+                trace=trace,
                 actions=[a.model_dump() for a in actions],
                 source="raid",
                 status="auto",
@@ -1009,6 +1393,8 @@ async def _handle_join(
                 event="raid",
                 payload={"incident_id": incident.id, "joins": joins, "chat_id": chat.external_id},
             )
+            audience_event.status = "raid"
+            await session.flush()
             return EventResponse(
                 actions=actions,
                 verdict="block",
@@ -1019,9 +1405,145 @@ async def _handle_join(
                 categories=[Category.SPAM.value],
                 layer="L0",
                 explanation="Рейд: всплеск вступлений",
-                trace={"L0": {"joins_per_minute": joins}},
+                trace=trace,
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
+
+    if fc.get("enabled", True):
+        folder_blocked = bool(event.via_chat_folder_invite_link) and bool(
+            fc.get("block_folder_invites", True)
+        )
+        if risk.band == "high" or folder_blocked:
+            actions = [
+                Action(
+                    type="kick",
+                    user_id=event.user.id,
+                    text="Face control: высокий риск входа.",
+                ),
+                Action(
+                    type="notify",
+                    text=f"🛡️ Face control: {event.user.username or event.user.id} "
+                    f"отклонён при входе (риск {risk.score}).",
+                ),
+            ]
+            trace = {"L0": {"face_control": True, "blocked": True, **_risk_trace(risk)}}
+            incident = await create_incident(
+                session,
+                org_id=chat.org_id,
+                chat_id=chat.id,
+                platform=chat.platform,
+                external_chat_id=chat.external_id,
+                message_id=None,
+                message_revision=None,
+                platform_user_id=event.user.id,
+                username=event.user.username,
+                text="",
+                verdict="block",
+                action_taken="kick",
+                category=Category.SPAM.value,
+                categories=[Category.SPAM.value],
+                score=risk.score,
+                findings=[{"filter": "face_control", "factors": risk.factors}],
+                trace=trace,
+                actions=[a.model_dump() for a in actions],
+                source="face_control",
+                status="auto",
+            )
+            await session.flush()
+            await dispatch_webhooks(
+                session,
+                org_id=chat.org_id,
+                event="incident",
+                payload={
+                    "incident_id": incident.id,
+                    "chat_id": chat.external_id,
+                    "verdict": "block",
+                    "source": "face_control",
+                    "risk_score": risk.score,
+                },
+            )
+            audience_event.status = "blocked"
+            await session.flush()
+            return EventResponse(
+                actions=actions,
+                verdict="block",
+                action="block",
+                incident_id=incident.id,
+                score=risk.score,
+                category=Category.SPAM.value,
+                categories=[Category.SPAM.value],
+                layer="L0",
+                explanation="Face control: высокий риск входа",
+                trace=trace,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+            )
+        if risk.band == "medium" and fc.get("captcha_enabled", True):
+            try:
+                timeout = max(1, int(fc.get("captcha_timeout_seconds", 120) or 120))
+            except (TypeError, ValueError):
+                timeout = 120
+            raw_token = secrets.token_urlsafe(24)
+            challenge = CaptchaChallenge(
+                org_id=chat.org_id,
+                chat_id=chat.id,
+                platform=chat.platform,
+                platform_user_id=str(event.user.id),
+                username=event.user.username,
+                token_hash=hash_token(raw_token),
+                risk_score=risk.score,
+                status="pending",
+                expires_at=now + timedelta(seconds=timeout),
+                created_at=now,
+            )
+            session.add(challenge)
+            await session.flush()
+            minutes = max(1, math.ceil(timeout / 60))
+            actions = [
+                Action(
+                    type="mute",
+                    user_id=event.user.id,
+                    duration_minutes=minutes,
+                    params={"mode": "all", "captcha": True},
+                ),
+                Action(
+                    type="reply",
+                    text="Подтвердите, что вы человек: нажмите кнопку ниже.",
+                    params={
+                        "reply_markup": {
+                            "inline_keyboard": [
+                                [
+                                    {
+                                        "text": "✅ Подтвердить",
+                                        "callback_data": f"captcha:{raw_token}",
+                                    }
+                                ]
+                            ]
+                        },
+                        "captcha": True,
+                    },
+                ),
+            ]
+            audience_event.status = "captcha"
+            await session.flush()
+            trace = {
+                "L0": {
+                    "captcha_required": True,
+                    "challenge_id": challenge.id,
+                    **_risk_trace(risk),
+                }
+            }
+            return EventResponse(
+                actions=actions,
+                verdict="allow",
+                action="allow",
+                layer="L0",
+                explanation="Требуется подтверждение captcha",
+                score=risk.score,
+                trace=trace,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+            )
+
+    actions: list[Action] = []
     if settings.welcome_text:
         text = settings.welcome_text.replace(
             "{name}", event.user.name or event.user.username or "друг"
@@ -1031,6 +1553,126 @@ async def _handle_join(
         actions=actions,
         layer="L0",
         explanation="Приветствие",
+        trace={
+            "L0": {
+                "face_control": bool(fc.get("enabled", True)),
+                **_risk_trace(risk),
+            }
+        },
+        latency_ms=int((time.perf_counter() - started) * 1000),
+    )
+
+
+async def _handle_join_request(
+    session: AsyncSession,
+    chat: Chat,
+    settings: ChatSettings,
+    event: Event,
+    cache: Cache,
+    brand: str,
+    started: float,
+) -> EventResponse:
+    if event.user is None:
+        return EventResponse(layer="L0")
+    scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
+    now = datetime.now(UTC)
+    fc, external_checked, external_flagged = await _external_reputation_for_join(
+        settings, scoped, str(event.user.id)
+    )
+    risk = assess_join_risk(
+        event.user,
+        face_control=fc,
+        via_chat_folder_invite_link=event.via_chat_folder_invite_link,
+        external_checked=external_checked,
+        external_flagged=external_flagged,
+        now=now,
+    )
+    night = _night_mode_active(settings, now)
+    if night and bool(night.get("restrict_new", True)):
+        join_cfg = {**DEFAULT_JOIN_REQUESTS, **(settings.join_requests or {})}
+        mode = str(join_cfg.get("mode", "auto") or "auto")
+        request = JoinRequest(
+            org_id=chat.org_id,
+            chat_id=chat.id,
+            platform=chat.platform,
+            platform_user_id=str(event.user.id),
+            username=event.user.username,
+            invite_link=event.invite_link,
+            risk_score=risk.score,
+            risk_factors=risk.factors,
+            status="rejected",
+            mode=mode,
+            created_at=now,
+            decided_at=now,
+            expires_at=now + timedelta(hours=48),
+        )
+        session.add(request)
+        await session.flush()
+        await record_audience_event(
+            session,
+            chat,
+            event.user,
+            "join_request",
+            invite_link=event.invite_link,
+            via_folder=event.via_chat_folder_invite_link,
+            risk_score=risk.score,
+            risk_factors=risk.factors,
+            status="rejected",
+            now=now,
+        )
+        actions = [
+            Action(
+                type="decline_join_request",
+                user_id=str(event.user.id),
+                params={"invite_link": event.invite_link, "night_mode": True},
+            )
+        ]
+        return EventResponse(
+            actions=actions,
+            verdict="block",
+            action="block",
+            layer="L0",
+            score=risk.score,
+            explanation="Ночной режим: заявка отклонена",
+            trace={
+                "L0": {
+                    "night_mode": True,
+                    "join_request": True,
+                    "request_id": request.id,
+                    "status": request.status,
+                    "mode": mode,
+                    **_risk_trace(risk),
+                }
+            },
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+
+    decision = await create_join_request(session, chat, settings, event, risk, cache)
+    request = decision.request
+    status = request.status
+    if status == "rejected":
+        verdict = "block"
+    elif status in {"pending", "delayed"}:
+        verdict = "review"
+    else:
+        verdict = "allow"
+    trace = {
+        "L0": {
+            "join_request": True,
+            "request_id": request.id,
+            "status": status,
+            "mode": request.mode,
+            **_risk_trace(risk),
+        }
+    }
+    return EventResponse(
+        actions=decision.actions,
+        verdict=verdict,
+        action=verdict,
+        layer="L0",
+        score=risk.score,
+        explanation=f"Заявка на вход: {status}",
+        trace=trace,
         latency_ms=int((time.perf_counter() - started) * 1000),
     )
 
@@ -1040,10 +1682,196 @@ async def _handle_callback(
     chat: Chat,
     event: Event,
     brand: str,
+    cache: Cache | None = None,
 ) -> EventResponse:
     if event.callback is None:
         return EventResponse(layer="L0")
-    parts = event.callback.data.split(":")
+    cache = cache or get_cache()
+    data = event.callback.data
+    parts = data.split(":")
+
+    if parts and parts[0] == "captcha":
+        raw_token = data.split(":", 1)[1] if ":" in data else ""
+        stmt = (
+            select(CaptchaChallenge)
+            .where(
+                CaptchaChallenge.token_hash == hash_token(raw_token),
+                CaptchaChallenge.org_id == chat.org_id,
+                CaptchaChallenge.chat_id == chat.id,
+            )
+            .with_for_update()
+        )
+        challenge = (await session.execute(stmt)).scalar_one_or_none()
+        if challenge is None:
+            return EventResponse(
+                layer="L0",
+                actions=[Action(type="answer_callback", text="Проверка не найдена")],
+            )
+        if challenge.status != "pending":
+            return EventResponse(
+                layer="L0",
+                actions=[Action(type="answer_callback", text="Проверка уже обработана")],
+            )
+        if event.user is None or str(event.user.id) != str(challenge.platform_user_id):
+            return EventResponse(
+                layer="L0",
+                actions=[Action(type="answer_callback", text="Кнопка не для вас")],
+            )
+        now = datetime.now(UTC)
+        user_ref = {"id": challenge.platform_user_id, "username": challenge.username}
+        if challenge.expires_at <= now:
+            challenge.status = "expired"
+            challenge.resolved_at = now
+            await record_audience_event(
+                session,
+                chat,
+                user_ref,
+                "captcha",
+                risk_score=challenge.risk_score,
+                risk_factors=["captcha_expired"],
+                status="captcha_failed",
+                now=now,
+            )
+            await session.flush()
+            return EventResponse(
+                layer="L0",
+                verdict="block",
+                action="block",
+                actions=[
+                    Action(type="answer_callback", text="Время истекло"),
+                    Action(
+                        type="kick",
+                        user_id=str(challenge.platform_user_id),
+                        text="Проверка не пройдена",
+                    ),
+                ],
+            )
+        challenge.status = "passed"
+        challenge.resolved_at = now
+        await record_audience_event(
+            session,
+            chat,
+            user_ref,
+            "captcha",
+            risk_score=challenge.risk_score,
+            risk_factors=["captcha_passed"],
+            status="captcha_passed",
+            now=now,
+        )
+        await session.flush()
+        return EventResponse(
+            layer="L0",
+            verdict="allow",
+            action="allow",
+            actions=[
+                Action(type="answer_callback", text="Проверка пройдена"),
+                Action(type="unmute", user_id=str(challenge.platform_user_id)),
+                Action(type="reply", text="✅ Проверка пройдена"),
+            ],
+        )
+
+    if len(parts) == 4 and parts[0] == "confirm" and parts[1] == "wipe":
+        token = parts[2]
+        decision = parts[3]
+        scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
+        org_scoped = cache.scope(org_id=chat.org_id)
+        payload = await scoped.get(f"confirm:wipe:{token}")
+        used_scoped = scoped
+        if not isinstance(payload, dict):
+            payload = await org_scoped.get(f"confirm:wipe:{token}")
+            used_scoped = org_scoped
+        if not isinstance(payload, dict):
+            return EventResponse(
+                layer="L0",
+                actions=[Action(type="answer_callback", text="Подтверждение устарело")],
+            )
+        if event.user is None or str(event.user.id) != str(payload.get("requester_id")):
+            return EventResponse(
+                layer="L0",
+                actions=[Action(type="answer_callback", text="Кнопка не для вас")],
+            )
+        await used_scoped.delete(f"confirm:wipe:{token}")
+        await scoped.delete(f"confirm:wipe:{token}")
+        await org_scoped.delete(f"confirm:wipe:{token}")
+        if decision == "no":
+            return EventResponse(
+                layer="L0",
+                actions=[
+                    Action(type="answer_callback", text="Отменено"),
+                    Action(type="reply", text="Действие отменено"),
+                ],
+            )
+        if decision != "yes":
+            return EventResponse(
+                layer="L0",
+                actions=[Action(type="answer_callback", text="Подтверждение устарело")],
+            )
+        target_id = str(payload.get("target_id"))
+        try:
+            count = int(payload.get("count", 20))
+        except (TypeError, ValueError):
+            count = 20
+        count = max(1, min(100, count))
+        raw_msgs = await scoped.get_list(f"msgs:{target_id}")
+        if not raw_msgs:
+            raw_msgs = await org_scoped.get_list(f"msgs:{target_id}")
+        ids: list[Any] = []
+        for item in raw_msgs[-count:]:
+            if isinstance(item, dict) and item.get("id") is not None:
+                ids.append(item["id"])
+        if not ids:
+            return EventResponse(
+                layer="L0",
+                actions=[
+                    Action(type="answer_callback", text="Нет доступных сообщений в кэше"),
+                    Action(type="reply", text="Нет доступных сообщений в кэше"),
+                ],
+            )
+        delete_params = {
+            "message_ids": ids,
+            "user_id": target_id,
+            "count": len(ids),
+            "confirmed": True,
+        }
+        actions = [
+            Action(type="answer_callback", text="Подтверждено"),
+            Action(type="delete_range", params=delete_params),
+            Action(type="reply", text=f"Удалено сообщений: {len(ids)}"),
+        ]
+        await enqueue_action(
+            session,
+            org_id=chat.org_id,
+            chat=chat,
+            action_type="delete_range",
+            action_payload={
+                "type": "delete_range",
+                "user_id": target_id,
+                "params": delete_params,
+            },
+            chat_external_id=chat.external_id,
+            verdict={
+                "source": "wipe_confirmed",
+                "target_user_id": target_id,
+                "requester_id": payload.get("requester_id"),
+            },
+            attempt_extra={"source": "wipe_confirmed"},
+        )
+        await audit(
+            session,
+            org_id=chat.org_id,
+            actor_user_id=None,
+            actor_type="bot",
+            action="command.wipe_confirmed",
+            details={
+                "chat_id": chat.id,
+                "target_id": target_id,
+                "count": len(ids),
+                "requester_id": payload.get("requester_id"),
+            },
+        )
+        await session.flush()
+        return EventResponse(actions=actions, layer="L0", verdict="allow", action="allow")
+
     if len(parts) != 3 or parts[0] != "review":
         return EventResponse(
             layer="L0", actions=[Action(type="answer_callback", text="Кнопка устарела")]

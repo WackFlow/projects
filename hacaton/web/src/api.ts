@@ -8,7 +8,20 @@ import type {
 } from "./api-types";
 import { BRAND_NAME, FALLBACK_BOT_USERNAMES } from "./brand";
 import type {
+  AudienceResponse,
+  BulkRequestPayload,
+  BulkRequestPreviewResponse,
+  BulkRequestResult,
+  DownloadedFile,
+  JoinRequestsResponse,
+  LLMResponse,
   OrganizationsResponse,
+  PanelChat,
+  RequestActionResponse,
+  RollbackPayload,
+  RollbackPreviewPayload,
+  RollbackPreviewResponse,
+  RollbackResult,
   TelegramLinkCodeResponse,
   TelegramLinkStatusResponse,
 } from "./panel-types";
@@ -234,4 +247,162 @@ export const ALL_CATEGORIES = ["PHISHING", "RECRUITMENT", "SCAM", "SPAM", "TOXIC
 export function categoryLabel(code: string | null | undefined): string {
   if (!code) return "—";
   return CATEGORY_LABELS[code] ?? code;
+}
+
+// ---------------- Stage 6: Panel helpers ----------------
+
+export async function fetchLlm(): Promise<LLMResponse> {
+  return api<LLMResponse>("/api/panel/llm");
+}
+
+export async function updatePanelChat(
+  chatId: number,
+  payload: Record<string, unknown>,
+): Promise<PanelChat> {
+  return api<PanelChat>(`/api/panel/chats/${chatId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface RequestsQuery {
+  chat_id?: number | null;
+  status?: string;
+  risk_min?: number | null;
+  limit?: number;
+}
+
+export async function fetchRequests(query: RequestsQuery = {}): Promise<JoinRequestsResponse> {
+  const params = new URLSearchParams();
+  if (query.chat_id != null) params.set("chat_id", String(query.chat_id));
+  if (query.status) params.set("status", query.status);
+  if (query.risk_min != null) params.set("risk_min", String(query.risk_min));
+  if (query.limit != null) params.set("limit", String(query.limit));
+  const suffix = params.toString();
+  return api<JoinRequestsResponse>(`/api/panel/requests${suffix ? `?${suffix}` : ""}`);
+}
+
+export async function approveRequest(requestId: number): Promise<RequestActionResponse> {
+  return api<RequestActionResponse>(`/api/panel/requests/${requestId}/approve`, {
+    method: "POST",
+  });
+}
+
+export async function rejectRequest(requestId: number): Promise<RequestActionResponse> {
+  return api<RequestActionResponse>(`/api/panel/requests/${requestId}/reject`, {
+    method: "POST",
+  });
+}
+
+export async function previewBulkRequests(
+  payload: BulkRequestPayload,
+): Promise<BulkRequestPreviewResponse> {
+  return api<BulkRequestPreviewResponse>("/api/panel/requests/bulk-preview", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bulkRequests(
+  payload: BulkRequestPayload & { confirmation_token: string },
+): Promise<BulkRequestResult> {
+  return api<BulkRequestResult>("/api/panel/requests/bulk", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface AudienceQuery {
+  chat_id?: number | null;
+  days?: number;
+  limit?: number;
+}
+
+export async function fetchAudience(query: AudienceQuery = {}): Promise<AudienceResponse> {
+  const params = new URLSearchParams();
+  if (query.chat_id != null) params.set("chat_id", String(query.chat_id));
+  if (query.days != null) params.set("days", String(query.days));
+  if (query.limit != null) params.set("limit", String(query.limit));
+  const suffix = params.toString();
+  return api<AudienceResponse>(`/api/panel/audience${suffix ? `?${suffix}` : ""}`);
+}
+
+export async function rollbackPreview(
+  payload: RollbackPreviewPayload,
+): Promise<RollbackPreviewResponse> {
+  return api<RollbackPreviewResponse>("/api/panel/audience/rollback-preview", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function rollbackAudience(payload: RollbackPayload): Promise<RollbackResult> {
+  return api<RollbackResult>("/api/panel/audience/rollback", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface ExportParams {
+  format: "csv" | "json";
+  kind: "audience" | "incidents";
+  chat_id?: number | null;
+  days?: number;
+}
+
+function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  const utf8 = /filename\*=UTF-8''([^;\n]+)/i.exec(header);
+  if (utf8?.[1]) {
+    try {
+      return decodeURIComponent(utf8[1].trim().replace(/^"|"$/g, ""));
+    } catch {
+      return utf8[1].trim().replace(/^"|"$/g, "");
+    }
+  }
+  const plain = /filename="?([^";\n]+)"?/i.exec(header);
+  return plain?.[1]?.trim() ?? null;
+}
+
+export async function downloadPanelExport(params: ExportParams): Promise<DownloadedFile> {
+  const query = new URLSearchParams();
+  query.set("format", params.format);
+  query.set("kind", params.kind);
+  if (params.chat_id != null) query.set("chat_id", String(params.chat_id));
+  if (params.days != null) query.set("days", String(params.days));
+  const headers: Record<string, string> = {};
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(`${API_BASE}/api/panel/audience/export?${query.toString()}`, {
+    headers,
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { detail: text };
+      }
+    }
+    throw new ApiError(response.status, parseDetail(data, response.status));
+  }
+  const blob = await response.blob();
+  const filename =
+    parseContentDispositionFilename(response.headers.get("Content-Disposition")) ??
+    `${params.kind === "audience" ? "easycontur-audience" : "easycontur-incidents"}.${params.format}`;
+  return { blob, filename };
+}
+
+export async function exportAudienceCsv(chatId: number | null, days: number) {
+  return downloadPanelExport({ format: "csv", kind: "audience", chat_id: chatId, days });
+}
+
+export async function exportIncidentsCsv(chatId: number | null, days: number) {
+  return downloadPanelExport({ format: "csv", kind: "incidents", chat_id: chatId, days });
+}
+
+export async function exportAudienceJson(chatId: number | null, days: number) {
+  return downloadPanelExport({ format: "json", kind: "audience", chat_id: chatId, days });
 }

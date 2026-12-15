@@ -37,6 +37,9 @@ METHODS: dict[str, str] = {
     "unpin": "unpin",
     "answer_callback": "answer_callback",
     "reload_admins": "reload_admins",
+    "approve_join_request": "approve_join_request",
+    "decline_join_request": "decline_join_request",
+    "bot_diag": "bot_diag",
     "kick_new": "kick_new",
     "kick_active": "kick_active",
     "kick_deleted": "kick_deleted",
@@ -101,6 +104,8 @@ async def execute_actions(
         elif action_type == "answer_callback":
             kwargs["text"] = action.get("text") or ""
             kwargs["callback_id"] = params.get("callback_id") or callback_id
+        elif action_type in {"approve_join_request", "decline_join_request"}:
+            kwargs["user_id"] = action.get("user_id") or params.get("user_id")
         elif action_type in {"kick_new", "kick_active"}:
             kwargs["minutes"] = params.get("minutes")
             kwargs["days"] = params.get("days")

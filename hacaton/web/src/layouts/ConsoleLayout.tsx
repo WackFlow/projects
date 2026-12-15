@@ -34,6 +34,8 @@ const NAV_ITEMS: { to: string; label: string }[] = [
   { to: "/app/overview", label: "Обзор" },
   { to: "/app/chats", label: "Чаты" },
   { to: "/app/incidents", label: "Инциденты" },
+  { to: "/app/requests", label: "Заявки" },
+  { to: "/app/audience", label: "Аудитория" },
   { to: "/app/rules", label: "Правила" },
   { to: "/app/llm", label: "LLM-судья" },
   { to: "/app/playground", label: "Playground" },

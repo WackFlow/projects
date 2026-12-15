@@ -18,6 +18,22 @@ from app.services.stats import purge_expired_incidents
 
 logger = logging.getLogger(__name__)
 PURGE_INTERVAL_SECONDS = 300
+MAINTENANCE_INTERVAL_SECONDS = 5
+
+
+async def _maintenance_loop() -> None:
+    from app.services.audience_service import run_maintenance
+
+    while True:
+        await asyncio.sleep(MAINTENANCE_INTERVAL_SECONDS)
+        try:
+            async with get_session_factory()() as session:
+                await run_maintenance(session, get_cache())
+                await session.commit()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Не удалось выполнить обслуживание этапа 6", exc_info=True)
 
 
 async def _retention_purge_loop() -> None:
@@ -38,12 +54,16 @@ async def _retention_purge_loop() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     purge_task = asyncio.create_task(_retention_purge_loop())
+    maintenance_task = asyncio.create_task(_maintenance_loop())
     try:
         yield
     finally:
         purge_task.cancel()
+        maintenance_task.cancel()
         with suppress(asyncio.CancelledError):
             await purge_task
+        with suppress(asyncio.CancelledError):
+            await maintenance_task
         await close_db()
         await get_cache().close()
 

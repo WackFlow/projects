@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 import httpx
+
+from bots.common.actions import ActionResult, execute_actions
+
+logger = logging.getLogger(__name__)
 
 
 class EngineError(RuntimeError):
@@ -83,6 +89,30 @@ class EngineClient:
 
     async def report_action_results(self, items: list[dict[str, Any]]) -> dict[str, Any]:
         return await self._post("/internal/action-results", {"items": items})
+
+    async def get_action_queue(self, limit: int = 20) -> list[dict[str, Any]]:
+        data = await self._get(f"/internal/action-queue?platform=telegram&limit={int(limit)}")
+        items = data.get("items", [])
+        return list(items) if isinstance(items, list) else []
+
+    async def complete_action_queue_item(
+        self,
+        execution_id: int,
+        *,
+        ok: bool,
+        detail: str = "",
+        error_type: str = "",
+        error_code: int | None = None,
+    ) -> dict[str, Any]:
+        return await self._post(
+            f"/internal/action-queue/{execution_id}/result",
+            {
+                "ok": bool(ok),
+                "detail": detail,
+                "error_type": error_type,
+                "error_code": error_code,
+            },
+        )
 
     async def link_chat(
         self,
@@ -245,3 +275,41 @@ class EngineClient:
 
     async def send_event_for_org(self, event: dict[str, Any], org_id: int) -> dict[str, Any]:
         return await self._post(f"/internal/events-for-org?org_id={org_id}", event)
+
+
+async def process_action_queue(client: Any, executor: Any, limit: int = 20) -> int:
+    """Исполняет элементы очереди массовых действий и отмечает результат в движке."""
+    try:
+        items = await client.get_action_queue(limit=limit)
+    except Exception as exc:
+        logger.warning("Не удалось получить очередь действий: %s", exc)
+        return 0
+    processed = 0
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        action = item.get("action")
+        if not isinstance(action, dict):
+            logger.warning("Некорректный элемент очереди действий: %s", item.get("id"))
+            continue
+        try:
+            results = await execute_actions(
+                [action], executor, chat_id=str(item.get("chat_id") or "")
+            )
+            if results:
+                result = results[0]
+            else:
+                result = ActionResult(str(action.get("type", "")), False, "результат не получен")
+            await client.complete_action_queue_item(
+                item["id"],
+                ok=result.ok,
+                detail=result.detail,
+                error_type=result.error_type,
+                error_code=result.error_code,
+            )
+            processed += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Ошибка обработки элемента очереди %s: %s", item.get("id"), exc)
+    return processed

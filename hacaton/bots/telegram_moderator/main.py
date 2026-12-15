@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 from typing import Any
@@ -13,14 +14,18 @@ from aiogram.types import Message
 from bots.common.actions import ActionResult, execute_actions
 from bots.common.commands import ParsedCommand, parse_command, to_command_request
 from bots.common.config import BotSettings, get_bot_settings
-from bots.common.engine_client import EngineClient, EngineError
+from bots.common.engine_client import EngineClient, EngineError, process_action_queue
 from bots.common.telegram import (
     CachedAdminChecker,
     TelegramExecutor,
     admin_rights_report,
+    callback_to_event,
+    chat_to_dict,
+    diagnose_bot_rights,
     is_chat_admin,
     join_events_from_message,
     message_to_event,
+    user_to_dict,
 )
 
 logger = logging.getLogger(__name__)
@@ -31,11 +36,79 @@ MODERATOR_COMMANDS: tuple[str, ...] = (
     "mode",
     "threshold",
     "warn",
+    "unwarn",
+    "warns",
+    "warnlist",
     "mute",
+    "smute",
+    "dmute",
+    "unmute",
+    "mute_media",
+    "mute_inline",
+    "mute_invite",
+    "mute_polls",
     "ban",
+    "sban",
+    "dban",
+    "unban",
+    "pban",
     "kick",
+    "skick",
+    "dkick",
+    "wipe",
+    "ro",
+    "rooff",
+    "wl",
+    "addwl",
+    "delwl",
+    "un",
+    "diag",
+    "report",
+    "pin",
+    "unpin",
     "stats",
     "rules",
+    "raid",
+    "raidoff",
+    "help",
+    "ping",
+    "id",
+    "chat",
+    "status",
+    "lastlog",
+    "me",
+    "kickall",
+    "kickalloff",
+    "kickallnew",
+    "kick_new",
+    "kick_active",
+    "kick_deleted",
+    "autokick",
+    "filter_stop_word",
+    "setlog",
+    "dellog",
+    "testlog",
+    "banlist",
+    "reason",
+    "dm",
+    "purge",
+    "purge_user",
+    "botaddadmin",
+    "botdeladmin",
+    "reload_admins",
+    "welcome",
+    "msg",
+    "on",
+    "off",
+    "topmsg",
+    "statusmsg",
+    "gban",
+    "gunban",
+    "gmute",
+    "gunmute",
+    "gkick",
+    "gmsg",
+    "gpin",
 )
 
 COMMAND_DESCRIPTIONS: dict[str, str] = {
@@ -44,11 +117,79 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "mode": "Режим модерации",
     "threshold": "Пороги review/block",
     "warn": "Предупреждение",
+    "unwarn": "Снять предупреждение",
+    "warns": "Предупреждения пользователя",
+    "warnlist": "Список предупреждений",
     "mute": "Мут",
+    "smute": "Умный мут",
+    "dmute": "Мут с удалением сообщений",
+    "unmute": "Размут",
+    "mute_media": "Запрет медиа",
+    "mute_inline": "Запрет инлайна",
+    "mute_invite": "Запрет приглашений",
+    "mute_polls": "Запрет опросов",
     "ban": "Бан",
+    "sban": "Умный бан",
+    "dban": "Бан с удалением сообщений",
+    "unban": "Разбан",
+    "pban": "Бан и очистка",
     "kick": "Кик",
+    "skick": "Умный кик",
+    "dkick": "Кик с удалением сообщений",
+    "wipe": "Массовое удаление сообщений",
+    "ro": "Режим только чтения",
+    "rooff": "Выключить режим только чтения",
+    "wl": "Белый список",
+    "addwl": "Добавить в белый список",
+    "delwl": "Удалить из белого списка",
+    "un": "Снять наказания",
+    "diag": "Диагностика прав бота",
+    "report": "Жалоба администраторам",
+    "pin": "Закрепить сообщение",
+    "unpin": "Открепить сообщение",
     "stats": "Статистика чата",
     "rules": "Правила чата",
+    "raid": "Анти-рейд",
+    "raidoff": "Выключить анти-рейд",
+    "help": "Справка",
+    "ping": "Проверка связи",
+    "id": "Показать идентификаторы",
+    "chat": "Информация о чате",
+    "status": "Статус модерации",
+    "lastlog": "Последние события журнала",
+    "me": "Моя статистика",
+    "kickall": "Массовый кик",
+    "kickalloff": "Остановить массовый кик",
+    "kickallnew": "Кик новых участников",
+    "kick_new": "Кик новых участников",
+    "kick_active": "Кик активных участников",
+    "kick_deleted": "Кик удалённых аккаунтов",
+    "autokick": "Автокик неактивных",
+    "filter_stop_word": "Стоп-слова",
+    "setlog": "Настроить журнал",
+    "dellog": "Отключить журнал",
+    "testlog": "Проверить журнал",
+    "banlist": "Список банов",
+    "reason": "Причина наказания",
+    "dm": "Удалить сообщение",
+    "purge": "Очистка сообщений",
+    "purge_user": "Очистка сообщений пользователя",
+    "botaddadmin": "Добавить админа бота",
+    "botdeladmin": "Удалить админа бота",
+    "reload_admins": "Обновить список админов",
+    "welcome": "Приветствие",
+    "msg": "Отправить сообщение",
+    "on": "Включить",
+    "off": "Выключить",
+    "topmsg": "Топ авторов",
+    "statusmsg": "Текст статуса",
+    "gban": "Глобальный бан",
+    "gunban": "Снять глобальный бан",
+    "gmute": "Глобальный мут",
+    "gunmute": "Снять глобальный мут",
+    "gkick": "Глобальный кик",
+    "gmsg": "Глобальное сообщение",
+    "gpin": "Глобальный пин",
 }
 
 LINK_RE = re.compile(r"^/(?:start|link)(?:@\w+)?\s+([A-Za-z0-9_-]{4,32})\s*$")
@@ -64,7 +205,7 @@ def parse_moderator_command(
     bot_username: str | None = None,
     mentions: list[str] | None = None,
 ) -> ParsedCommand | None:
-    """Парсит команду, оставляя только 10 канонических команд Этапа 4."""
+    """Парсит команду, оставляя только разрешённые канонические команды каталога."""
     if not raw_text or not raw_text.strip():
         return None
     parsed = parse_command(
@@ -97,6 +238,23 @@ def _reply_action(text: str, reply_to: Any) -> dict[str, Any]:
         "type": "reply",
         "text": text,
         "params": {"reply_to_message_id": str(reply_to) if reply_to else None},
+    }
+
+
+def _confirmation_markup(command: str, token: str) -> dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": "✅ Подтвердить",
+                    "callback_data": f"confirm:{command}:{token}:yes",
+                },
+                {
+                    "text": "Отмена",
+                    "callback_data": f"confirm:{command}:{token}:no",
+                },
+            ]
+        ]
     }
 
 
@@ -318,11 +476,16 @@ async def _handle_event(
     message: Message | None,
     client: EngineClient,
     executor: TelegramExecutor,
+    *,
+    callback_id: str | None = None,
+    raise_on_error: bool = False,
 ) -> None:
     try:
         response = await client.send_event(event)
     except EngineError as exc:
         logger.warning("Движок недоступен при обработке события: %s", exc)
+        if raise_on_error:
+            raise
         return
     raw_actions = response.get("actions") or []
     if not raw_actions:
@@ -333,7 +496,7 @@ async def _handle_event(
     reply_target = message.message_id if message is not None else message_id
     actions = _attach_reply_target(raw_actions, reply_target)
     incident_id = _coerce_incident_id(response.get("incident_id"))
-    results = await execute_actions(actions, executor, chat_id=chat_id)
+    results = await execute_actions(actions, executor, chat_id=chat_id, callback_id=callback_id)
     verdict = _event_verdict(response, incident_id)
     items = _journal_items(
         chat_id=chat_id,
@@ -387,6 +550,66 @@ async def _handle_command(
     except EngineError as exc:
         await _send_reply(executor, chat_id, f"Ошибка: {exc}", message.message_id)
         return
+    if response.get("requires_confirmation"):
+        token = str(response.get("confirmation_token") or "")
+        text = str(response.get("text") or "Подтвердите действие.")
+        await executor.reply(
+            chat_id=chat_id,
+            text=text,
+            reply_to_message_id=message.message_id,
+            params={"reply_markup": _confirmation_markup(parsed.command, token)},
+        )
+        return
+    message_id_value = str(message.message_id) if message.message_id is not None else None
+    if parsed.command == "diag":
+        if not bool(response.get("ok", True)):
+            diag_error = str(
+                response.get("text")
+                or response.get("error")
+                or "Недостаточно прав для диагностики."
+            )
+            actions = _attach_reply_target(
+                [_reply_action(diag_error, message.message_id)], message.message_id
+            )
+            results = await execute_actions(actions, executor, chat_id=str(chat_id))
+            verdict = _command_verdict(parsed.command, response)
+            items = _journal_items(
+                chat_id=chat_id,
+                incident_id=_coerce_incident_id(response.get("incident_id")),
+                message_id=message_id_value,
+                actions=actions,
+                results=results,
+                verdict=verdict,
+            )
+            await _report_action_results(client, items)
+            return
+        raw_actions = [_action_to_dict(item) for item in response.get("actions") or []]
+        other_actions = [item for item in raw_actions if item.get("type") != "bot_diag"]
+        report_text = await diagnose_bot_rights(getattr(executor, "bot", None), chat_id)
+        diag_ok = not report_text.startswith("Не удалось проверить права бота")
+        prepared_other = _attach_reply_target(other_actions, message.message_id)
+        actions = [{"type": "bot_diag", "params": {}}, *prepared_other]
+        other_results = (
+            await execute_actions(prepared_other, executor, chat_id=str(chat_id))
+            if prepared_other
+            else []
+        )
+        results = [ActionResult("bot_diag", diag_ok, report_text), *other_results]
+        reply_action = _reply_action(report_text, message.message_id)
+        reply_results = await execute_actions([reply_action], executor, chat_id=str(chat_id))
+        actions.append(reply_action)
+        results.extend(reply_results)
+        verdict = _command_verdict(parsed.command, response)
+        items = _journal_items(
+            chat_id=chat_id,
+            incident_id=_coerce_incident_id(response.get("incident_id")),
+            message_id=message_id_value,
+            actions=actions,
+            results=results,
+            verdict=verdict,
+        )
+        await _report_action_results(client, items)
+        return
     raw_actions = response.get("actions") or []
     actions = _attach_reply_target(raw_actions, message.message_id)
     result_text = response.get("text")
@@ -400,7 +623,7 @@ async def _handle_command(
     items = _journal_items(
         chat_id=chat_id,
         incident_id=incident_id,
-        message_id=str(message.message_id) if message.message_id is not None else None,
+        message_id=message_id_value,
         actions=actions,
         results=results,
         verdict=verdict,
@@ -519,8 +742,130 @@ async def on_edited_message(
     await _handle_event(event, message, client, executor)
 
 
+_JOINED_MEMBER_STATUSES = {"member", "restricted"}
+
+
+def _normalize_member_status(value: Any) -> str:
+    return str(value or "").lower().split(".")[-1]
+
+
+def _invite_link_from_update(update: Any, fallback_member: Any = None) -> str | None:
+    invite = getattr(update, "invite_link", None)
+    if invite is not None:
+        value = getattr(invite, "invite_link", invite)
+        if value:
+            return str(value)
+    if fallback_member is not None:
+        value = getattr(fallback_member, "invite_link", None)
+        if value:
+            return str(value)
+    return None
+
+
+async def on_chat_member(
+    update: Any,
+    client: EngineClient,
+    executor: TelegramExecutor,
+    checker: CachedAdminChecker,
+) -> None:
+    chat = getattr(update, "chat", None)
+    new_member = getattr(update, "new_chat_member", None)
+    if chat is None or new_member is None:
+        return
+    new_status = _normalize_member_status(getattr(new_member, "status", ""))
+    if new_status not in _JOINED_MEMBER_STATUSES:
+        return
+    old_member = getattr(update, "old_chat_member", None)
+    if old_member is not None:
+        old_status = _normalize_member_status(getattr(old_member, "status", ""))
+        if old_status in _JOINED_MEMBER_STATUSES:
+            return
+    member_user = getattr(new_member, "user", None)
+    if member_user is None:
+        return
+    user = user_to_dict(member_user)
+    if user is None:
+        return
+    event = {
+        "type": "chat_member",
+        "platform": "telegram",
+        "chat": chat_to_dict(chat),
+        "user": user,
+        "member_status": str(getattr(new_member, "status", "") or ""),
+        "invite_link": _invite_link_from_update(update, new_member),
+        "via_chat_folder_invite_link": bool(getattr(update, "via_chat_folder_invite_link", False)),
+    }
+    await _handle_event(event, None, client, executor)
+
+
+async def on_chat_join_request(
+    update: Any,
+    client: EngineClient,
+    executor: TelegramExecutor,
+) -> None:
+    chat = getattr(update, "chat", None)
+    from_user = getattr(update, "from_user", None)
+    if chat is None or from_user is None:
+        return
+    user = user_to_dict(from_user)
+    if user is None:
+        return
+    event = {
+        "type": "chat_join_request",
+        "platform": "telegram",
+        "chat": chat_to_dict(chat),
+        "user": user,
+        "invite_link": _invite_link_from_update(update),
+        "via_chat_folder_invite_link": bool(getattr(update, "via_chat_folder_invite_link", False)),
+    }
+    await _handle_event(event, None, client, executor)
+
+
+async def on_callback_query(
+    callback: Any,
+    client: EngineClient,
+    executor: TelegramExecutor,
+    checker: CachedAdminChecker,
+) -> None:
+    message = getattr(callback, "message", None)
+    chat = getattr(message, "chat", None) if message is not None else None
+    from_user = getattr(callback, "from_user", None)
+    is_admin = False
+    if checker is not None and chat is not None and from_user is not None:
+        try:
+            is_admin = await checker.is_admin(chat.id, from_user.id)
+        except Exception:
+            is_admin = False
+    event = callback_to_event(callback, is_admin=is_admin)
+    if event is None:
+        answer = getattr(callback, "answer", None)
+        if callable(answer):
+            with contextlib.suppress(Exception):
+                await answer()
+        return
+    callback_id = getattr(callback, "id", None)
+    try:
+        await _handle_event(
+            event,
+            None,
+            client,
+            executor,
+            callback_id=str(callback_id) if callback_id is not None else None,
+            raise_on_error=True,
+        )
+    except EngineError as exc:
+        logger.warning("Ошибка обработки callback: %s", exc)
+        answer = getattr(callback, "answer", None)
+        if callable(answer):
+            with contextlib.suppress(Exception):
+                await answer("Ошибка", show_alert=False)
+
+
 router.message(F.chat.type != "private")(on_message)
 router.edited_message(F.chat.type != "private")(on_edited_message)
+router.chat_member()(on_chat_member)
+router.chat_join_request()(on_chat_join_request)
+router.callback_query()(on_callback_query)
 
 
 async def setup_commands(bot: Bot) -> None:
@@ -544,6 +889,31 @@ def build_dispatcher() -> Dispatcher:
     return dispatcher
 
 
+ALLOWED_UPDATES: list[str] = [
+    "message",
+    "edited_message",
+    "callback_query",
+    "chat_member",
+    "chat_join_request",
+    "my_chat_member",
+]
+
+
+async def _action_queue_worker(
+    client: EngineClient,
+    executor: TelegramExecutor,
+    interval: float = 3.0,
+) -> None:
+    while True:
+        try:
+            await process_action_queue(client, executor)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Ошибка фоновой обработки очереди действий: %s", exc)
+        await asyncio.sleep(interval)
+
+
 async def run() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -561,16 +931,23 @@ async def run() -> None:
     client = EngineClient(settings.engine_base_url, settings.internal_token)
     executor = TelegramExecutor(bot, settings.brand_name)
     checker = CachedAdminChecker(bot)
+    worker_task: asyncio.Task[None] | None = None
     try:
         await setup_commands(bot)
+        worker_task = asyncio.create_task(_action_queue_worker(client, executor))
         await dispatcher.start_polling(
             bot,
+            allowed_updates=ALLOWED_UPDATES,
             client=client,
             settings=settings,
             executor=executor,
             checker=checker,
         )
     finally:
+        if worker_task is not None:
+            worker_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await worker_task
         await client.close()
         await bot.session.close()
 

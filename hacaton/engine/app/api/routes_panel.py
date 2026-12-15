@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,14 +30,20 @@ from app.core.events import CheckRequest, CheckResponse
 from app.core.security import encrypt_secret, hash_token, new_token
 from app.db import get_db
 from app.models.entities import (
+    DEFAULT_CONTENT_FILTERS,
+    DEFAULT_FACE_CONTROL,
+    DEFAULT_JOIN_REQUESTS,
     ActionExecution,
     ApiKey,
+    AudienceEvent,
     AuditLog,
     AuthToken,
     BlacklistEntry,
     Chat,
     ChatDailyStat,
+    ChatSettings,
     Incident,
+    JoinRequest,
     Membership,
     Organization,
     Strike,
@@ -42,6 +51,15 @@ from app.models.entities import (
     User,
     UserActivity,
     Webhook,
+)
+from app.services.audience_service import (
+    EXPORT_FIELDS,
+    EXPORT_NOTE,
+    ConfirmationError,
+    enqueue_action,
+    export_rows,
+    rollback_apply,
+    rollback_preview,
 )
 from app.services.auth_service import (
     consume_token,
@@ -543,6 +561,11 @@ def _chat_dict(chat: Chat) -> dict[str, Any]:
             "admins": st.admins,
             "whitelist": st.whitelist,
             "lockdown": st.lockdown,
+            "content_filters": st.content_filters,
+            "face_control": st.face_control,
+            "join_requests": st.join_requests,
+            "lols_api_key_configured": bool(st.lols_api_key_enc),
+            "ro_until": st.ro_until.isoformat() if st.ro_until else None,
         },
     }
 
@@ -581,6 +604,110 @@ class ChatPatch(BaseModel):
     log_chat_id: str | None = None
     network_id: int | None = None
     settings: dict[str, Any] = Field(default_factory=dict)
+    lols_api_key: str | None = None
+    clear_lols_api_key: bool | None = None
+
+
+def _validate_content_filters(value: Any, current: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=400, detail="content_filters: нужен объект")
+    merged = {
+        **DEFAULT_CONTENT_FILTERS,
+        **current,
+        "sticker_packs": list((current or {}).get("sticker_packs") or []),
+    }
+    bool_keys = {
+        "forwards",
+        "channel_posts",
+        "stickers",
+        "links",
+        "auto_unpin_channel_comments",
+    }
+    for key, item in value.items():
+        if key in bool_keys:
+            if not isinstance(item, bool):
+                raise HTTPException(status_code=400, detail=f"content_filters.{key}: bool")
+            merged[key] = item
+        elif key == "sticker_packs":
+            if not isinstance(item, list) or any(not isinstance(pack, str) for pack in item):
+                raise HTTPException(
+                    status_code=400, detail="content_filters.sticker_packs: список строк"
+                )
+            merged["sticker_packs"] = [pack[:120] for pack in item][:100]
+        else:
+            raise HTTPException(status_code=400, detail=f"content_filters: неизвестный ключ {key}")
+    return merged
+
+
+def _validate_face_control(value: Any, current: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=400, detail="face_control: нужен объект")
+    merged = {
+        **DEFAULT_FACE_CONTROL,
+        **current,
+        "external_providers": list((current or {}).get("external_providers") or ["cas"]),
+    }
+    bool_keys = {
+        "enabled",
+        "captcha_enabled",
+        "block_folder_invites",
+        "external_check_enabled",
+    }
+    for key, item in value.items():
+        if key == "lols_api_key":
+            continue
+        if key in bool_keys:
+            if not isinstance(item, bool):
+                raise HTTPException(status_code=400, detail=f"face_control.{key}: bool")
+            merged[key] = item
+        elif key in {"medium_threshold", "high_threshold"}:
+            if not isinstance(item, int) or isinstance(item, bool) or not 0 <= item <= 100:
+                raise HTTPException(status_code=400, detail=f"face_control.{key}: 0..100")
+            merged[key] = item
+        elif key == "captcha_timeout_seconds":
+            if not isinstance(item, int) or isinstance(item, bool) or not 15 <= item <= 900:
+                raise HTTPException(
+                    status_code=400, detail="face_control.captcha_timeout_seconds: 15..900"
+                )
+            merged[key] = item
+        elif key == "external_providers":
+            if not isinstance(item, list) or any(not isinstance(p, str) for p in item):
+                raise HTTPException(
+                    status_code=400, detail="face_control.external_providers: список строк"
+                )
+            allowed_providers = {"cas", "lols"}
+            providers = [p.strip().lower() for p in item if p.strip()]
+            if any(p not in allowed_providers for p in providers):
+                raise HTTPException(status_code=400, detail="external_providers: cas или lols")
+            merged["external_providers"] = providers
+        else:
+            raise HTTPException(status_code=400, detail=f"face_control: неизвестный ключ {key}")
+    if int(merged["medium_threshold"]) > int(merged["high_threshold"]):
+        raise HTTPException(
+            status_code=400,
+            detail="face_control.medium_threshold не может быть больше high_threshold",
+        )
+    return merged
+
+
+def _validate_join_requests(value: Any, current: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=400, detail="join_requests: нужен объект")
+    merged = {**DEFAULT_JOIN_REQUESTS, **current}
+    for key, item in value.items():
+        if key == "mode":
+            if item not in {"auto", "delayed", "manual"}:
+                raise HTTPException(
+                    status_code=400, detail="join_requests.mode: auto/delayed/manual"
+                )
+            merged["mode"] = item
+        elif key == "delay_minutes":
+            if not isinstance(item, int) or isinstance(item, bool) or not 0 <= item <= 1440:
+                raise HTTPException(status_code=400, detail="join_requests.delay_minutes: 0..1440")
+            merged["delay_minutes"] = item
+        else:
+            raise HTTPException(status_code=400, detail=f"join_requests: неизвестный ключ {key}")
+    return merged
 
 
 @router.patch("/chats/{chat_id}")
@@ -591,6 +718,8 @@ async def patch_chat(
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     chat = await _owned_chat(session, ctx, chat_id)
+    if ctx.org is not None and ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может изменять чаты")
     st = ensure_settings(chat)
     if payload.title is not None:
         chat.title = payload.title[:300]
@@ -604,6 +733,13 @@ async def patch_chat(
         chat.log_chat_id = payload.log_chat_id or None
     if payload.network_id is not None:
         chat.network_id = payload.network_id or None
+    if payload.lols_api_key is not None:
+        key_value = payload.lols_api_key.strip()
+        st.lols_api_key_enc = encrypt_secret(key_value) if key_value else ""
+        policy_changed = True
+    if payload.clear_lols_api_key:
+        st.lols_api_key_enc = ""
+        policy_changed = True
     allowed = {
         "review_threshold",
         "block_threshold",
@@ -618,8 +754,22 @@ async def patch_chat(
         "admins",
         "whitelist",
         "lockdown",
+        "content_filters",
+        "face_control",
+        "join_requests",
     }
     for key, value in payload.settings.items():
+        if key == "lols_api_key":
+            if isinstance(value, str):
+                key_value = value.strip()
+                st.lols_api_key_enc = encrypt_secret(key_value) if key_value else ""
+                policy_changed = True
+            continue
+        if key == "clear_lols_api_key":
+            if value:
+                st.lols_api_key_enc = ""
+                policy_changed = True
+            continue
         if key not in allowed:
             continue
         if key in {"review_threshold", "block_threshold"} and (
@@ -628,6 +778,12 @@ async def patch_chat(
             raise HTTPException(status_code=400, detail=f"{key}: нужно число 0..100")
         if key == "custom_rules_text" and isinstance(value, str) and len(value) > 4000:
             raise HTTPException(status_code=400, detail="Слишком длинные правила")
+        if key == "content_filters":
+            value = _validate_content_filters(value, dict(st.content_filters or {}))
+        elif key == "face_control":
+            value = _validate_face_control(value, dict(st.face_control or {}))
+        elif key == "join_requests":
+            value = _validate_join_requests(value, dict(st.join_requests or {}))
         setattr(st, key, value)
         policy_changed = True
     if st.review_threshold > st.block_threshold:
@@ -636,15 +792,613 @@ async def patch_chat(
         )
     if policy_changed:
         await bump_policy_version(session, chat, st, created_by_user_id=ctx.user.id)
+    audit_fields = sorted(key for key in payload.settings if key not in {"lols_api_key"})
     await audit(
         session,
         org_id=ctx.org.id if ctx.org else None,
         actor_user_id=ctx.user.id,
         action="chat.update",
-        details={"chat_id": chat.id, "fields": sorted(payload.settings.keys())},
+        details={"chat_id": chat.id, "fields": audit_fields},
     )
     await session.commit()
     return _chat_dict(chat)
+
+
+# ---------------- Заявки на вход, аудитория, массовые операции ----------------
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+@router.get("/requests")
+async def list_panel_requests(
+    chat_id: int | None = None,
+    status: str | None = None,
+    risk_min: int | None = None,
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    selected_chat: Chat | None = None
+    if chat_id is not None:
+        selected_chat = await _owned_chat(session, ctx, chat_id)
+    filters = [JoinRequest.org_id == ctx.org.id]
+    if chat_id is not None:
+        filters.append(JoinRequest.chat_id == chat_id)
+    if status:
+        filters.append(JoinRequest.status == status)
+    if risk_min is not None:
+        filters.append(JoinRequest.risk_score >= risk_min)
+    total = int(
+        (
+            await session.execute(select(func.count()).select_from(JoinRequest).where(*filters))
+        ).scalar_one()
+    )
+    rows = list(
+        (
+            await session.execute(
+                select(JoinRequest, Chat)
+                .join(Chat, Chat.id == JoinRequest.chat_id)
+                .where(*filters)
+                .order_by(JoinRequest.id.desc())
+                .limit(limit)
+                .offset(offset)
+            )
+        ).all()
+    )
+    items = [
+        {
+            "id": request.id,
+            "chat_id": request.chat_id,
+            "external_chat_id": chat.external_id,
+            "platform": request.platform,
+            "user_id": request.platform_user_id,
+            "username": request.username,
+            "invite_link": request.invite_link,
+            "risk_score": request.risk_score,
+            "risk_factors": request.risk_factors,
+            "status": request.status,
+            "mode": request.mode,
+            "created_at": _iso(request.created_at),
+            "available_at": _iso(request.available_at),
+            "decided_at": _iso(request.decided_at),
+            "expires_at": _iso(request.expires_at),
+        }
+        for request, chat in rows
+    ]
+    payload: dict[str, Any] = {"items": items, "total": total}
+    if selected_chat is not None:
+        st = ensure_settings(selected_chat)
+        join_cfg = {**DEFAULT_JOIN_REQUESTS, **(st.join_requests or {})}
+        fc = {**DEFAULT_FACE_CONTROL, **(st.face_control or {})}
+        payload["settings"] = {
+            "mode": join_cfg.get("mode", "auto"),
+            "delay_minutes": join_cfg.get("delay_minutes", 5),
+            "medium_threshold": fc.get("medium_threshold", 40),
+            "high_threshold": fc.get("high_threshold", 70),
+        }
+    return payload
+
+
+async def _org_join_request(
+    session: AsyncSession, ctx: AuthContext, request_id: int
+) -> JoinRequest:
+    assert ctx.org is not None
+    request = await session.get(JoinRequest, request_id)
+    if request is None or request.org_id != ctx.org.id:
+        raise HTTPException(status_code=404, detail="Заявка не найдена")
+    return request
+
+
+async def _decide_request(
+    session: AsyncSession,
+    ctx: AuthContext,
+    request_id: int,
+    *,
+    approve: bool,
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может обрабатывать заявки")
+    request = await _org_join_request(session, ctx, request_id)
+    chat = await session.get(Chat, request.chat_id)
+    if chat is None or chat.org_id != ctx.org.id:
+        raise HTTPException(status_code=404, detail="Чат не найден")
+    now = datetime.now(UTC)
+    request.status = "approved" if approve else "rejected"
+    request.decided_at = now
+    action_type = "approve_join_request" if approve else "decline_join_request"
+    execution = await enqueue_action(
+        session,
+        org_id=ctx.org.id,
+        chat=chat,
+        action_type=action_type,
+        action_payload={
+            "type": action_type,
+            "user_id": request.platform_user_id,
+            "params": {"request_id": request.id},
+        },
+        chat_external_id=chat.external_id,
+        verdict={
+            "source": "panel_request",
+            "request_id": request.id,
+            "actor_user_id": ctx.user.id,
+            "risk_score": request.risk_score,
+        },
+        attempt_extra={"request_id": request.id},
+    )
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="join_request.approve" if approve else "join_request.reject",
+        details={"request_id": request.id, "execution_id": execution.id},
+    )
+    await session.commit()
+    return {
+        "ok": True,
+        "id": request.id,
+        "status": request.status,
+        "execution_id": execution.id,
+    }
+
+
+@router.post("/requests/{request_id}/approve")
+async def approve_panel_request(
+    request_id: int,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await _decide_request(session, ctx, request_id, approve=True)
+
+
+@router.post("/requests/{request_id}/reject")
+async def reject_panel_request(
+    request_id: int,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await _decide_request(session, ctx, request_id, approve=False)
+
+
+class BulkRequestsPreview(BaseModel):
+    action: str
+    chat_id: int | None = None
+    request_ids: list[int] = Field(default_factory=list)
+    invite_link: str | None = None
+
+
+class BulkRequestsApply(BaseModel):
+    action: str
+    chat_id: int | None = None
+    request_ids: list[int] = Field(default_factory=list)
+    invite_link: str | None = None
+    confirmation_token: str = ""
+
+
+async def _bulk_select_requests(
+    session: AsyncSession,
+    *,
+    org_id: int,
+    action: str,
+    chat_id: int | None,
+    request_ids: list[int],
+    invite_link: str | None,
+    medium_threshold: int,
+) -> list[JoinRequest]:
+    filters = [
+        JoinRequest.org_id == org_id,
+        JoinRequest.status.in_(("pending", "delayed")),
+    ]
+    if chat_id is not None:
+        filters.append(JoinRequest.chat_id == chat_id)
+    if action == "approve_clean":
+        filters.append(JoinRequest.risk_score < medium_threshold)
+    elif action == "reject_selected":
+        if not request_ids:
+            return []
+        filters.append(JoinRequest.id.in_(request_ids))
+    elif action == "reject_by_link":
+        if not invite_link:
+            return []
+        filters.append(JoinRequest.invite_link == invite_link)
+    else:
+        raise HTTPException(status_code=400, detail="Неизвестное массовое действие")
+    return list((await session.execute(select(JoinRequest).where(*filters))).scalars().all())
+
+
+@router.post("/requests/bulk-preview")
+async def preview_bulk_requests(
+    payload: BulkRequestsPreview,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    if ctx.org.is_demo:
+        raise HTTPException(
+            status_code=403, detail="Демо-организация не может массово менять заявки"
+        )
+    if payload.action not in {"approve_clean", "reject_selected", "reject_by_link"}:
+        raise HTTPException(status_code=400, detail="Неизвестное массовое действие")
+    selected_chat: Chat | None = None
+    if payload.chat_id is not None:
+        selected_chat = await _owned_chat(session, ctx, payload.chat_id)
+    threshold = 40
+    if selected_chat is not None:
+        st = ensure_settings(selected_chat)
+        fc = {**DEFAULT_FACE_CONTROL, **(st.face_control or {})}
+        threshold = int(fc.get("medium_threshold", 40) or 40)
+    rows = await _bulk_select_requests(
+        session,
+        org_id=ctx.org.id,
+        action=payload.action,
+        chat_id=payload.chat_id,
+        request_ids=list(payload.request_ids),
+        invite_link=payload.invite_link,
+        medium_threshold=threshold,
+    )
+    ids = [row.id for row in rows]
+    token = secrets.token_urlsafe(24)
+    cache = get_cache()
+    scoped = cache.scope(org_id=ctx.org.id)
+    await scoped.set(
+        f"bulk_confirm:{token}",
+        {
+            "action": payload.action,
+            "ids": ids,
+            "chat_id": payload.chat_id,
+            "actor_id": ctx.user.id,
+            "org_id": ctx.org.id,
+        },
+        120,
+    )
+    return {
+        "confirmation_token": token,
+        "expires_in": 120,
+        "action": payload.action,
+        "count": len(ids),
+        "preview": [
+            {
+                "id": row.id,
+                "user_id": row.platform_user_id,
+                "username": row.username,
+                "risk_score": row.risk_score,
+                "invite_link": row.invite_link,
+                "status": row.status,
+            }
+            for row in rows
+        ],
+    }
+
+
+@router.post("/requests/bulk")
+async def apply_bulk_requests(
+    payload: BulkRequestsApply,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    if ctx.org.is_demo:
+        raise HTTPException(
+            status_code=403, detail="Демо-организация не может массово менять заявки"
+        )
+    if payload.action not in {"approve_clean", "reject_selected", "reject_by_link"}:
+        raise HTTPException(status_code=400, detail="Неизвестное массовое действие")
+    token = (payload.confirmation_token or "").strip()
+    cache = get_cache()
+    scoped = cache.scope(org_id=ctx.org.id)
+    token_data = await scoped.get(f"bulk_confirm:{token}") if token else None
+    mismatch = (
+        not isinstance(token_data, dict)
+        or token_data.get("action") != payload.action
+        or int(token_data.get("org_id") or 0) != ctx.org.id
+        or int(token_data.get("actor_id") or 0) != ctx.user.id
+    )
+    if not mismatch:
+        token_chat = token_data.get("chat_id")
+        if payload.chat_id is not None and token_chat is not None and payload.chat_id != token_chat:
+            mismatch = True
+        if payload.chat_id is not None and token_chat is None:
+            mismatch = True
+    if not mismatch and payload.request_ids:
+        token_ids = {int(item) for item in (token_data.get("ids") or [])}
+        if {int(item) for item in payload.request_ids} != token_ids:
+            mismatch = True
+    if mismatch:
+        raise HTTPException(status_code=400, detail="Требуется подтверждение массового действия")
+    await scoped.delete(f"bulk_confirm:{token}")
+    token_ids = [int(item) for item in (token_data.get("ids") or [])]
+    token_chat = token_data.get("chat_id")
+    threshold = 40
+    if token_chat is not None:
+        st_row = await session.get(ChatSettings, int(token_chat))
+        if st_row is not None:
+            fc = {**DEFAULT_FACE_CONTROL, **(st_row.face_control or {})}
+            threshold = int(fc.get("medium_threshold", 40) or 40)
+    if not token_ids:
+        rows: list[JoinRequest] = []
+    else:
+        filters = [
+            JoinRequest.org_id == ctx.org.id,
+            JoinRequest.id.in_(token_ids),
+            JoinRequest.status.in_(("pending", "delayed")),
+        ]
+        if token_chat is not None:
+            filters.append(JoinRequest.chat_id == int(token_chat))
+        if payload.action == "approve_clean":
+            filters.append(JoinRequest.risk_score < threshold)
+        if payload.action == "reject_by_link" and payload.invite_link:
+            filters.append(JoinRequest.invite_link == payload.invite_link)
+        rows = list((await session.execute(select(JoinRequest).where(*filters))).scalars().all())
+    approve = payload.action == "approve_clean"
+    now = datetime.now(UTC)
+    execution_ids: list[int] = []
+    for request in rows:
+        request.status = "approved" if approve else "rejected"
+        request.decided_at = now
+        chat = await session.get(Chat, request.chat_id)
+        if chat is None or chat.org_id != ctx.org.id:
+            continue
+        action_type = "approve_join_request" if approve else "decline_join_request"
+        execution = await enqueue_action(
+            session,
+            org_id=ctx.org.id,
+            chat=chat,
+            action_type=action_type,
+            action_payload={
+                "type": action_type,
+                "user_id": request.platform_user_id,
+                "params": {"request_id": request.id},
+            },
+            chat_external_id=chat.external_id,
+            verdict={
+                "source": "panel_bulk_request",
+                "action": payload.action,
+                "request_id": request.id,
+                "actor_user_id": ctx.user.id,
+                "risk_score": request.risk_score,
+            },
+            attempt_extra={"request_id": request.id, "source": "panel_bulk_request"},
+        )
+        execution_ids.append(execution.id)
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="join_request.bulk",
+        details={
+            "action": payload.action,
+            "processed": len(rows),
+            "execution_ids": execution_ids,
+        },
+    )
+    await session.flush()
+    await session.commit()
+    return {"ok": True, "processed": len(rows), "execution_ids": execution_ids}
+
+
+@router.get("/audience")
+async def list_panel_audience(
+    chat_id: int | None = None,
+    days: int = Query(default=7, ge=1, le=90),
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    selected_chat: Chat | None = None
+    if chat_id is not None:
+        selected_chat = await _owned_chat(session, ctx, chat_id)
+    since = datetime.now(UTC) - timedelta(days=days)
+    filters = [AudienceEvent.org_id == ctx.org.id, AudienceEvent.joined_at >= since]
+    if chat_id is not None:
+        filters.append(AudienceEvent.chat_id == chat_id)
+    total = int(
+        (
+            await session.execute(select(func.count()).select_from(AudienceEvent).where(*filters))
+        ).scalar_one()
+    )
+    rows = list(
+        (
+            await session.execute(
+                select(AudienceEvent)
+                .where(*filters)
+                .order_by(AudienceEvent.joined_at.desc(), AudienceEvent.id.desc())
+                .limit(limit)
+                .offset(offset)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    threshold = 40
+    if selected_chat is not None:
+        st = ensure_settings(selected_chat)
+        fc = {**DEFAULT_FACE_CONTROL, **(st.face_control or {})}
+        threshold = int(fc.get("medium_threshold", 40) or 40)
+    link_filters = [
+        AudienceEvent.org_id == ctx.org.id,
+        AudienceEvent.joined_at >= since,
+        AudienceEvent.invite_link.is_not(None),
+    ]
+    if chat_id is not None:
+        link_filters.append(AudienceEvent.chat_id == chat_id)
+    link_rows = list(
+        (await session.execute(select(AudienceEvent).where(*link_filters))).scalars().all()
+    )
+    links: dict[str, dict[str, Any]] = {}
+    for row in link_rows:
+        link = row.invite_link or ""
+        entry = links.setdefault(
+            link,
+            {"invite_link": link, "joins": 0, "suspicious": 0, "last_join_at": None},
+        )
+        entry["joins"] += 1
+        if row.risk_score >= threshold or row.via_chat_folder_invite_link:
+            entry["suspicious"] += 1
+        if entry["last_join_at"] is None or (
+            row.joined_at and row.joined_at > entry["last_join_at"]
+        ):
+            entry["last_join_at"] = row.joined_at
+    invite_links = sorted(
+        (
+            {
+                **entry,
+                "last_join_at": _iso(entry["last_join_at"]),
+            }
+            for entry in links.values()
+        ),
+        key=lambda item: item.get("last_join_at") or "",
+        reverse=True,
+    )
+    antiraid_payload: dict[str, Any] | None = None
+    if selected_chat is not None:
+        st = ensure_settings(selected_chat)
+        antiraid_cfg = st.antiraid or {}
+        scoped = get_cache().scope(org_id=selected_chat.org_id, chat_id=selected_chat.id)
+        active = bool(await scoped.get("antiraid:active"))
+        joins_raw = await scoped.get("joins")
+        try:
+            joins_last_minute = int(joins_raw or 0)
+        except (TypeError, ValueError):
+            joins_last_minute = 0
+        antiraid_payload = {
+            "active": active,
+            "lockdown": bool(st.lockdown),
+            "ro_until": _iso(st.ro_until),
+            "joins_last_minute": joins_last_minute,
+            "threshold": int(antiraid_cfg.get("joins_per_minute", 10) or 10),
+        }
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "chat_id": row.chat_id,
+                "external_chat_id": row.external_chat_id,
+                "user_id": row.platform_user_id,
+                "username": row.username,
+                "invite_link": row.invite_link,
+                "via_chat_folder_invite_link": bool(row.via_chat_folder_invite_link),
+                "risk_score": row.risk_score,
+                "risk_factors": row.risk_factors,
+                "event_type": row.event_type,
+                "status": row.status,
+                "joined_at": _iso(row.joined_at),
+                "rolled_back_at": _iso(row.rolled_back_at),
+            }
+            for row in rows
+        ],
+        "total": total,
+        "invite_links": invite_links,
+        "antiraid": antiraid_payload,
+        "note": EXPORT_NOTE,
+    }
+
+
+class RollbackPreviewRequest(BaseModel):
+    chat_id: int
+    invite_link: str | None = None
+    window_minutes: int = Field(default=15, ge=1, le=1440)
+
+
+class RollbackApplyRequest(BaseModel):
+    chat_id: int
+    invite_link: str | None = None
+    window_minutes: int | None = Field(default=None, ge=1, le=1440)
+    confirmation_token: str = ""
+
+
+@router.post("/audience/rollback-preview")
+async def preview_audience_rollback(
+    payload: RollbackPreviewRequest,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может откатывать волну")
+    chat = await _owned_chat(session, ctx, payload.chat_id)
+    result = await rollback_preview(
+        session,
+        get_cache(),
+        org_id=ctx.org.id,
+        chat=chat,
+        window_minutes=payload.window_minutes,
+        invite_link=payload.invite_link,
+        actor_id=ctx.user.id,
+    )
+    return result
+
+
+@router.post("/audience/rollback")
+async def apply_audience_rollback(
+    payload: RollbackApplyRequest,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может откатывать волну")
+    chat = await _owned_chat(session, ctx, payload.chat_id)
+    try:
+        result = await rollback_apply(
+            session,
+            get_cache(),
+            org_id=ctx.org.id,
+            chat=chat,
+            confirmation_token=payload.confirmation_token,
+            actor_id=ctx.user.id,
+            window_minutes=payload.window_minutes,
+            invite_link=payload.invite_link,
+        )
+    except ConfirmationError as exc:
+        raise HTTPException(status_code=400, detail="Требуется подтверждение") from exc
+    await session.commit()
+    return result
+
+
+@router.get("/audience/export")
+async def export_audience(
+    format: str = Query(default="csv"),
+    kind: str = Query(default="audience"),
+    chat_id: int | None = None,
+    days: int = Query(default=7, ge=1, le=90),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    assert ctx.org is not None
+    if format not in {"csv", "json"}:
+        raise HTTPException(status_code=400, detail="format: csv или json")
+    if kind not in {"audience", "incidents"}:
+        raise HTTPException(status_code=400, detail="kind: audience или incidents")
+    if chat_id is not None:
+        await _owned_chat(session, ctx, chat_id)
+    rows = await export_rows(
+        session,
+        org_id=ctx.org.id,
+        kind=kind,
+        chat_id=chat_id,
+        days=days,
+    )
+    if format == "json":
+        return {"note": EXPORT_NOTE, "items": rows}
+    fields = EXPORT_FIELDS[kind]
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow(row)
+    return Response(
+        content=buffer.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{kind}.csv"',
+        },
+    )
 
 
 @router.get("/chats/{chat_id}/policies")

@@ -19,6 +19,7 @@ COMMAND_ALIASES: dict[str, str] = {
     "mute": "mute",
     "мут": "mute",
     "dmute": "dmute",
+    "smute": "smute",
     "unmute": "unmute",
     "размут": "unmute",
     "mute_media": "mute_media",
@@ -28,10 +29,15 @@ COMMAND_ALIASES: dict[str, str] = {
     "ban": "ban",
     "бан": "ban",
     "pban": "pban",
+    "sban": "sban",
+    "dban": "dban",
     "unban": "unban",
     "разбан": "unban",
     "kick": "kick",
     "кик": "kick",
+    "skick": "skick",
+    "dkick": "dkick",
+    "wipe": "wipe",
     "banlist": "banlist",
     "банлист": "banlist",
     "warnlist": "warnlist",
@@ -53,6 +59,9 @@ COMMAND_ALIASES: dict[str, str] = {
     "purge_user": "purge_user",
     "addwl": "addwl",
     "delwl": "delwl",
+    "wl": "wl",
+    "whitelist": "wl",
+    "белыйсписок": "wl",
     "un": "un",
     "botaddadmin": "botaddadmin",
     "botdeladmin": "botdeladmin",
@@ -87,6 +96,7 @@ COMMAND_ALIASES: dict[str, str] = {
     "me": "me",
     "stats": "stats",
     "статистика": "stats",
+    "стата": "stats",
     "topmsg": "topmsg",
     "gban": "gban",
     "gunban": "gunban",
@@ -105,14 +115,20 @@ COMMAND_ALIASES: dict[str, str] = {
     "start": "start",
     "check": "check",
     "проверить": "check",
+    "проверка": "check",
     "mode": "mode",
     "режим": "mode",
     "threshold": "threshold",
     "порог": "threshold",
     "ro": "ro",
+    "тишина": "ro",
     "rooff": "rooff",
     "link": "link",
     "diag": "diag",
+    "диаг": "diag",
+    "raid": "raid",
+    "рейд": "raid",
+    "raidoff": "raidoff",
 }
 
 TEXT_COMMANDS = {"rules", "welcome", "msg", "gmsg", "check", "report", "statusmsg", "reason"}
@@ -121,6 +137,7 @@ PUNISH_COMMANDS = {
     "unwarn",
     "mute",
     "dmute",
+    "smute",
     "unmute",
     "mute_media",
     "mute_inline",
@@ -128,8 +145,13 @@ PUNISH_COMMANDS = {
     "mute_polls",
     "ban",
     "pban",
+    "sban",
+    "dban",
     "unban",
     "kick",
+    "skick",
+    "dkick",
+    "wipe",
     "addwl",
     "delwl",
     "botaddadmin",
@@ -364,7 +386,7 @@ def parse_command(
         if (
             token.isdigit()
             and len(token) < 5
-            and command in {"warn", "mute", "ban", "kick"}
+            and command in PUNISH_COMMANDS
             and parsed.target_user_id is None
             and parsed.target_username is None
         ):
@@ -405,6 +427,7 @@ def parse_command(
         and command in PUNISH_COMMANDS
         and args
         and (parsed.target_user_id or parsed.target_username)
+        and not (command == "wipe" and all(arg.isdigit() for arg in args))
     ):
         parsed.reason = " ".join(args)
     parsed.args = args

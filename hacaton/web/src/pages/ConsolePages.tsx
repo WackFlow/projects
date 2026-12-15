@@ -3,7 +3,9 @@ import { IncidentsTab } from "../components/panel/IncidentsTab";
 import { LlmTab } from "../components/panel/LlmTab";
 import { OverviewTab } from "../components/panel/OverviewTab";
 import { useConsole } from "../layouts/ConsoleLayout";
+import { Audience } from "./Audience";
 import { Playground } from "./Playground";
+import { Requests } from "./Requests";
 import { Rules } from "./Rules";
 import { Settings } from "./Settings";
 import { Superadmin } from "./Superadmin";
@@ -20,6 +22,14 @@ export function AppChats() {
 
 export function AppIncidents() {
   return <IncidentsTab />;
+}
+
+export function AppRequests() {
+  return <Requests />;
+}
+
+export function AppAudience() {
+  return <Audience />;
 }
 
 export function AppRules() {

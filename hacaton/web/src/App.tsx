@@ -3,11 +3,13 @@ import { ConsoleLayout } from "./layouts/ConsoleLayout";
 import { PublicLayout } from "./layouts/PublicLayout";
 import { ApiDocs } from "./pages/ApiDocs";
 import {
+  AppAudience,
   AppChats,
   AppIncidents,
   AppLlm,
   AppOverview,
   AppPlayground,
+  AppRequests,
   AppRules,
   AppSettings,
   AppSuperadmin,
@@ -33,6 +35,8 @@ export function App() {
         <Route path="overview" element={<AppOverview />} />
         <Route path="chats" element={<AppChats />} />
         <Route path="incidents" element={<AppIncidents />} />
+        <Route path="requests" element={<AppRequests />} />
+        <Route path="audience" element={<AppAudience />} />
         <Route path="rules" element={<AppRules />} />
         <Route path="llm" element={<AppLlm />} />
         <Route path="playground" element={<AppPlayground />} />

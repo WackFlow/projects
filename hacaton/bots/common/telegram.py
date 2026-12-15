@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_TEXT_LINK_RE = re.compile(r"(?i)(?:https?://|t\.me/|www\.)")
 
 
 @dataclass(slots=True)
@@ -53,6 +56,7 @@ def user_to_dict(user: Any, *, is_admin: bool = False) -> dict[str, Any] | None:
         "name": _full_name(user),
         "is_admin": bool(is_admin),
         "is_bot": bool(getattr(user, "is_bot", False)),
+        "is_premium": bool(getattr(user, "is_premium", False)),
     }
 
 
@@ -117,10 +121,10 @@ def message_to_event(
 ) -> dict[str, Any] | None:
     chat = getattr(message, "chat", None)
     from_user = getattr(message, "from_user", None)
+    sender_chat = getattr(message, "sender_chat", None)
     if chat is None:
         return None
     if from_user is None:
-        sender_chat = getattr(message, "sender_chat", None)
         if sender_chat is None:
             return None
         user = {
@@ -129,6 +133,7 @@ def message_to_event(
             "name": getattr(sender_chat, "title", None),
             "is_admin": is_admin,
             "is_bot": author_is_bot,
+            "is_premium": bool(getattr(sender_chat, "is_premium", False)),
         }
     else:
         if bool(getattr(from_user, "is_bot", False)) and not author_is_bot:
@@ -142,6 +147,11 @@ def message_to_event(
         reply.from_user.id if reply is not None and getattr(reply, "from_user", None) else None
     )
     text = getattr(message, "text", None) or getattr(message, "caption", None) or ""
+    urls = extract_urls(message)
+    is_automatic_forward = bool(getattr(message, "is_automatic_forward", False))
+    sender_chat_type = str(getattr(sender_chat, "type", "") or "") if sender_chat else ""
+    sticker = getattr(message, "sticker", None)
+    sticker_pack = getattr(sticker, "set_name", None) if sticker is not None else None
     return {
         "type": event_type,
         "platform": "telegram",
@@ -150,11 +160,15 @@ def message_to_event(
         "message": {
             "id": str(getattr(message, "message_id", "")),
             "text": text,
-            "urls": extract_urls(message),
+            "urls": urls,
             "reply_to_id": reply_to_id,
             "is_forwarded": _forwarded_from(message) is not None,
             "forwarded_from": _forwarded_from(message),
             "author_id": str(reply_author) if reply_author else None,
+            "is_channel_post": bool(sender_chat_type == "channel" or is_automatic_forward),
+            "is_automatic_forward": is_automatic_forward,
+            "sticker_pack": sticker_pack,
+            "has_link": bool(urls) or bool(_TEXT_LINK_RE.search(text)),
         },
     }
 
@@ -173,6 +187,8 @@ def join_events_from_message(message: Any) -> list[dict[str, Any]]:
                 "platform": "telegram",
                 "chat": chat_to_dict(chat),
                 "user": user_to_dict(member) or {"id": str(member.id)},
+                "invite_link": None,
+                "via_chat_folder_invite_link": False,
             }
         )
     return events
@@ -200,7 +216,7 @@ def callback_to_event(callback_query: Any, *, is_admin: bool = False) -> dict[st
     user = user_to_dict(from_user, is_admin=is_admin)
     if user is None:
         return None
-    return {
+    event: dict[str, Any] = {
         "type": "callback",
         "platform": "telegram",
         "chat": chat_to_dict(chat),
@@ -210,6 +226,10 @@ def callback_to_event(callback_query: Any, *, is_admin: bool = False) -> dict[st
             "data": str(getattr(callback_query, "data", "") or ""),
         },
     }
+    message_id = getattr(message, "message_id", None) if message is not None else None
+    if message_id is not None:
+        event["message"] = {"id": str(message_id)}
+    return event
 
 
 def maybe_duration(minutes: int | None) -> timedelta | None:
@@ -622,10 +642,10 @@ class TelegramExecutor:
         for target in self._chats(chat_id, params):
             kwargs: dict[str, Any] = {"chat_id": _tg_id(target), "text": text[:4096]}
             if reply_id:
-                import contextlib
-
                 with contextlib.suppress(TypeError, ValueError):
                     kwargs["reply_to_message_id"] = int(reply_id)
+            if params.get("reply_markup") is not None:
+                kwargs["reply_markup"] = params["reply_markup"]
             outcome = await self._call_outcome(lambda kw=kwargs: self.bot.send_message(**kw))
             if not outcome.ok and failure is None:
                 failure = outcome
@@ -642,7 +662,9 @@ class TelegramExecutor:
         failure: CallOutcome | None = None
         for chat in self._chats(target, params):
             kwargs: dict[str, Any] = {"chat_id": _tg_id(chat), "text": (text or "")[:4096]}
-            if params.get("review") and params.get("incident_id"):
+            if params.get("reply_markup") is not None:
+                kwargs["reply_markup"] = params["reply_markup"]
+            elif params.get("review") and params.get("incident_id"):
                 kwargs["reply_markup"] = build_review_keyboard(params["incident_id"])
             outcome = await self._call_outcome(lambda kw=kwargs: self.bot.send_message(**kw))
             if not outcome.ok and failure is None:
@@ -733,6 +755,40 @@ class TelegramExecutor:
             return self._outcome_failure(outcome)
         return True
 
+    async def approve_join_request(
+        self, chat_id: Any, user_id: Any, params: dict[str, Any]
+    ) -> bool | dict[str, Any]:
+        if not user_id:
+            return self._failure("нет user_id")
+        outcome = await self._call_outcome(
+            lambda: self.bot.approve_chat_join_request(
+                chat_id=_tg_id(chat_id), user_id=_tg_id(user_id)
+            )
+        )
+        if not outcome.ok:
+            return self._outcome_failure(outcome)
+        return True
+
+    async def decline_join_request(
+        self, chat_id: Any, user_id: Any, params: dict[str, Any]
+    ) -> bool | dict[str, Any]:
+        if not user_id:
+            return self._failure("нет user_id")
+        outcome = await self._call_outcome(
+            lambda: self.bot.decline_chat_join_request(
+                chat_id=_tg_id(chat_id), user_id=_tg_id(user_id)
+            )
+        )
+        if not outcome.ok:
+            return self._outcome_failure(outcome)
+        return True
+
+    async def bot_diag(self, chat_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+        text = await diagnose_bot_rights(self.bot, chat_id)
+        if text.startswith("Не удалось проверить права бота"):
+            return self._failure(text)
+        return {"ok": True, "detail": text}
+
     async def reload_admins(self, chat_id: Any, params: dict[str, Any]) -> dict[str, Any]:
         outcome = await self._call_outcome(
             lambda: self.bot.get_chat_administrators(chat_id=_tg_id(chat_id))
@@ -810,6 +866,57 @@ async def is_chat_admin(bot: Any, chat_id: Any, user_id: Any) -> bool:
         or status.endswith("ADMINISTRATOR")
         or status.endswith("CREATOR")
     )
+
+
+async def diagnose_bot_rights(bot: Any, chat_id: Any) -> str:
+    if bot is None:
+        return "Не удалось проверить права бота: бот недоступен"
+    try:
+        member = await bot.get_chat_member(chat_id=_tg_id(chat_id), user_id=_tg_id(bot.id))
+    except Exception as exc:
+        return f"Не удалось проверить права бота: {exc}"
+    raw_status = str(getattr(member, "status", "unknown") or "unknown")
+    normalized = raw_status.lower().split(".")[-1]
+    is_creator = normalized == "creator"
+    is_admin = is_creator or normalized == "administrator"
+    rights = (
+        ("can_delete_messages", "удаление сообщений"),
+        ("can_restrict_members", "ограничение участников"),
+        ("can_pin_messages", "закрепление сообщений"),
+        ("can_invite_users", "приглашение участников"),
+        ("can_manage_chat", "управление чатом"),
+    )
+    values: dict[str, bool] = {}
+    for key, _label in rights:
+        if is_creator:
+            values[key] = True
+        elif is_admin:
+            values[key] = bool(getattr(member, key, False))
+        else:
+            values[key] = False
+    if is_creator:
+        status_label = f"создатель ({raw_status})"
+    elif is_admin:
+        status_label = f"администратор ({raw_status})"
+    else:
+        status_label = f"не администратор ({raw_status})"
+    lines = ["Проверка прав бота:", f"статус: {status_label}"]
+    for key, label in rights:
+        lines.append(f"{label} ({key}): {'да' if values[key] else 'нет'}")
+    missing = [key for key, _label in rights if not values[key]]
+    if missing:
+        lines.append(f"Не хватает прав: {', '.join(missing)}")
+    else:
+        lines.append("Не хватает прав: нет")
+    if not is_admin:
+        lines.append(
+            "Выдайте боту права администратора и отключите Privacy Mode в @BotFather (/setprivacy)."
+        )
+    elif missing:
+        lines.append(f"Выдайте боту недостающие права: {', '.join(missing)}.")
+    else:
+        lines.append("Всё готово к модерации.")
+    return "\n".join(lines)
 
 
 async def admin_rights_report(bot: Any, chat_id: Any) -> str:

@@ -342,46 +342,57 @@ async def _dispatch_edit(
     )
 
 
-def test_moderator_commands_are_exactly_ten() -> None:
-    assert moderator.MODERATOR_COMMANDS == (
+def test_moderator_commands_cover_full_catalog() -> None:
+    required = {
         "link",
         "check",
         "mode",
         "threshold",
         "warn",
+        "unwarn",
+        "warns",
         "mute",
+        "smute",
+        "dmute",
+        "unmute",
         "ban",
+        "sban",
+        "dban",
+        "unban",
         "kick",
+        "skick",
+        "dkick",
+        "wipe",
+        "ro",
+        "rooff",
+        "wl",
+        "diag",
+        "report",
+        "pin",
+        "unpin",
         "stats",
         "rules",
-    )
-    assert len(moderator.MODERATOR_COMMANDS) == 10
+        "raid",
+        "raidoff",
+    }
+    assert required <= set(moderator.MODERATOR_COMMANDS)
+    assert len(moderator.MODERATOR_COMMANDS) <= 100
+    assert len(set(moderator.MODERATOR_COMMANDS)) == len(moderator.MODERATOR_COMMANDS)
 
 
 @pytest.mark.asyncio
-async def test_setup_commands_sets_exact_ten_in_order() -> None:
+async def test_setup_commands_sets_full_catalog_in_order() -> None:
     bot = FakeBot()
     await moderator.setup_commands(bot)  # type: ignore[arg-type]
     calls = [c for c in bot.calls if c[0] == "set_my_commands"]
     assert len(calls) == 1
     commands = calls[0][1]["commands"]
-    assert [cmd.command for cmd in commands] == [
-        "link",
-        "check",
-        "mode",
-        "threshold",
-        "warn",
-        "mute",
-        "ban",
-        "kick",
-        "stats",
-        "rules",
-    ]
-    assert len(commands) == 10
+    assert [cmd.command for cmd in commands] == list(moderator.MODERATOR_COMMANDS)
+    assert len(commands) == len(moderator.MODERATOR_COMMANDS)
     assert all(cmd.description for cmd in commands)
 
 
-def test_parse_moderator_command_ten_commands_and_rejections() -> None:
+def test_parse_moderator_command_catalog_and_rejections() -> None:
     assert moderator.parse_moderator_command("/link CODE12") is not None
     link = moderator.parse_moderator_command("/link CODE12")
     assert link is not None and link.command == "link" and link.args == ["CODE12"]
@@ -436,7 +447,9 @@ def test_parse_moderator_command_ten_commands_and_rejections() -> None:
     assert rules.command == "rules"
     assert rules.text == "Не спамить\nБез оскорблений"
 
-    for raw in ("/help", "/pban @user", "/kickall", "/diag", "/start CODE12", "help"):
+    for raw in ("/help", "/pban @user", "/kickall", "/diag", "/raid", "/wl"):
+        assert moderator.parse_moderator_command(raw) is not None, raw
+    for raw in ("/unknown", "/start CODE12", "help"):
         assert moderator.parse_moderator_command(raw) is None, raw
 
 
@@ -570,7 +583,7 @@ async def test_all_commands_except_link_go_to_engine_commands() -> None:
     assert len(client.link_calls) == 0
     assert client.events == []
 
-    for raw in ("/help", "/pban 501 флуд", "/kickall", "/diag"):
+    for raw in ("/unknown", "/start CODE12"):
         await moderator.on_message(
             _message(text=raw, message_id=200),
             bot,
@@ -809,7 +822,12 @@ async def test_only_message_edit_join_events_and_no_callbacks() -> None:
     )
     assert len(client.events) == sent_before
 
-    assert moderator.router.callback_query.handlers == []
+    assert len(moderator.router.callback_query.handlers) == 1
+    assert moderator.router.callback_query.handlers[0].callback is moderator.on_callback_query
+    assert len(moderator.router.chat_member.handlers) == 1
+    assert moderator.router.chat_member.handlers[0].callback is moderator.on_chat_member
+    assert len(moderator.router.chat_join_request.handlers) == 1
+    assert moderator.router.chat_join_request.handlers[0].callback is moderator.on_chat_join_request
     assert len(moderator.router.message.handlers) == 1
     assert moderator.router.message.handlers[0].callback is moderator.on_message
     assert len(moderator.router.edited_message.handlers) == 1
