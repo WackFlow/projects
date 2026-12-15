@@ -16,7 +16,11 @@ const PERIODS: { value: number; label: string }[] = [
   { value: 30, label: "30 дней" },
 ];
 
-export function StatsTab() {
+interface StatsTabProps {
+  compact?: boolean;
+}
+
+export function StatsTab({ compact = false }: StatsTabProps) {
   const navigate = useNavigate();
   const [days, setDays] = useState(7);
   const [stats, setStats] = useState<StatsData | null>(null);
@@ -51,9 +55,9 @@ export function StatsTab() {
 
   return (
     <>
-      <div className="panel-header">
+      <div className={compact ? "panel-header compact" : "panel-header"}>
         <div>
-          <h1>Статистика</h1>
+          {compact ? <h2>Статистика и расход LLM</h2> : <h1>Статистика</h1>}
           <p>
             Фактические вызовы LLM, пропущенные вызовы и оценка экономии показаны раздельно, чтобы
             не смешивать расход с расчётной выгодой.

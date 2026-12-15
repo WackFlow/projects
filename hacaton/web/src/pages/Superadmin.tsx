@@ -1,13 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, Navigate, useNavigate } from "react-router-dom";
-import { api, clearToken, getToken } from "../api";
-import { BRAND_NAME } from "../brand";
-import { Shell } from "../components/Shell";
-
-interface MeResponse {
-  user: { is_superadmin: boolean; name: string };
-  brand: string;
-}
+import { Link, useNavigate } from "react-router-dom";
+import { ApiError, api, clearToken } from "../api";
+import { useConsole } from "../layouts/ConsoleLayout";
 
 interface OrgItem {
   id: number;
@@ -59,8 +53,8 @@ interface BlacklistItem {
 type Tab = "requests" | "orgs" | "settings" | "llm" | "blacklist";
 
 export function Superadmin() {
+  const { me } = useConsole();
   const navigate = useNavigate();
-  const [me, setMe] = useState<MeResponse | null>(null);
   const [tab, setTab] = useState<Tab>("requests");
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
@@ -84,6 +78,8 @@ export function Superadmin() {
   const [blValue, setBlValue] = useState("");
   const [blReason, setBlReason] = useState("");
 
+  const isSuperadmin = Boolean(me.user.is_superadmin);
+
   const flash = useCallback((message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(""), 3000);
@@ -91,7 +87,7 @@ export function Superadmin() {
 
   const handleError = useCallback(
     (err: unknown) => {
-      if (err instanceof Error && "status" in err && (err as { status: number }).status === 401) {
+      if (err instanceof ApiError && err.status === 401) {
         clearToken();
         navigate("/login");
         return;
@@ -132,25 +128,18 @@ export function Superadmin() {
   }, [handleError]);
 
   useEffect(() => {
-    if (!getToken()) return;
-    api<MeResponse>("/api/panel/me")
-      .then((data) => {
-        setMe(data);
-        return load();
-      })
-      .catch(handleError);
-  }, [load, handleError]);
+    if (!isSuperadmin) return;
+    void load();
+  }, [isSuperadmin, load]);
 
-  if (!getToken()) return <Navigate to="/login" replace />;
-  if (me && !me.user.is_superadmin) {
+  if (!isSuperadmin) {
     return (
-      <div className="container auth-wrap">
-        <div className="glass-card">
-          <h2>Доступ только для суперадмина</h2>
-          <Link to="/panel" className="btn btn-ghost">
-            В панель
-          </Link>
-        </div>
+      <div className="panel-section" style={{ marginTop: 0 }}>
+        <h2>Доступ только для суперадмина</h2>
+        <p className="muted">Этот раздел недоступен для текущей роли.</p>
+        <Link to="/app/overview" className="btn btn-ghost">
+          В обзор
+        </Link>
       </div>
     );
   }
@@ -237,335 +226,347 @@ export function Superadmin() {
   ];
 
   return (
-    <Shell>
-      <div className="container panel-shell">
-        <aside className="sidebar">
-          <div className="sidebar-head">
-            <div className="sidebar-org">Платформа</div>
-            <div className="badge badge-clay mt-12">{me?.brand ?? BRAND_NAME} · суперадминка</div>
-            <div className="muted" style={{ fontSize: 12 }}>
-              {me?.user.name}
+    <>
+      <div className="panel-header">
+        <div>
+          <h1>Суперадмин</h1>
+          <p>Заявки, организации, настройки платформы, LLM и глобальный чёрный список.</p>
+        </div>
+        <Link to="/app/overview" className="btn btn-ghost btn-small">
+          В обзор
+        </Link>
+      </div>
+
+      <div className="tab-toolbar" role="tablist" aria-label="Разделы суперадмина">
+        {tabs.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            className={tab === key ? "btn btn-primary btn-small" : "btn btn-ghost btn-small"}
+            onClick={() => setTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {error && <div className="error-text">{error}</div>}
+
+      {tab === "requests" && (
+        <div className="panel-section" style={{ marginTop: 0 }}>
+          <h2>Заявки на регистрацию</h2>
+          <div className="table-wrap">
+            <table className="simple">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Организация</th>
+                  <th>Владелец</th>
+                  <th>Создана</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {requests.map((item) => (
+                  <tr key={item.id}>
+                    <td>#{item.id}</td>
+                    <td>
+                      {item.name} <span className="muted">({item.slug})</span>
+                    </td>
+                    <td>{item.owner_user_id ?? "—"}</td>
+                    <td>{new Date(item.created_at).toLocaleString("ru-RU")}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-small"
+                        onClick={() => void decide(item.id, "approve")}
+                      >
+                        Одобрить
+                      </button>{" "}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-small"
+                        onClick={() => void decide(item.id, "reject")}
+                      >
+                        Отклонить
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {requests.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="muted">
+                      Новых заявок нет
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === "orgs" && (
+        <div className="panel-section" style={{ marginTop: 0 }}>
+          <h2>Организации</h2>
+          <div className="table-wrap">
+            <table className="simple">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Название</th>
+                  <th>Slug</th>
+                  <th>Статус</th>
+                  <th>Чатов</th>
+                  <th>Участников</th>
+                  <th>Создана</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orgs.map((org) => (
+                  <tr key={org.id}>
+                    <td>#{org.id}</td>
+                    <td>{org.name}</td>
+                    <td className="mono">{org.slug}</td>
+                    <td>{org.status}</td>
+                    <td>{org.chats_count}</td>
+                    <td>{org.members_count}</td>
+                    <td>{new Date(org.created_at).toLocaleString("ru-RU")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === "settings" && (
+        <div className="panel-section" style={{ marginTop: 0 }}>
+          <h2>Настройки платформы</h2>
+          <div className="form-row">
+            <label className="field-label" htmlFor="sa-brand">
+              Название бренда
+            </label>
+            <input
+              id="sa-brand"
+              type="text"
+              value={brandName}
+              onChange={(event) => setBrandName(event.target.value)}
+            />
+          </div>
+          <div className="checkbox-row">
+            <label>
+              <input
+                type="checkbox"
+                checked={approvalRequired}
+                onChange={(event) => setApprovalRequired(event.target.checked)}
+              />
+              Требовать ручное одобрение новых организаций
+            </label>
+          </div>
+          <div className="inline-actions">
+            <button type="button" className="btn btn-primary" onClick={savePlatformSettings}>
+              Сохранить
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tab === "llm" && (
+        <div className="panel-section" style={{ marginTop: 0 }}>
+          <h2>LLM платформы</h2>
+          {settings && (
+            <div className="mono" style={{ marginBottom: 12 }}>
+              ключ: {settings.llm.api_key_configured ? settings.llm.api_key_masked : "не задан"}
+            </div>
+          )}
+          <div className="form-grid">
+            <div>
+              <label className="field-label" htmlFor="sa-llm-provider">
+                Провайдер
+              </label>
+              <input
+                id="sa-llm-provider"
+                type="text"
+                value={llmForm.provider}
+                onChange={(event) => setLlmForm({ ...llmForm, provider: event.target.value })}
+              />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="sa-llm-model">
+                Модель
+              </label>
+              <input
+                id="sa-llm-model"
+                type="text"
+                value={llmForm.model}
+                onChange={(event) => setLlmForm({ ...llmForm, model: event.target.value })}
+              />
+            </div>
+            <div className="full">
+              <label className="field-label" htmlFor="sa-llm-base-url">
+                Base URL
+              </label>
+              <input
+                id="sa-llm-base-url"
+                type="url"
+                value={llmForm.base_url}
+                onChange={(event) => setLlmForm({ ...llmForm, base_url: event.target.value })}
+              />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="sa-llm-key">
+                API-ключ (только запись, пусто — не менять)
+              </label>
+              <input
+                id="sa-llm-key"
+                type="password"
+                value={llmForm.api_key}
+                onChange={(event) => setLlmForm({ ...llmForm, api_key: event.target.value })}
+              />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="sa-llm-max">
+                Max tokens
+              </label>
+              <input
+                id="sa-llm-max"
+                type="number"
+                value={llmForm.max_tokens}
+                onChange={(event) =>
+                  setLlmForm({ ...llmForm, max_tokens: Number(event.target.value) })
+                }
+              />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="sa-llm-timeout">
+                Таймаут, сек
+              </label>
+              <input
+                id="sa-llm-timeout"
+                type="number"
+                value={llmForm.timeout_seconds}
+                onChange={(event) =>
+                  setLlmForm({ ...llmForm, timeout_seconds: Number(event.target.value) })
+                }
+              />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="sa-llm-limit">
+                Лимит вызовов на организацию в сутки
+              </label>
+              <input
+                id="sa-llm-limit"
+                type="number"
+                value={llmForm.daily_limit}
+                onChange={(event) =>
+                  setLlmForm({ ...llmForm, daily_limit: Number(event.target.value) })
+                }
+              />
+            </div>
+            <div>
+              <div className="checkbox-row">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={llmForm.enabled}
+                    onChange={(event) => setLlmForm({ ...llmForm, enabled: event.target.checked })}
+                  />
+                  включён
+                </label>
+              </div>
             </div>
           </div>
-          <nav className="sidebar-nav">
-            {tabs.map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={tab === key ? "active" : ""}
-                onClick={() => setTab(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
-        </aside>
-        <main className="panel-main">
-          {error && <div className="error-text">{error}</div>}
-          {tab === "requests" && (
-            <>
-              <div className="panel-header">
-                <h1>Заявки на регистрацию</h1>
-              </div>
-              <div className="panel-section" style={{ marginTop: 0 }}>
-                <table className="simple">
-                  <thead>
-                    <tr>
-                      <th>ID</th>
-                      <th>Организация</th>
-                      <th>Владелец</th>
-                      <th>Создана</th>
-                      <th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {requests.map((item) => (
-                      <tr key={item.id}>
-                        <td>#{item.id}</td>
-                        <td>
-                          {item.name} <span className="muted">({item.slug})</span>
-                        </td>
-                        <td>{item.owner_user_id ?? "—"}</td>
-                        <td>{new Date(item.created_at).toLocaleString("ru-RU")}</td>
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-small"
-                            onClick={() => decide(item.id, "approve")}
-                          >
-                            Одобрить
-                          </button>{" "}
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-small"
-                            onClick={() => decide(item.id, "reject")}
-                          >
-                            Отклонить
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                    {requests.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="muted">
-                          Новых заявок нет
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-          {tab === "orgs" && (
-            <>
-              <div className="panel-header">
-                <h1>Организации</h1>
-              </div>
-              <div className="panel-section" style={{ marginTop: 0 }}>
-                <table className="simple">
-                  <thead>
-                    <tr>
-                      <th>ID</th>
-                      <th>Название</th>
-                      <th>Slug</th>
-                      <th>Статус</th>
-                      <th>Чатов</th>
-                      <th>Участников</th>
-                      <th>Создана</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {orgs.map((org) => (
-                      <tr key={org.id}>
-                        <td>#{org.id}</td>
-                        <td>{org.name}</td>
-                        <td className="mono">{org.slug}</td>
-                        <td>{org.status}</td>
-                        <td>{org.chats_count}</td>
-                        <td>{org.members_count}</td>
-                        <td>{new Date(org.created_at).toLocaleString("ru-RU")}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-          {tab === "settings" && (
-            <>
-              <div className="panel-header">
-                <h1>Настройки платформы</h1>
-              </div>
-              <div className="panel-section" style={{ marginTop: 0 }}>
-                <div className="form-row">
-                  <label className="field-label">Название бренда (BRAND_NAME)</label>
-                  <input
-                    type="text"
-                    value={brandName}
-                    onChange={(e) => setBrandName(e.target.value)}
-                  />
-                </div>
-                <div className="checkbox-row">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={approvalRequired}
-                      onChange={(e) => setApprovalRequired(e.target.checked)}
-                    />
-                    Требовать ручное одобрение новых организаций
-                  </label>
-                </div>
-                <div className="incident-actions">
-                  <button type="button" className="btn btn-primary" onClick={savePlatformSettings}>
-                    Сохранить
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-          {tab === "llm" && (
-            <>
-              <div className="panel-header">
-                <h1>LLM платформы</h1>
-              </div>
-              {settings && (
-                <div className="panel-section" style={{ marginTop: 0 }}>
-                  <div className="mono">
-                    ключ:{" "}
-                    {settings.llm.api_key_configured ? settings.llm.api_key_masked : "не задан"}
-                  </div>
-                </div>
-              )}
-              <div className="panel-section">
-                <div className="form-grid">
-                  <div>
-                    <label className="field-label">Провайдер</label>
-                    <input
-                      type="text"
-                      value={llmForm.provider}
-                      onChange={(e) => setLlmForm({ ...llmForm, provider: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label">Модель</label>
-                    <input
-                      type="text"
-                      value={llmForm.model}
-                      onChange={(e) => setLlmForm({ ...llmForm, model: e.target.value })}
-                    />
-                  </div>
-                  <div className="full">
-                    <label className="field-label">Base URL</label>
-                    <input
-                      type="url"
-                      value={llmForm.base_url}
-                      onChange={(e) => setLlmForm({ ...llmForm, base_url: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label">
-                      API-ключ (только запись, пусто — не менять)
-                    </label>
-                    <input
-                      type="password"
-                      value={llmForm.api_key}
-                      onChange={(e) => setLlmForm({ ...llmForm, api_key: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label">Max tokens</label>
-                    <input
-                      type="number"
-                      value={llmForm.max_tokens}
-                      onChange={(e) =>
-                        setLlmForm({ ...llmForm, max_tokens: Number(e.target.value) })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label">Таймаут, сек</label>
-                    <input
-                      type="number"
-                      value={llmForm.timeout_seconds}
-                      onChange={(e) =>
-                        setLlmForm({ ...llmForm, timeout_seconds: Number(e.target.value) })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label">Лимит вызовов на организацию в сутки</label>
-                    <input
-                      type="number"
-                      value={llmForm.daily_limit}
-                      onChange={(e) =>
-                        setLlmForm({ ...llmForm, daily_limit: Number(e.target.value) })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <div className="checkbox-row">
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={llmForm.enabled}
-                          onChange={(e) => setLlmForm({ ...llmForm, enabled: e.target.checked })}
-                        />
-                        включён
-                      </label>
-                    </div>
-                  </div>
-                </div>
-                <div className="incident-actions">
-                  <button type="button" className="btn btn-primary" onClick={savePlatformLlm}>
-                    Сохранить
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-          {tab === "blacklist" && (
-            <>
-              <div className="panel-header">
-                <h1>Глобальный чёрный список</h1>
-              </div>
-              <div className="panel-section" style={{ marginTop: 0 }}>
-                <div className="nav" style={{ marginBottom: 12 }}>
-                  <select
-                    value={blKind}
-                    onChange={(e) => setBlKind(e.target.value)}
-                    style={{ width: 150 }}
-                  >
-                    <option value="domain">домен</option>
-                    <option value="channel">канал</option>
-                    <option value="invite">инвайт</option>
-                    <option value="user">пользователь</option>
-                  </select>
-                  <input
-                    type="text"
-                    placeholder="значение"
-                    value={blValue}
-                    onChange={(e) => setBlValue(e.target.value)}
-                    style={{ width: 260 }}
-                  />
-                  <input
-                    type="text"
-                    placeholder="причина"
-                    value={blReason}
-                    onChange={(e) => setBlReason(e.target.value)}
-                    style={{ width: 260 }}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-small"
-                    onClick={addBlacklist}
-                  >
-                    Добавить
-                  </button>
-                </div>
-                <table className="simple">
-                  <thead>
-                    <tr>
-                      <th>Тип</th>
-                      <th>Значение</th>
-                      <th>Причина</th>
-                      <th>Добавлено</th>
-                      <th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {blacklist.map((item) => (
-                      <tr key={item.id}>
-                        <td>{item.kind}</td>
-                        <td className="mono">{item.value}</td>
-                        <td>{item.reason}</td>
-                        <td>{new Date(item.created_at).toLocaleString("ru-RU")}</td>
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-small"
-                            onClick={() => removeBlacklist(item.id)}
-                          >
-                            Удалить
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                    {blacklist.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="muted">
-                          Список пуст
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </main>
-      </div>
+          <div className="inline-actions">
+            <button type="button" className="btn btn-primary" onClick={savePlatformLlm}>
+              Сохранить
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tab === "blacklist" && (
+        <div className="panel-section" style={{ marginTop: 0 }}>
+          <h2>Глобальный чёрный список</h2>
+          <div className="tab-toolbar">
+            <select
+              value={blKind}
+              onChange={(event) => setBlKind(event.target.value)}
+              className="inline-select"
+              aria-label="Тип записи"
+            >
+              <option value="domain">домен</option>
+              <option value="channel">канал</option>
+              <option value="invite">инвайт</option>
+              <option value="user">пользователь</option>
+            </select>
+            <input
+              type="text"
+              placeholder="значение"
+              value={blValue}
+              onChange={(event) => setBlValue(event.target.value)}
+              style={{ maxWidth: 260 }}
+            />
+            <input
+              type="text"
+              placeholder="причина"
+              value={blReason}
+              onChange={(event) => setBlReason(event.target.value)}
+              style={{ maxWidth: 260 }}
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-small"
+              onClick={() => void addBlacklist()}
+            >
+              Добавить
+            </button>
+          </div>
+          <div className="table-wrap">
+            <table className="simple">
+              <thead>
+                <tr>
+                  <th>Тип</th>
+                  <th>Значение</th>
+                  <th>Причина</th>
+                  <th>Добавлено</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {blacklist.map((item) => (
+                  <tr key={item.id}>
+                    <td>{item.kind}</td>
+                    <td className="mono">{item.value}</td>
+                    <td>{item.reason}</td>
+                    <td>{new Date(item.created_at).toLocaleString("ru-RU")}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-small"
+                        onClick={() => void removeBlacklist(item.id)}
+                      >
+                        Удалить
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {blacklist.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="muted">
+                      Список пуст
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {toast && <div className="toast">{toast}</div>}
-    </Shell>
+    </>
   );
 }

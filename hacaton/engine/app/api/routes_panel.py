@@ -30,6 +30,7 @@ from app.models.entities import (
     ActionExecution,
     ApiKey,
     AuditLog,
+    AuthToken,
     BlacklistEntry,
     Chat,
     ChatDailyStat,
@@ -47,9 +48,11 @@ from app.services.auth_service import (
     create_demo_session,
     create_session,
     ensure_telegram_user,
+    issue_token,
     login_email,
     panel_magic_link,
     register_email,
+    user_primary_org,
     verify_telegram_login,
 )
 from app.services.event_service import ensure_settings
@@ -315,6 +318,150 @@ async def auth_panel_link(
         "panel_link": panel_magic_link(get_settings().public_link_base, token),
         "expires_in": 300,
     }
+
+
+class SelectOrganizationRequest(BaseModel):
+    org_id: int
+
+
+class TelegramLinkStatusRequest(BaseModel):
+    code: str
+
+
+async def _panel_organizations_payload(session: AsyncSession, user: User) -> dict[str, Any]:
+    rows = list(
+        (
+            await session.execute(
+                select(Membership, Organization)
+                .join(Organization, Organization.id == Membership.org_id)
+                .where(Membership.user_id == user.id)
+                .order_by(Membership.id.asc())
+            )
+        ).all()
+    )
+    primary_org, _role = await user_primary_org(session, user)
+    active_org_id = primary_org.id if primary_org is not None else None
+    return {
+        "active_org_id": active_org_id,
+        "organizations": [
+            {
+                "id": org.id,
+                "name": org.name,
+                "slug": org.slug,
+                "status": org.status,
+                "role": membership.role,
+                "is_demo": bool(org.is_demo),
+                "is_active": org.id == active_org_id,
+            }
+            for membership, org in rows
+        ],
+    }
+
+
+@router.get("/organizations")
+async def panel_organizations(
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await _panel_organizations_payload(session, ctx.user)
+
+
+@router.post("/organizations/select")
+async def panel_select_organization(
+    payload: SelectOrganizationRequest,
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    membership = (
+        await session.execute(
+            select(Membership).where(
+                Membership.user_id == ctx.user.id,
+                Membership.org_id == payload.org_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if membership is None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    org = await session.get(Organization, payload.org_id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    ctx.user.active_org_id = org.id
+    await session.flush()
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=ctx.user.id,
+        action="panel.org_select",
+        details={"org_id": org.id},
+    )
+    result = await _panel_organizations_payload(session, ctx.user)
+    await session.commit()
+    return result
+
+
+@router.post("/telegram/link-code")
+async def panel_telegram_link_code(
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может подключать чаты")
+    settings = get_settings()
+    bot_username = settings.telegram_moderator_bot_username.lstrip("@")
+    code = await issue_token(
+        session, kind="chat_link", org_id=ctx.org.id, ttl_seconds=900, short=True
+    )
+    deep_link = f"https://t.me/{bot_username}?startgroup={code}" if bot_username else None
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="panel.chat_link_code",
+        details={"expires_in": 900},
+    )
+    await session.commit()
+    return {
+        "code": code,
+        "expires_in": 900,
+        "deep_link": deep_link,
+        "command_hint": f"/link {code}",
+        "moderator_bot_username": bot_username or None,
+    }
+
+
+@router.post("/telegram/link-status")
+async def panel_telegram_link_status(
+    payload: TelegramLinkStatusRequest,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    code = payload.code.strip().upper()
+    if not code:
+        raise HTTPException(status_code=400, detail="Укажите код привязки")
+    token = (
+        await session.execute(
+            select(AuthToken).where(
+                AuthToken.token_hash == hash_token(code),
+                AuthToken.kind == "chat_link",
+                AuthToken.org_id == ctx.org.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if token is None:
+        raise HTTPException(status_code=404, detail="Код привязки не найден")
+    used = token.used_at is not None
+    expired = token.expires_at <= datetime.now(UTC)
+    chats_count = int(
+        (
+            await session.execute(
+                select(func.count()).select_from(Chat).where(Chat.org_id == ctx.org.id)
+            )
+        ).scalar_one()
+    )
+    return {"used": used, "expired": expired and not used, "chats_count": chats_count}
 
 
 @router.get("/me")

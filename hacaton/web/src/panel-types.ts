@@ -61,6 +61,36 @@ export interface LinkCodeResponse {
   deep_link: string | null;
   command_hint: string;
   expires_in: number;
+  moderator_bot_username?: string | null;
+}
+
+export interface OrganizationItem {
+  id: number;
+  name: string;
+  slug: string;
+  status: string;
+  role: string;
+  is_demo: boolean;
+  is_active: boolean;
+}
+
+export interface OrganizationsResponse {
+  active_org_id: number | null;
+  organizations: OrganizationItem[];
+}
+
+export interface TelegramLinkCodeResponse {
+  code: string;
+  expires_in: number;
+  deep_link: string | null;
+  command_hint: string;
+  moderator_bot_username: string | null;
+}
+
+export interface TelegramLinkStatusResponse {
+  used: boolean;
+  expired: boolean;
+  chats_count: number;
 }
 
 export interface IncidentItem {

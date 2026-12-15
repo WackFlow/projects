@@ -7,6 +7,11 @@ import type {
   TelegramDeeplinkStatusResponse,
 } from "./api-types";
 import { BRAND_NAME, FALLBACK_BOT_USERNAMES } from "./brand";
+import type {
+  OrganizationsResponse,
+  TelegramLinkCodeResponse,
+  TelegramLinkStatusResponse,
+} from "./panel-types";
 
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? "";
 const TOKEN_KEY = "cs_panel_token";
@@ -188,6 +193,30 @@ export async function submitTelegramCode(
     method: "POST",
     body: JSON.stringify(payload),
     skipAuth,
+  });
+}
+
+export async function fetchOrganizations(): Promise<OrganizationsResponse> {
+  return api<OrganizationsResponse>("/api/panel/organizations");
+}
+
+export async function selectOrganization(orgId: number): Promise<OrganizationsResponse> {
+  return api<OrganizationsResponse>("/api/panel/organizations/select", {
+    method: "POST",
+    body: JSON.stringify({ org_id: orgId }),
+  });
+}
+
+export async function createTelegramLinkCode(): Promise<TelegramLinkCodeResponse> {
+  return api<TelegramLinkCodeResponse>("/api/panel/telegram/link-code", {
+    method: "POST",
+  });
+}
+
+export async function checkTelegramLinkStatus(code: string): Promise<TelegramLinkStatusResponse> {
+  return api<TelegramLinkStatusResponse>("/api/panel/telegram/link-status", {
+    method: "POST",
+    body: JSON.stringify({ code }),
   });
 }
 

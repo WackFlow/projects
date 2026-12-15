@@ -3,9 +3,7 @@ import { useState } from "react";
 import { categoryLabel, checkText } from "../api";
 import type { CheckRequest, CheckResponse } from "../api-types";
 import { BrandMark } from "../components/BrandMark";
-import { Shell } from "../components/Shell";
 import { VerdictBadge } from "../components/VerdictBadge";
-import { useBrandLinks } from "../useBrand";
 
 interface Preset {
   id: string;
@@ -148,8 +146,11 @@ function TraceStep({ code, title, state, stateLabel, reason, children }: StepPro
   );
 }
 
-export function Playground() {
-  const links = useBrandLinks();
+interface PlaygroundProps {
+  embedded?: boolean;
+}
+
+export function Playground({ embedded = false }: PlaygroundProps) {
   const [text, setText] = useState(PRESETS[0].text);
   const [activePreset, setActivePreset] = useState<string | null>(PRESETS[0].id);
   const [useLlm, setUseLlm] = useState(true);
@@ -266,461 +267,436 @@ export function Playground() {
   const currentSkippedCount = skipped || cached ? 1 : 0;
 
   return (
-    <Shell>
-      <main>
+    <main className={embedded ? "console-playground" : undefined}>
+      {embedded ? (
+        <div className="panel-header">
+          <div>
+            <h1>Playground</h1>
+            <p>
+              Реальный движок L0–L2 без исполнения санкций: вердикт, трассировка слоёв и расход
+              токенов LLM.
+            </p>
+          </div>
+        </div>
+      ) : (
         <section className="container page-head">
           <span className="eyebrow">Playground · реальный движок L0–L2</span>
           <h1>Проверьте сообщение</h1>
           <p>
-            Тот же конвейер, что работает в ботах и API. Санкции здесь не исполняются: видно
+            Тот же конвейер, что работает в Telegram-боте и API. Санкции здесь не исполняются: видно
             вердикт, сработавшие правила, каждый слой трассировки и то, как расходуются или
             экономятся токены LLM.
           </p>
         </section>
+      )}
 
-        <section className="container playground">
-          <div className="playground-grid">
-            <div className="playground-card">
-              <label className="field-label" htmlFor="pg-text">
-                Текст сообщения
-              </label>
-              <textarea
-                id="pg-text"
-                value={text}
-                onChange={(event) => {
-                  setText(event.target.value);
-                  setActivePreset(null);
-                }}
-                rows={6}
-                maxLength={8000}
-                placeholder="Вставьте текст сообщения или подозрительную ссылку..."
-              />
-              <div className="sample-row">
-                {PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    className={activePreset === preset.id ? "sample-chip active" : "sample-chip"}
-                    onClick={() => applyPreset(preset)}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="checkbox-row">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={useLlm}
-                    onChange={(event) => setUseLlm(event.target.checked)}
-                  />
-                  Разрешить LLM-судье (use_llm) работать в пограничной зоне
-                </label>
-              </div>
-
-              <details className="mt-12">
-                <summary className="muted" style={{ cursor: "pointer", fontSize: 13 }}>
-                  Пороги review / block: {reviewThreshold} / {blockThreshold}
-                </summary>
-                <div className="form-grid mt-12">
-                  <div>
-                    <label className="field-label" htmlFor="pg-review">
-                      Порог review: {reviewThreshold}
-                    </label>
-                    <input
-                      id="pg-review"
-                      type="range"
-                      min={10}
-                      max={90}
-                      value={reviewThreshold}
-                      onChange={(event) => {
-                        const value = Number(event.target.value);
-                        setReviewThreshold(Math.min(value, Math.max(10, blockThreshold - 1)));
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label" htmlFor="pg-block">
-                      Порог block: {blockThreshold}
-                    </label>
-                    <input
-                      id="pg-block"
-                      type="range"
-                      min={30}
-                      max={100}
-                      value={blockThreshold}
-                      onChange={(event) => {
-                        const value = Number(event.target.value);
-                        setBlockThreshold(Math.max(value, Math.min(100, reviewThreshold + 1)));
-                      }}
-                    />
-                  </div>
-                </div>
-              </details>
-
-              <div className="inline-actions">
+      <section className={embedded ? "playground" : "container playground"}>
+        <div className="playground-grid">
+          <div className="playground-card">
+            <label className="field-label" htmlFor="pg-text">
+              Текст сообщения
+            </label>
+            <textarea
+              id="pg-text"
+              value={text}
+              onChange={(event) => {
+                setText(event.target.value);
+                setActivePreset(null);
+              }}
+              rows={6}
+              maxLength={8000}
+              placeholder="Вставьте текст сообщения или подозрительную ссылку..."
+            />
+            <div className="sample-row">
+              {PRESETS.map((preset) => (
                 <button
+                  key={preset.id}
                   type="button"
-                  className="btn btn-primary"
-                  onClick={runCheck}
-                  disabled={loading || !text.trim()}
+                  className={activePreset === preset.id ? "sample-chip active" : "sample-chip"}
+                  onClick={() => applyPreset(preset)}
                 >
-                  {loading && <span className="spinner" />}
-                  {loading ? "Проверяем..." : "Проверить"}
+                  {preset.label}
                 </button>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  POST /api/v1/check · без исполнения действий
-                </span>
-              </div>
-              {error && <div className="error-text">{error}</div>}
-
-              <div className="auth-divider">Подключение ботов</div>
-              <div className="inline-actions" style={{ marginTop: 0 }}>
-                <a
-                  href={links.moderatorBot.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-ghost btn-small"
-                >
-                  Модератор @{links.moderatorBot.username}
-                </a>
-                <a
-                  href={links.configBot.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-ghost btn-small"
-                >
-                  Конфигуратор @{links.configBot.username}
-                </a>
-                <a
-                  href={links.supportBot.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-quiet btn-small"
-                >
-                  Поддержка @{links.supportBot.username}
-                </a>
-              </div>
+              ))}
             </div>
 
-            <div className="stack">
-              <div className="playground-card">
-                {!result && (
-                  <div
-                    className="empty-state"
-                    style={{ border: "none", background: "transparent" }}
-                  >
-                    <BrandMark size="lg" decorative />
-                    <h3 className="mt-12">Результат появится здесь</h3>
-                    <p>
-                      Выберите один из пяти сценариев слева или вставьте свой текст. После проверки
-                      здесь появится вердикт, трассировка L0 → L1 → L2 → decide и раздельные
-                      счётчики LLM.
-                    </p>
-                  </div>
-                )}
+            <div className="checkbox-row">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={useLlm}
+                  onChange={(event) => setUseLlm(event.target.checked)}
+                />
+                Разрешить LLM-судье (use_llm) работать в пограничной зоне
+              </label>
+            </div>
 
-                {result && (
-                  <>
-                    <div className="incident-top">
-                      <div>
-                        <VerdictBadge verdict={result.verdict} />
-                        <div className="mt-12">
-                          <strong>
-                            {result.category ? categoryLabel(result.category) : "Без категории"}
-                          </strong>
-                          {(result.categories ?? []).length > 0 && (
-                            <span className="muted" style={{ fontSize: 13 }}>
-                              {" "}
-                              · {(result.categories ?? []).map(categoryLabel).join(", ")}
-                            </span>
-                          )}
-                        </div>
-                        <div className="tag-row mt-12">
-                          <span className="badge">{result.latency_ms ?? 0} мс</span>
-                          {result.requires_manual_review && (
-                            <span className="badge badge-warn">требуется ручная проверка</span>
-                          )}
-                          {layers.map((layer) => (
-                            <span className="badge badge-sage" key={layer}>
-                              слой {layer}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                      <div style={{ textAlign: "right" }}>
-                        <div className="score-ring">{result.score}</div>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          risk score
-                        </div>
-                      </div>
-                    </div>
-
-                    <p className="incident-text">
-                      {result.explanation || "Нарушений не найдено — сообщение можно пропустить."}
-                    </p>
-
-                    <h3 className="meter-group-title">Эта проверка</h3>
-                    <div className="meter-grid">
-                      <div className="meter-card">
-                        <h4>Фактический вызов LLM</h4>
-                        <div className="meter-main">{actualCalled ? "1" : "0"}</div>
-                        <div className="meter-note">
-                          {actualCalled ? "модель реально вызвана" : "модель не вызывалась"}
-                        </div>
-                        <dl className="meter-kv">
-                          <div>
-                            <dt>prompt tokens</dt>
-                            <dd>{result.prompt_tokens ?? 0}</dd>
-                          </div>
-                          <div>
-                            <dt>completion tokens</dt>
-                            <dd>{result.completion_tokens ?? 0}</dd>
-                          </div>
-                          <div>
-                            <dt>расход, оценка</dt>
-                            <dd>{formatCost(result.cost_micros ?? 0)}</dd>
-                          </div>
-                        </dl>
-                      </div>
-                      <div className="meter-card">
-                        <h4>Пропущенные вызовы</h4>
-                        <div className="meter-main">{currentSkippedCount}</div>
-                        <div className="meter-note">LLM не вызывалась</div>
-                        <dl className="meter-kv">
-                          <div>
-                            <dt>llm_skipped</dt>
-                            <dd>{yesNo(skipped)}</dd>
-                          </div>
-                          <div>
-                            <dt>кэш вердикта</dt>
-                            <dd>{yesNo(cached)}</dd>
-                          </div>
-                          <div>
-                            <dt>ошибка LLM</dt>
-                            <dd>{yesNo(failed)}</dd>
-                          </div>
-                        </dl>
-                      </div>
-                      <div className="meter-card">
-                        <h4>Экономия токенов</h4>
-                        <div className="meter-main">{result.tokens_saved ?? 0}</div>
-                        <div className="meter-note">
-                          оценка сэкономленных токенов относительно вызова модели
-                        </div>
-                      </div>
-                    </div>
-
-                    <h3 className="meter-group-title">Трассировка L0 → L1 → L2 → decide</h3>
-                    <div className="trace-stepper">
-                      <TraceStep
-                        code="L0"
-                        title="Pre-flight и нормализация"
-                        state={hasL0 ? "done" : "skipped"}
-                        stateLabel={hasL0 ? "выполнен" : "нет данных"}
-                        reason={
-                          hasL0
-                            ? l0.normalized_empty
-                              ? "После нормализации текст пуст — сообщение закрыто на L0."
-                              : "Нормализация и pre-flight проверки выполнены."
-                            : "Шаг L0 не зафиксирован в трассировке (совместимость со старым ответом)."
-                        }
-                      >
-                        {hasL0 && l0Entries.length > 0 && (
-                          <dl className="trace-step-kv">
-                            {l0Entries.slice(0, 6).map(([key, value]) => (
-                              <div key={key}>
-                                <dt>{key}:</dt>
-                                <dd>{value}</dd>
-                              </div>
-                            ))}
-                          </dl>
-                        )}
-                      </TraceStep>
-
-                      <TraceStep
-                        code="L1"
-                        title="Правила, морфология и ссылки"
-                        state={hasL1 || layers.includes("L1") ? "done" : "skipped"}
-                        stateLabel={hasL1 || layers.includes("L1") ? "выполнен" : "нет данных"}
-                        reason={
-                          hasL1
-                            ? `L1 вернул score ${String(l1.score ?? result.score)} и действие ${String(l1.action ?? result.action)}; сработавших правил: ${l1Findings.length}.`
-                            : layers.includes("L1")
-                              ? "Слой L1 отмечен в списке выполненных слоёв."
-                              : "Нет данных L1 в трассировке."
-                        }
-                      >
-                        {hasL1 && (
-                          <div className="trace-step-meta">
-                            <span className="trace-pill">score: {String(l1.score ?? "—")}</span>
-                            <span className="trace-pill">action: {String(l1.action ?? "—")}</span>
-                            <span className="trace-pill">findings: {l1Findings.length}</span>
-                          </div>
-                        )}
-                        {l1Findings.length > 0 && (
-                          <ul className="trace-step-kv" style={{ paddingLeft: 18, marginTop: 8 }}>
-                            {l1Findings.slice(0, 4).map((finding, index) => (
-                              <li key={`${finding.rule_id ?? "rule"}-${index}`}>
-                                {finding.title ?? finding.rule_id ?? "правило"} · score{" "}
-                                {finding.score ?? "—"}
-                              </li>
-                            ))}
-                            {l1Findings.length > 4 && (
-                              <li className="muted">и ещё {l1Findings.length - 4}…</li>
-                            )}
-                          </ul>
-                        )}
-                      </TraceStep>
-
-                      <TraceStep
-                        code="L2"
-                        title="LLM-судья"
-                        state={l2State}
-                        stateLabel={l2StateLabel}
-                        reason={l2Reason}
-                      >
-                        <div className="trace-step-meta">
-                          <span className="trace-pill">status: {llmStatus}</span>
-                          {actualCalled && (
-                            <>
-                              <span className="trace-pill">
-                                prompt: {result.prompt_tokens ?? 0}
-                              </span>
-                              <span className="trace-pill">
-                                completion: {result.completion_tokens ?? 0}
-                              </span>
-                              <span className="trace-pill">
-                                расход (оценка): {formatUsd(result.cost_micros ?? 0)}
-                              </span>
-                            </>
-                          )}
-                          {cached && <span className="trace-pill">cached: да</span>}
-                          {failed && <span className="trace-pill">причина: {failureReason}</span>}
-                          {typeof l2.verdict === "string" && (
-                            <span className="trace-pill">вердикт: {l2.verdict}</span>
-                          )}
-                          {typeof l2.risk_score === "number" && (
-                            <span className="trace-pill">risk_score: {l2.risk_score}</span>
-                          )}
-                        </div>
-                        {typeof l2.explanation === "string" && l2.explanation && (
-                          <div className="finding-explain">{l2.explanation}</div>
-                        )}
-                      </TraceStep>
-
-                      <TraceStep
-                        code="DECIDE"
-                        title="Итоговый вердикт"
-                        state="done"
-                        stateLabel="выполнен"
-                        reason={`Решение: ${decisionVerdict} · score ${decisionScore}${
-                          decisionCategories.length > 0
-                            ? ` · категории: ${decisionCategories.map(categoryLabel).join(", ")}`
-                            : ""
-                        }`}
-                      >
-                        <div className="trace-step-meta">
-                          {decisionCategories.map((category) => (
-                            <span className="trace-pill" key={category}>
-                              {categoryLabel(category)}
-                            </span>
-                          ))}
-                        </div>
-                      </TraceStep>
-                    </div>
-
-                    <h4 className="mt-20">Сработавшие правила</h4>
-                    {findings.length === 0 && (
-                      <div className="muted" style={{ fontSize: 13 }}>
-                        Ни одно правило не сработало.
-                      </div>
-                    )}
-                    {findings.map((finding, index) => (
-                      <div className="finding-card" key={`${finding.rule_id ?? "rule"}-${index}`}>
-                        <strong>{finding.title ?? finding.rule_id ?? "Правило"}</strong>
-                        <div className="finding-meta">
-                          {finding.rule_id ?? "—"} · {categoryLabel(finding.category)} · score{" "}
-                          {finding.score ?? "—"} · {finding.severity ?? "—"} ·{" "}
-                          {finding.detector ?? "—"}
-                        </div>
-                        {finding.explain && (
-                          <div className="finding-explain">{finding.explain}</div>
-                        )}
-                      </div>
-                    ))}
-
-                    <details className="mt-16">
-                      <summary className="muted" style={{ cursor: "pointer", fontSize: 13 }}>
-                        JSON трассировки
-                      </summary>
-                      <pre className="pre-json mt-12">
-                        {JSON.stringify(result.trace ?? {}, null, 2)}
-                      </pre>
-                    </details>
-                  </>
-                )}
-              </div>
-
-              <div className="playground-card">
-                <div className="incident-top">
-                  <h3 className="mt-0" style={{ marginBottom: 0 }}>
-                    За сессию
-                  </h3>
-                  <span className="badge">проверок: {stats.checks}</span>
+            <details className="mt-12">
+              <summary className="muted" style={{ cursor: "pointer", fontSize: 13 }}>
+                Пороги review / block: {reviewThreshold} / {blockThreshold}
+              </summary>
+              <div className="form-grid mt-12">
+                <div>
+                  <label className="field-label" htmlFor="pg-review">
+                    Порог review: {reviewThreshold}
+                  </label>
+                  <input
+                    id="pg-review"
+                    type="range"
+                    min={10}
+                    max={90}
+                    value={reviewThreshold}
+                    onChange={(event) => {
+                      const value = Number(event.target.value);
+                      setReviewThreshold(Math.min(value, Math.max(10, blockThreshold - 1)));
+                    }}
+                  />
                 </div>
-                <div className="meter-grid">
-                  <div className="meter-card">
-                    <h4>Фактические вызовы LLM</h4>
-                    <div className="meter-main">{stats.actualCalls}</div>
-                    <div className="meter-note">только реальные обращения к модели</div>
-                    <dl className="meter-kv">
-                      <div>
-                        <dt>prompt tokens</dt>
-                        <dd>{stats.promptTokens}</dd>
+                <div>
+                  <label className="field-label" htmlFor="pg-block">
+                    Порог block: {blockThreshold}
+                  </label>
+                  <input
+                    id="pg-block"
+                    type="range"
+                    min={30}
+                    max={100}
+                    value={blockThreshold}
+                    onChange={(event) => {
+                      const value = Number(event.target.value);
+                      setBlockThreshold(Math.max(value, Math.min(100, reviewThreshold + 1)));
+                    }}
+                  />
+                </div>
+              </div>
+            </details>
+
+            <div className="inline-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={runCheck}
+                disabled={loading || !text.trim()}
+              >
+                {loading && <span className="spinner" />}
+                {loading ? "Проверяем..." : "Проверить"}
+              </button>
+              <span className="muted" style={{ fontSize: 12 }}>
+                POST /api/v1/check · без исполнения действий
+              </span>
+            </div>
+            {error && <div className="error-text">{error}</div>}
+          </div>
+
+          <div className="stack">
+            <div className="playground-card">
+              {!result && (
+                <div className="empty-state" style={{ border: "none", background: "transparent" }}>
+                  <BrandMark size="lg" decorative />
+                  <h3 className="mt-12">Результат появится здесь</h3>
+                  <p>
+                    Выберите один из пяти сценариев слева или вставьте свой текст. После проверки
+                    здесь появится вердикт, трассировка L0 → L1 → L2 → decide и раздельные счётчики
+                    LLM.
+                  </p>
+                </div>
+              )}
+
+              {result && (
+                <>
+                  <div className="incident-top">
+                    <div>
+                      <VerdictBadge verdict={result.verdict} />
+                      <div className="mt-12">
+                        <strong>
+                          {result.category ? categoryLabel(result.category) : "Без категории"}
+                        </strong>
+                        {(result.categories ?? []).length > 0 && (
+                          <span className="muted" style={{ fontSize: 13 }}>
+                            {" "}
+                            · {(result.categories ?? []).map(categoryLabel).join(", ")}
+                          </span>
+                        )}
                       </div>
-                      <div>
-                        <dt>completion tokens</dt>
-                        <dd>{stats.completionTokens}</dd>
+                      <div className="tag-row mt-12">
+                        <span className="badge">{result.latency_ms ?? 0} мс</span>
+                        {result.requires_manual_review && (
+                          <span className="badge badge-warn">требуется ручная проверка</span>
+                        )}
+                        {layers.map((layer) => (
+                          <span className="badge badge-sage" key={layer}>
+                            слой {layer}
+                          </span>
+                        ))}
                       </div>
-                      <div>
-                        <dt>расход, оценка</dt>
-                        <dd>{formatCost(stats.costMicros)}</dd>
+                    </div>
+                    <div style={{ textAlign: "right" }}>
+                      <div className="score-ring">{result.score}</div>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        risk score
                       </div>
-                    </dl>
-                  </div>
-                  <div className="meter-card">
-                    <h4>Пропущенные вызовы</h4>
-                    <div className="meter-main">{stats.skippedCalls}</div>
-                    <div className="meter-note">LLM не вызывалась (включая кэш)</div>
-                    <dl className="meter-kv">
-                      <div>
-                        <dt>из них кэш</dt>
-                        <dd>{stats.cachedCalls}</dd>
-                      </div>
-                      <div>
-                        <dt>ошибки LLM</dt>
-                        <dd>{stats.failedCalls}</dd>
-                      </div>
-                    </dl>
-                  </div>
-                  <div className="meter-card">
-                    <h4>Сэкономлено токенов</h4>
-                    <div className="meter-main">{stats.savedTokens}</div>
-                    <div className="meter-note">
-                      оценка: столько токенов не пришлось отправить модели
                     </div>
                   </div>
-                </div>
-                <p className="muted" style={{ fontSize: 12, margin: 0 }}>
-                  Фактический расход и оценка экономии считаются раздельно и не суммируются.
-                </p>
+
+                  <p className="incident-text">
+                    {result.explanation || "Нарушений не найдено — сообщение можно пропустить."}
+                  </p>
+
+                  <h3 className="meter-group-title">Эта проверка</h3>
+                  <div className="meter-grid">
+                    <div className="meter-card">
+                      <h4>Фактический вызов LLM</h4>
+                      <div className="meter-main">{actualCalled ? "1" : "0"}</div>
+                      <div className="meter-note">
+                        {actualCalled ? "модель реально вызвана" : "модель не вызывалась"}
+                      </div>
+                      <dl className="meter-kv">
+                        <div>
+                          <dt>prompt tokens</dt>
+                          <dd>{result.prompt_tokens ?? 0}</dd>
+                        </div>
+                        <div>
+                          <dt>completion tokens</dt>
+                          <dd>{result.completion_tokens ?? 0}</dd>
+                        </div>
+                        <div>
+                          <dt>расход, оценка</dt>
+                          <dd>{formatCost(result.cost_micros ?? 0)}</dd>
+                        </div>
+                      </dl>
+                    </div>
+                    <div className="meter-card">
+                      <h4>Пропущенные вызовы</h4>
+                      <div className="meter-main">{currentSkippedCount}</div>
+                      <div className="meter-note">LLM не вызывалась</div>
+                      <dl className="meter-kv">
+                        <div>
+                          <dt>llm_skipped</dt>
+                          <dd>{yesNo(skipped)}</dd>
+                        </div>
+                        <div>
+                          <dt>кэш вердикта</dt>
+                          <dd>{yesNo(cached)}</dd>
+                        </div>
+                        <div>
+                          <dt>ошибка LLM</dt>
+                          <dd>{yesNo(failed)}</dd>
+                        </div>
+                      </dl>
+                    </div>
+                    <div className="meter-card">
+                      <h4>Экономия токенов</h4>
+                      <div className="meter-main">{result.tokens_saved ?? 0}</div>
+                      <div className="meter-note">
+                        оценка сэкономленных токенов относительно вызова модели
+                      </div>
+                    </div>
+                  </div>
+
+                  <h3 className="meter-group-title">Трассировка L0 → L1 → L2 → decide</h3>
+                  <div className="trace-stepper">
+                    <TraceStep
+                      code="L0"
+                      title="Pre-flight и нормализация"
+                      state={hasL0 ? "done" : "skipped"}
+                      stateLabel={hasL0 ? "выполнен" : "нет данных"}
+                      reason={
+                        hasL0
+                          ? l0.normalized_empty
+                            ? "После нормализации текст пуст — сообщение закрыто на L0."
+                            : "Нормализация и pre-flight проверки выполнены."
+                          : "Шаг L0 не зафиксирован в трассировке (совместимость со старым ответом)."
+                      }
+                    >
+                      {hasL0 && l0Entries.length > 0 && (
+                        <dl className="trace-step-kv">
+                          {l0Entries.slice(0, 6).map(([key, value]) => (
+                            <div key={key}>
+                              <dt>{key}:</dt>
+                              <dd>{value}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      )}
+                    </TraceStep>
+
+                    <TraceStep
+                      code="L1"
+                      title="Правила, морфология и ссылки"
+                      state={hasL1 || layers.includes("L1") ? "done" : "skipped"}
+                      stateLabel={hasL1 || layers.includes("L1") ? "выполнен" : "нет данных"}
+                      reason={
+                        hasL1
+                          ? `L1 вернул score ${String(l1.score ?? result.score)} и действие ${String(l1.action ?? result.action)}; сработавших правил: ${l1Findings.length}.`
+                          : layers.includes("L1")
+                            ? "Слой L1 отмечен в списке выполненных слоёв."
+                            : "Нет данных L1 в трассировке."
+                      }
+                    >
+                      {hasL1 && (
+                        <div className="trace-step-meta">
+                          <span className="trace-pill">score: {String(l1.score ?? "—")}</span>
+                          <span className="trace-pill">action: {String(l1.action ?? "—")}</span>
+                          <span className="trace-pill">findings: {l1Findings.length}</span>
+                        </div>
+                      )}
+                      {l1Findings.length > 0 && (
+                        <ul className="trace-step-kv" style={{ paddingLeft: 18, marginTop: 8 }}>
+                          {l1Findings.slice(0, 4).map((finding, index) => (
+                            <li key={`${finding.rule_id ?? "rule"}-${index}`}>
+                              {finding.title ?? finding.rule_id ?? "правило"} · score{" "}
+                              {finding.score ?? "—"}
+                            </li>
+                          ))}
+                          {l1Findings.length > 4 && (
+                            <li className="muted">и ещё {l1Findings.length - 4}…</li>
+                          )}
+                        </ul>
+                      )}
+                    </TraceStep>
+
+                    <TraceStep
+                      code="L2"
+                      title="LLM-судья"
+                      state={l2State}
+                      stateLabel={l2StateLabel}
+                      reason={l2Reason}
+                    >
+                      <div className="trace-step-meta">
+                        <span className="trace-pill">status: {llmStatus}</span>
+                        {actualCalled && (
+                          <>
+                            <span className="trace-pill">prompt: {result.prompt_tokens ?? 0}</span>
+                            <span className="trace-pill">
+                              completion: {result.completion_tokens ?? 0}
+                            </span>
+                            <span className="trace-pill">
+                              расход (оценка): {formatUsd(result.cost_micros ?? 0)}
+                            </span>
+                          </>
+                        )}
+                        {cached && <span className="trace-pill">cached: да</span>}
+                        {failed && <span className="trace-pill">причина: {failureReason}</span>}
+                        {typeof l2.verdict === "string" && (
+                          <span className="trace-pill">вердикт: {l2.verdict}</span>
+                        )}
+                        {typeof l2.risk_score === "number" && (
+                          <span className="trace-pill">risk_score: {l2.risk_score}</span>
+                        )}
+                      </div>
+                      {typeof l2.explanation === "string" && l2.explanation && (
+                        <div className="finding-explain">{l2.explanation}</div>
+                      )}
+                    </TraceStep>
+
+                    <TraceStep
+                      code="DECIDE"
+                      title="Итоговый вердикт"
+                      state="done"
+                      stateLabel="выполнен"
+                      reason={`Решение: ${decisionVerdict} · score ${decisionScore}${
+                        decisionCategories.length > 0
+                          ? ` · категории: ${decisionCategories.map(categoryLabel).join(", ")}`
+                          : ""
+                      }`}
+                    >
+                      <div className="trace-step-meta">
+                        {decisionCategories.map((category) => (
+                          <span className="trace-pill" key={category}>
+                            {categoryLabel(category)}
+                          </span>
+                        ))}
+                      </div>
+                    </TraceStep>
+                  </div>
+
+                  <h4 className="mt-20">Сработавшие правила</h4>
+                  {findings.length === 0 && (
+                    <div className="muted" style={{ fontSize: 13 }}>
+                      Ни одно правило не сработало.
+                    </div>
+                  )}
+                  {findings.map((finding, index) => (
+                    <div className="finding-card" key={`${finding.rule_id ?? "rule"}-${index}`}>
+                      <strong>{finding.title ?? finding.rule_id ?? "Правило"}</strong>
+                      <div className="finding-meta">
+                        {finding.rule_id ?? "—"} · {categoryLabel(finding.category)} · score{" "}
+                        {finding.score ?? "—"} · {finding.severity ?? "—"} ·{" "}
+                        {finding.detector ?? "—"}
+                      </div>
+                      {finding.explain && <div className="finding-explain">{finding.explain}</div>}
+                    </div>
+                  ))}
+
+                  <details className="mt-16">
+                    <summary className="muted" style={{ cursor: "pointer", fontSize: 13 }}>
+                      JSON трассировки
+                    </summary>
+                    <pre className="pre-json mt-12">
+                      {JSON.stringify(result.trace ?? {}, null, 2)}
+                    </pre>
+                  </details>
+                </>
+              )}
+            </div>
+
+            <div className="playground-card">
+              <div className="incident-top">
+                <h3 className="mt-0" style={{ marginBottom: 0 }}>
+                  За сессию
+                </h3>
+                <span className="badge">проверок: {stats.checks}</span>
               </div>
+              <div className="meter-grid">
+                <div className="meter-card">
+                  <h4>Фактические вызовы LLM</h4>
+                  <div className="meter-main">{stats.actualCalls}</div>
+                  <div className="meter-note">только реальные обращения к модели</div>
+                  <dl className="meter-kv">
+                    <div>
+                      <dt>prompt tokens</dt>
+                      <dd>{stats.promptTokens}</dd>
+                    </div>
+                    <div>
+                      <dt>completion tokens</dt>
+                      <dd>{stats.completionTokens}</dd>
+                    </div>
+                    <div>
+                      <dt>расход, оценка</dt>
+                      <dd>{formatCost(stats.costMicros)}</dd>
+                    </div>
+                  </dl>
+                </div>
+                <div className="meter-card">
+                  <h4>Пропущенные вызовы</h4>
+                  <div className="meter-main">{stats.skippedCalls}</div>
+                  <div className="meter-note">LLM не вызывалась (включая кэш)</div>
+                  <dl className="meter-kv">
+                    <div>
+                      <dt>из них кэш</dt>
+                      <dd>{stats.cachedCalls}</dd>
+                    </div>
+                    <div>
+                      <dt>ошибки LLM</dt>
+                      <dd>{stats.failedCalls}</dd>
+                    </div>
+                  </dl>
+                </div>
+                <div className="meter-card">
+                  <h4>Сэкономлено токенов</h4>
+                  <div className="meter-main">{stats.savedTokens}</div>
+                  <div className="meter-note">
+                    оценка: столько токенов не пришлось отправить модели
+                  </div>
+                </div>
+              </div>
+              <p className="muted" style={{ fontSize: 12, margin: 0 }}>
+                Фактический расход и оценка экономии считаются раздельно и не суммируются.
+              </p>
             </div>
           </div>
-        </section>
-      </main>
-    </Shell>
+        </div>
+      </section>
+    </main>
   );
 }

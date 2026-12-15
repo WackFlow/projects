@@ -2,15 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError, api, clearToken } from "../../api";
 import { formatDateTime, formatNumber, formatUsd } from "../../format";
-import type { IncidentItem, MeData, PanelTab, StatsData } from "../../panel-types";
+import type { IncidentItem, MeData, StatsData } from "../../panel-types";
 import { VerdictBadge } from "../VerdictBadge";
+import { StatsTab } from "./StatsTab";
 
 interface OverviewTabProps {
   me: MeData;
-  onSelectTab: (tab: PanelTab) => void;
 }
 
-export function OverviewTab({ me, onSelectTab }: OverviewTabProps) {
+export function OverviewTab({ me }: OverviewTabProps) {
   const navigate = useNavigate();
   const [stats, setStats] = useState<StatsData | null>(null);
   const [incidents, setIncidents] = useState<IncidentItem[]>([]);
@@ -56,11 +56,11 @@ export function OverviewTab({ me, onSelectTab }: OverviewTabProps) {
           </p>
         </div>
         <div className="inline-actions" style={{ marginTop: 0 }}>
-          <Link to="/playground" className="btn btn-ghost btn-small">
+          <Link to="/app/playground" className="btn btn-ghost btn-small">
             Playground
           </Link>
-          <Link to="/profile" className="btn btn-ghost btn-small">
-            Профиль
+          <Link to="/app/settings" className="btn btn-ghost btn-small">
+            Настройки
           </Link>
         </div>
       </div>
@@ -112,13 +112,9 @@ export function OverviewTab({ me, onSelectTab }: OverviewTabProps) {
             <div className="panel-section" style={{ marginTop: 0 }}>
               <div className="incident-top" style={{ marginBottom: 10 }}>
                 <h3 style={{ margin: 0 }}>Последние инциденты</h3>
-                <button
-                  type="button"
-                  className="btn btn-quiet btn-small"
-                  onClick={() => onSelectTab("incidents")}
-                >
+                <Link to="/app/incidents" className="btn btn-quiet btn-small">
                   Все инциденты
-                </button>
+                </Link>
               </div>
               {incidents.length === 0 && (
                 <p className="muted" style={{ fontSize: 13, margin: 0 }}>
@@ -156,31 +152,22 @@ export function OverviewTab({ me, onSelectTab }: OverviewTabProps) {
             <div className="panel-section" style={{ marginTop: 0 }}>
               <h3>Быстрые переходы</h3>
               <div className="stack">
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => onSelectTab("chats")}
-                >
-                  Чаты и правила
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => onSelectTab("incidents")}
-                >
+                <Link to="/app/chats" className="btn btn-ghost">
+                  Чаты организации
+                </Link>
+                <Link to="/app/rules" className="btn btn-ghost">
+                  Текстовые правила чатов
+                </Link>
+                <Link to="/app/incidents" className="btn btn-ghost">
                   Лента инцидентов и журнал исполнения
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => onSelectTab("stats")}
-                >
-                  Статистика и расход LLM
-                </button>
-                <button type="button" className="btn btn-ghost" onClick={() => onSelectTab("llm")}>
+                </Link>
+                <Link to="/app/llm" className="btn btn-ghost">
                   Настройки LLM-судьи
-                </button>
-                <Link to="/playground" className="btn btn-accent">
+                </Link>
+                <Link to="/app/settings" className="btn btn-ghost">
+                  Профиль, Telegram и API-ключи
+                </Link>
+                <Link to="/app/playground" className="btn btn-accent">
                   Проверить текст в Playground
                 </Link>
               </div>
@@ -188,6 +175,10 @@ export function OverviewTab({ me, onSelectTab }: OverviewTabProps) {
           </div>
         </>
       )}
+
+      <div className="mt-20">
+        <StatsTab compact />
+      </div>
     </>
   );
 }

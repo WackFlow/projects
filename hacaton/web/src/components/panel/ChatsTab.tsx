@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ALL_CATEGORIES, ApiError, api, categoryLabel, clearToken } from "../../api";
-import type { LinkCodeResponse, MeData, PanelChat } from "../../panel-types";
-import { useBrandLinks } from "../../useBrand";
+import type { MeData, PanelChat } from "../../panel-types";
+import { TelegramLinkModal } from "../TelegramLinkModal";
 
 interface ChatsTabProps {
   me: MeData;
@@ -63,7 +63,6 @@ function parseStopWords(raw: string): string[] {
 
 export function ChatsTab({ me }: ChatsTabProps) {
   const navigate = useNavigate();
-  const links = useBrandLinks();
   const [chats, setChats] = useState<PanelChat[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [form, setForm] = useState<ChatForm | null>(null);
@@ -72,9 +71,7 @@ export function ChatsTab({ me }: ChatsTabProps) {
   const [saveLoading, setSaveLoading] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [saveSuccess, setSaveSuccess] = useState("");
-  const [linkCode, setLinkCode] = useState<LinkCodeResponse | null>(null);
-  const [linkLoading, setLinkLoading] = useState(false);
-  const [linkError, setLinkError] = useState("");
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
 
   const handleApiError = useCallback(
     (err: unknown, fallback: string) => {
@@ -114,8 +111,6 @@ export function ChatsTab({ me }: ChatsTabProps) {
     const chat = chats.find((item) => item.id === selectedId);
     if (chat) {
       setForm(formFromChat(chat));
-      setLinkCode(null);
-      setLinkError("");
       setSaveError("");
       setSaveSuccess("");
     } else {
@@ -197,32 +192,6 @@ export function ChatsTab({ me }: ChatsTabProps) {
     }
   }
 
-  async function createLinkCode() {
-    if (!selectedId) return;
-    setLinkError("");
-    setLinkCode(null);
-    setLinkLoading(true);
-    try {
-      const data = await api<LinkCodeResponse>(`/api/panel/chats/${selectedId}/link-code`, {
-        method: "POST",
-      });
-      setLinkCode(data);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        clearToken();
-        navigate("/login", { replace: true });
-        return;
-      }
-      if (err instanceof ApiError && err.status === 403) {
-        setLinkError(err.message || "Демо-организация не может подключать реальные чаты (403)");
-        return;
-      }
-      setLinkError(err instanceof Error ? err.message : "Не удалось выдать код подключения");
-    } finally {
-      setLinkLoading(false);
-    }
-  }
-
   return (
     <>
       <div className="panel-header">
@@ -230,9 +199,22 @@ export function ChatsTab({ me }: ChatsTabProps) {
           <h1>Чаты и правила</h1>
           <p>Подключайте чаты через Модератора и настраивайте пороги, категории и правила.</p>
         </div>
-        <button type="button" className="btn btn-ghost btn-small" onClick={() => void loadChats()}>
-          Обновить
-        </button>
+        <div className="inline-actions" style={{ marginTop: 0 }}>
+          <button
+            type="button"
+            className="btn btn-primary btn-small"
+            onClick={() => setLinkModalOpen(true)}
+          >
+            Подключить Telegram-чат
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-small"
+            onClick={() => void loadChats()}
+          >
+            Обновить
+          </button>
+        </div>
       </div>
 
       {me.org?.is_demo && (
@@ -251,31 +233,20 @@ export function ChatsTab({ me }: ChatsTabProps) {
         <div className="empty-state">
           <h3>Пока нет подключённых чатов</h3>
           <p>
-            Откройте Конфигуратора @{links.configBot.username}, свяжите организацию с чатом и
-            добавьте Модератора @{links.moderatorBot.username} администратором с правами удалять
-            сообщения и ограничивать участников. Затем администратор чата отправит команду
-            подключения.
+            Подключение выполняется в три шага: добавить бота-модератора администратором в группу,
+            сгенерировать одноразовый код и подтвердить подключение. Конфигуратор не обязателен.
           </p>
           <div className="inline-actions" style={{ justifyContent: "center" }}>
-            <a
-              href={links.configBot.url}
-              target="_blank"
-              rel="noreferrer"
-              className="btn btn-primary btn-small"
-            >
-              Открыть @{links.configBot.username}
-            </a>
-            <a
-              href={links.moderatorBot.url}
-              target="_blank"
-              rel="noreferrer"
-              className="btn btn-ghost btn-small"
-            >
-              Модератор @{links.moderatorBot.username}
-            </a>
             <button
               type="button"
-              className="btn btn-quiet btn-small"
+              className="btn btn-primary btn-small"
+              onClick={() => setLinkModalOpen(true)}
+            >
+              Подключить Telegram-чат
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
               onClick={() => void loadChats()}
             >
               Проверить снова
@@ -502,58 +473,22 @@ export function ChatsTab({ me }: ChatsTabProps) {
                 <button
                   type="button"
                   className="btn btn-sage"
-                  onClick={() => void createLinkCode()}
-                  disabled={linkLoading}
+                  onClick={() => setLinkModalOpen(true)}
                 >
-                  {linkLoading && <span className="spinner" />}
-                  {linkLoading ? "Создаём код..." : "Выдать код подключения"}
+                  Подключить Telegram-чат
                 </button>
               </div>
-
-              {linkError && <div className="error-text">{linkError}</div>}
-              {linkCode && (
-                <div className="link-code-box">
-                  <div className="field-label" style={{ marginBottom: 4 }}>
-                    Код подключения чата (одноразовый)
-                  </div>
-                  <div className="code">{linkCode.code}</div>
-                  <div className="mt-12" style={{ fontSize: 13 }}>
-                    Команда для администратора чата: <code>{linkCode.command_hint}</code>
-                  </div>
-                  <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-                    Действует{" "}
-                    {linkCode.expires_in >= 3600
-                      ? `${Math.round(linkCode.expires_in / 3600)} ч.`
-                      : `${Math.round(linkCode.expires_in / 60)} мин.`}
-                    . Добавьте Модератора @{links.moderatorBot.username} администратором и отправьте
-                    команду в чат. Код одноразовый.
-                  </div>
-                  <div className="inline-actions">
-                    {linkCode.deep_link && (
-                      <a
-                        href={linkCode.deep_link}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="btn btn-accent btn-small"
-                      >
-                        Добавить @{links.moderatorBot.username} в чат
-                      </a>
-                    )}
-                    <a
-                      href={links.moderatorBot.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="btn btn-ghost btn-small"
-                    >
-                      Открыть @{links.moderatorBot.username}
-                    </a>
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </div>
       )}
+
+      <TelegramLinkModal
+        open={linkModalOpen}
+        isDemo={Boolean(me.org?.is_demo)}
+        onClose={() => setLinkModalOpen(false)}
+        onConnected={() => void loadChats()}
+      />
     </>
   );
 }
