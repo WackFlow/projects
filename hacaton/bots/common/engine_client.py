@@ -189,8 +189,35 @@ class EngineClient:
             {"telegram_id": telegram_id, "org_id": org_id},
         )
 
+    async def config_organization_decision(
+        self, org_id: int, telegram_id: int, decision: str
+    ) -> dict[str, Any]:
+        if decision not in {"approve", "reject"}:
+            raise ValueError("decision: approve или reject")
+        return await self._post(
+            f"/internal/config/organizations/{int(org_id)}/decision",
+            {"telegram_id": telegram_id, "decision": decision},
+        )
+
+    async def decide_organization(
+        self, org_id: int, telegram_id: int, decision: str
+    ) -> dict[str, Any]:
+        """Псевдоним для config_organization_decision (решение суперадмина по заявке)."""
+        return await self.config_organization_decision(org_id, telegram_id, decision)
+
     async def config_me(self, telegram_id: int) -> dict[str, Any]:
         return await self._post("/internal/config/me", {"telegram_id": telegram_id})
+
+    async def notifications_pending(self, limit: int = 50) -> dict[str, Any]:
+        return await self._get(f"/internal/notifications/pending?limit={int(limit)}")
+
+    async def notification_result(
+        self, notification_id: int, ok: bool, error: str = ""
+    ) -> dict[str, Any]:
+        return await self._post(
+            f"/internal/notifications/{int(notification_id)}/result",
+            {"ok": bool(ok), "error": error},
+        )
 
     async def config_magic_link(self, telegram_id: int) -> dict[str, Any]:
         return await self._post("/internal/config/magic-link", {"telegram_id": telegram_id})

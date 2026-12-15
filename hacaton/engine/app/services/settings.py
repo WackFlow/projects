@@ -119,8 +119,9 @@ async def get_llm_config(
 
 
 async def is_approval_required(session: AsyncSession) -> bool:
-    data = await get_setting(session, "platform", {})
-    return bool(data.get("approval_required", False))
+    # Одобрение организации обязательно для всех, кроме текущего allowlist суперадминов.
+    _ = session
+    return True
 
 
 async def get_brand_name(session: AsyncSession) -> str:

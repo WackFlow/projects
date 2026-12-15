@@ -19,7 +19,7 @@ from app.models.entities import (
     ChatSettings,
     JoinRequest,
 )
-from tests.conftest import INTERNAL_HEADERS
+from tests.conftest import INTERNAL_HEADERS, approve_test_org
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -40,6 +40,7 @@ async def _register(
     )
     assert response.status_code == 200, response.text
     data = response.json()
+    await approve_test_org(data["org"]["id"])
     return data["token"], data
 
 
@@ -618,12 +619,17 @@ async def test_panel_chat_settings_lols_and_policy_snapshot(client: AsyncClient)
     token, _api_key, chat_id, _org_id = await _setup_chat(client, ext)
     chat_resp = await client.get(f"/api/panel/chats/{chat_id}", headers=_auth(token))
     assert chat_resp.status_code == 200
+    assert chat_resp.json()["mode"] == "review"
     settings = chat_resp.json()["settings"]
     assert settings["content_filters"]["forwards"] is False
+    assert settings["face_control"]["enabled"] is False
+    assert settings["face_control"]["captcha_enabled"] is False
+    assert settings["face_control"]["block_folder_invites"] is False
     assert settings["face_control"]["medium_threshold"] == 40
     assert settings["face_control"]["high_threshold"] == 70
     assert settings["face_control"]["captcha_timeout_seconds"] == 120
     assert settings["face_control"]["external_providers"] == ["cas"]
+    assert settings["antiraid"]["enabled"] is False
     assert settings["join_requests"] == {"mode": "auto", "delay_minutes": 5}
     assert settings["lols_api_key_configured"] is False
     assert settings["ro_until"] is None

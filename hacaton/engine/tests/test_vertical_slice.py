@@ -54,7 +54,7 @@ from app.services.auth_service import issue_token
 from app.services.llm_client import judge_message_detailed
 from app.services.settings import LLMConfig, get_settings, set_setting
 from app.services.stats import purge_expired_incidents
-from tests.conftest import INTERNAL_HEADERS
+from tests.conftest import INTERNAL_HEADERS, approve_test_org
 
 ENGINE = Path(__file__).resolve().parents[1]
 
@@ -356,6 +356,7 @@ async def _register_org(
     )
     assert response.status_code == 200, response.text
     data = response.json()
+    await approve_test_org(data["org"]["id"])
     return data["token"], data
 
 
@@ -570,7 +571,9 @@ async def test_stage3_api_smoke_check_ingest_and_internal(client: AsyncClient) -
     assert with_token.json()["verdict"] == "allow"
 
 
-async def test_stage3_org_isolation_scoped_blacklist_and_settings(client: AsyncClient) -> None:
+async def test_stage3_org_isolation_scoped_blacklist_and_settings(
+    client: AsyncClient, admin_telegram_id: int
+) -> None:
     token_a, data_a = await _register_org(client, email="orga@example.com", org_name="Org A")
     token_b, data_b = await _register_org(client, email="orgb@example.com", org_name="Org B")
     key_a, key_a_id = await _create_key(client, token_a, "a-key")
@@ -650,7 +653,7 @@ async def test_stage3_org_isolation_scoped_blacklist_and_settings(client: AsyncC
     async with get_session_factory()() as session:
         user_a = await session.get(User, int(data_a["user"]["id"]))
         assert user_a is not None
-        user_a.is_superadmin = True
+        user_a.telegram_id = admin_telegram_id
         await session.commit()
     domain = "test-blacklist-site.com"
     add = await client.post(

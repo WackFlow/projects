@@ -9,13 +9,22 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.core.security import hash_password, hash_token, new_token, verify_password
-from app.models.entities import AuthSession, AuthToken, Membership, Organization, User
-from app.services.settings import is_approval_required
+from app.models.entities import (
+    AuthSession,
+    AuthToken,
+    Membership,
+    Organization,
+    TelegramNotification,
+    User,
+)
+
+NOTIFICATION_MAX_ATTEMPTS = 3
 
 
 def slugify(value: str) -> str:
@@ -44,6 +53,23 @@ def is_superadmin_telegram(telegram_id: int | None) -> bool:
     return int(telegram_id) in get_settings().superadmin_ids
 
 
+def user_is_superadmin(user: User | None) -> bool:
+    """Права суперадмина определяются текущим allowlist, а не кешем в БД."""
+    if user is None:
+        return False
+    return is_superadmin_telegram(user.telegram_id)
+
+
+def organization_public_payload(org: Organization) -> dict[str, Any]:
+    return {
+        "id": org.id,
+        "name": org.name,
+        "slug": org.slug,
+        "status": org.status,
+        "is_demo": bool(org.is_demo),
+    }
+
+
 def profile_payload(user: User) -> dict[str, Any]:
     return {
         "id": user.id,
@@ -52,7 +78,7 @@ def profile_payload(user: User) -> dict[str, Any]:
         "telegram_id": user.telegram_id,
         "telegram_username": user.telegram_username,
         "telegram_verified": user.telegram_id is not None,
-        "is_superadmin": bool(user.is_superadmin),
+        "is_superadmin": user_is_superadmin(user),
     }
 
 
@@ -77,18 +103,27 @@ async def get_user_by_session(session: AsyncSession, token: str) -> User | None:
     return await session.get(User, auth.user_id)
 
 
-async def create_organization(session: AsyncSession, user: User, name: str) -> Organization:
-    approval = await is_approval_required(session)
+async def create_organization(
+    session: AsyncSession,
+    user: User,
+    name: str,
+    *,
+    source: str = "web",
+) -> Organization:
+    """Явно создать организацию: pending, кроме текущих суперадминов из allowlist."""
+    status = "approved" if user_is_superadmin(user) else "pending"
     org = Organization(
         name=name.strip() or f"Организация {user.name or user.id}",
         slug=await _unique_slug(session, name or f"org-{user.id}"),
-        status="pending" if approval else "approved",
+        status=status,
         owner_user_id=user.id,
     )
     session.add(org)
     await session.flush()
     session.add(Membership(org_id=org.id, user_id=user.id, role="owner"))
     await session.flush()
+    if status == "pending":
+        await enqueue_org_pending_notifications(session, org, user, source=source)
     return org
 
 
@@ -133,7 +168,9 @@ async def register_email(
     existing = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if existing is not None:
         return None
-    user = User(email=email, password_hash=hash_password(password), name=name.strip() or email)
+    user = User(
+        email=email, password_hash=hash_password(password), name=name.strip() or email[:200]
+    )
     session.add(user)
     await session.flush()
     org = await create_organization(session, user, org_name)
@@ -147,8 +184,7 @@ async def login_email(session: AsyncSession, email: str, password: str) -> tuple
     user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if user is None or not user.password_hash or not verify_password(password, user.password_hash):
         return None
-    if user.telegram_id is not None and is_superadmin_telegram(user.telegram_id):
-        user.is_superadmin = True
+    user.is_superadmin = user_is_superadmin(user)
     token = await create_session(session, user.id)
     return user, token
 
@@ -210,7 +246,9 @@ async def ensure_telegram_user(
     username: str | None,
     name: str | None,
     org_name: str | None = None,
-) -> tuple[User, Organization, Membership]:
+) -> tuple[User, Organization | None, Membership | None]:
+    """Найти/создать пользователя Telegram. Организация автоматически не создаётся."""
+    _ = org_name
     user = (
         await session.execute(select(User).where(User.telegram_id == telegram_id))
     ).scalar_one_or_none()
@@ -228,26 +266,15 @@ async def ensure_telegram_user(
             user.telegram_username = normalized_username
         if name:
             user.name = name
-    if is_superadmin_telegram(telegram_id):
-        user.is_superadmin = True
-    membership = (
-        (await session.execute(select(Membership).where(Membership.user_id == user.id)))
-        .scalars()
-        .first()
-    )
-    if membership is None:
-        org = await create_organization(
-            session, user, org_name or f"Организация {name or username or telegram_id}"
-        )
-        user.active_org_id = org.id
+    user.is_superadmin = is_superadmin_telegram(telegram_id)
+    org, _role = await user_primary_org(session, user)
+    membership: Membership | None = None
+    if org is not None:
         membership = (
             await session.execute(
                 select(Membership).where(Membership.user_id == user.id, Membership.org_id == org.id)
             )
-        ).scalar_one()
-    else:
-        org = await session.get(Organization, membership.org_id)
-        assert org is not None
+        ).scalar_one_or_none()
         if user.active_org_id is None:
             user.active_org_id = org.id
     return user, org, membership
@@ -274,6 +301,250 @@ async def user_primary_org(session: AsyncSession, user: User) -> tuple[Organizat
     return await session.get(Organization, membership.org_id), membership.role
 
 
+def _owner_label(user: User | None) -> str:
+    if user is None:
+        return "неизвестно"
+    parts: list[str] = []
+    if user.name:
+        parts.append(user.name.strip())
+    if user.telegram_username:
+        parts.append(f"@{user.telegram_username}")
+    if user.telegram_id is not None:
+        parts.append(f"telegram_user_id: {user.telegram_id}")
+    if user.email:
+        parts.append(user.email)
+    if not parts:
+        parts.append(f"пользователь #{user.id}")
+    return ", ".join(part for part in parts if part)
+
+
+def _source_label(source: str) -> str:
+    return {"web": "веб-панель", "bot": "Telegram-бот"}.get(source, source)
+
+
+async def enqueue_org_pending_notifications(
+    session: AsyncSession,
+    org: Organization,
+    actor: User | None,
+    *,
+    source: str = "web",
+) -> list[TelegramNotification]:
+    """Поставить в очередь уведомления всем текущим суперадминам из allowlist."""
+    admin_ids = sorted(get_settings().superadmin_ids)
+    if not admin_ids:
+        return []
+    owner = actor
+    if owner is None and org.owner_user_id is not None:
+        owner = await session.get(User, org.owner_user_id)
+    text = "\n".join(
+        [
+            f"Новая заявка на организацию «{org.name}»",
+            f"Инициатор: {_owner_label(owner)}",
+            f"Источник: {_source_label(source)}",
+            f"ID заявки: #{org.id}",
+        ]
+    )
+    buttons = [
+        [
+            {
+                "text": "Одобрить",
+                "callback_data": f"orgdecision:{org.id}:approve",
+            },
+            {
+                "text": "Отклонить",
+                "callback_data": f"orgdecision:{org.id}:reject",
+            },
+        ]
+    ]
+    admin_users = (
+        (await session.execute(select(User).where(User.telegram_id.in_(admin_ids)))).scalars().all()
+    )
+    users_by_telegram = {
+        int(item.telegram_id): item.id for item in admin_users if item.telegram_id is not None
+    }
+    rows: list[TelegramNotification] = []
+    for telegram_id in admin_ids:
+        row = TelegramNotification(
+            telegram_id=telegram_id,
+            user_id=users_by_telegram.get(telegram_id),
+            org_id=org.id,
+            kind="org_pending",
+            text=text,
+            buttons=buttons,
+            status="pending",
+        )
+        session.add(row)
+        rows.append(row)
+    await session.flush()
+    return rows
+
+
+async def enqueue_org_decision_notification(
+    session: AsyncSession,
+    org: Organization,
+    decision: str,
+    *,
+    source: str = "web",
+) -> TelegramNotification | None:
+    _ = source
+    owner = await session.get(User, org.owner_user_id) if org.owner_user_id else None
+    if owner is None or owner.telegram_id is None:
+        return None
+    if decision == "approve":
+        kind = "org_approved"
+        text = f"Организация «{org.name}» одобрена. Теперь можно привязать чат через /link и войти в панель через /panel."
+    else:
+        kind = "org_rejected"
+        text = (
+            f"Заявка на организацию «{org.name}» отклонена.\n"
+            "Вы можете создать новую заявку в панели или через бота."
+        )
+    row = TelegramNotification(
+        telegram_id=int(owner.telegram_id),
+        user_id=owner.id,
+        org_id=org.id,
+        kind=kind,
+        text=text,
+        buttons=[],
+        status="pending",
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def decide_organization(
+    session: AsyncSession,
+    *,
+    org_id: int,
+    decision: str,
+    actor_user: User | None = None,
+    actor_type: str = "user",
+    source: str = "web",
+) -> dict[str, Any]:
+    """Общее атомарное решение только для pending-заявок (web и бот)."""
+    if decision not in {"approve", "reject"}:
+        raise HTTPException(status_code=400, detail="decision: approve или reject")
+    org = (
+        await session.execute(
+            select(Organization).where(Organization.id == org_id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if org is None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    if org.status != "pending":
+        raise HTTPException(status_code=409, detail="Заявка уже рассмотрена")
+    new_status = "approved" if decision == "approve" else "rejected"
+    org.status = new_status
+    await session.flush()
+    await enqueue_org_decision_notification(session, org, decision, source=source)
+    from app.services.stats import audit
+
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=actor_user.id if actor_user is not None else None,
+        actor_type=actor_type,
+        action="superadmin.org_decision",
+        details={"decision": decision, "status": new_status, "source": source},
+    )
+    await session.flush()
+    return {
+        "ok": True,
+        "id": org.id,
+        "org_id": org.id,
+        "status": new_status,
+        "decision": decision,
+        "org": organization_public_payload(org),
+        "message": "Организация одобрена" if decision == "approve" else "Организация отклонена",
+    }
+
+
+async def list_pending_notifications(
+    session: AsyncSession, limit: int = 50
+) -> list[TelegramNotification]:
+    """Вернуть только доставляемые уведомления; устаревшие админские отменить."""
+    rows = list(
+        (
+            await session.execute(
+                select(TelegramNotification)
+                .where(TelegramNotification.status == "pending")
+                .order_by(TelegramNotification.id.asc())
+                .limit(max(limit * 3, 200))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    allowed_admins = get_settings().superadmin_ids
+    deliverable: list[TelegramNotification] = []
+    for row in rows:
+        if row.kind == "org_pending":
+            if int(row.telegram_id) not in allowed_admins:
+                row.status = "cancelled"
+                row.error = "telegram_id removed from superadmin allowlist"
+                continue
+            org = await session.get(Organization, row.org_id) if row.org_id is not None else None
+            if org is None or org.status != "pending":
+                row.status = "cancelled"
+                row.error = "organization is no longer pending"
+                continue
+        deliverable.append(row)
+        if len(deliverable) >= limit:
+            break
+    if deliverable or len(rows) > len(deliverable):
+        await session.flush()
+    return deliverable
+
+
+def notification_to_dict(row: TelegramNotification) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "kind": row.kind,
+        "telegram_id": int(row.telegram_id),
+        "user_id": row.user_id,
+        "org_id": row.org_id,
+        "text": row.text,
+        "buttons": row.buttons or [],
+        "attempts": int(row.attempts or 0),
+        "created_at": row.created_at.isoformat(),
+    }
+
+
+async def complete_notification(
+    session: AsyncSession,
+    notification_id: int,
+    *,
+    ok: bool,
+    error: str = "",
+) -> dict[str, Any] | None:
+    row = (
+        await session.execute(
+            select(TelegramNotification)
+            .where(TelegramNotification.id == notification_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    if row.status == "pending" or (row.status == "failed" and ok):
+        if ok:
+            row.status = "sent"
+            row.sent_at = datetime.now(UTC)
+            row.error = ""
+        else:
+            row.attempts = int(row.attempts or 0) + 1
+            row.error = (error or "telegram delivery failed")[:500]
+            row.status = "failed" if row.attempts >= NOTIFICATION_MAX_ATTEMPTS else "pending"
+        await session.flush()
+    return {
+        "ok": True,
+        "id": row.id,
+        "status": row.status,
+        "attempts": int(row.attempts or 0),
+    }
+
+
 def verify_telegram_login(data: dict[str, Any], bot_token: str) -> bool:
     if not bot_token:
         return False
@@ -298,4 +569,3 @@ def panel_magic_link(base_url: str, raw_token: str) -> str:
 
 def _unused_json() -> None:
     _ = json
-    _ = get_settings

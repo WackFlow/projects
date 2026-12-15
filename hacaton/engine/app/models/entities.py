@@ -9,6 +9,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
+from sqlalchemy import text as sa_text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -35,9 +37,9 @@ DEFAULT_CONTENT_FILTERS: dict[str, Any] = {
 }
 
 DEFAULT_FACE_CONTROL: dict[str, Any] = {
-    "enabled": True,
-    "captcha_enabled": True,
-    "block_folder_invites": True,
+    "enabled": False,
+    "captcha_enabled": False,
+    "block_folder_invites": False,
     "captcha_timeout_seconds": 120,
     "medium_threshold": 40,
     "high_threshold": 70,
@@ -75,11 +77,19 @@ class Base(DeclarativeBase):
 
 class Organization(Base):
     __tablename__ = "organizations"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'rejected', 'demo')",
+            name="ck_organizations_status",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
     slug: Mapped[str] = mapped_column(String(120), unique=True, index=True)
-    status: Mapped[str] = mapped_column(String(20), default="approved")
+    status: Mapped[str] = mapped_column(
+        String(20), default="pending", server_default=text("'pending'")
+    )
     owner_user_id: Mapped[int | None] = mapped_column(
         ForeignKey(
             "users.id",
@@ -221,7 +231,7 @@ class ChatSettings(Base):
     antiraid: Mapped[dict[str, Any]] = mapped_column(
         JSON,
         default=lambda: {
-            "enabled": True,
+            "enabled": False,
             "joins_per_minute": 10,
             "duplicate_threshold": 3,
             "action": "restrict",
@@ -555,6 +565,29 @@ class AnalyticsMetric(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class TelegramNotification(Base):
+    __tablename__ = "telegram_notifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    org_id: Mapped[int | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(40), default="org_pending")
+    text: Mapped[str] = mapped_column(Text, default="")
+    buttons: Mapped[list[list[dict[str, str]]]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default=sa_text("0"))
+    error: Mapped[str] = mapped_column(String(500), default="", server_default=sa_text("''"))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
     )
 
 

@@ -583,7 +583,7 @@ async def test_all_commands_except_link_go_to_engine_commands() -> None:
     assert len(client.link_calls) == 0
     assert client.events == []
 
-    for raw in ("/unknown", "/start CODE12"):
+    for raw in ("/unknown", "/start"):
         await moderator.on_message(
             _message(text=raw, message_id=200),
             bot,
@@ -683,6 +683,53 @@ async def test_link_admin_success_and_reuse_error() -> None:
     assert len(replies) == 2
     assert "Не удалось подключить чат" in replies[-1]["text"]
     assert "недействителен" in replies[-1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_link_deep_link_start_command_connects_chat() -> None:
+    bot = FakeBot()
+    bot.admin_ids = {10}
+    client = FakeEngineClient(valid_codes=["START42"], org_id=88)
+    executor = TelegramExecutor(bot)
+    checker = CachedAdminChecker(bot)
+    for index, text in enumerate(("/start start42", "/start@mybot START42")):
+        await moderator.on_message(
+            _message(
+                chat=_chat(-1007 - index, title=f"Deep {index}"),
+                from_user=_user(10, username="admin", full_name="Админ"),
+                text=text,
+                message_id=310 + index,
+            ),
+            bot,
+            client,
+            _settings(),
+            executor,
+            checker,  # type: ignore[arg-type]
+        )
+    assert [call["code"] for call in client.link_calls] == ["START42", "START42"]
+    assert [call["external_chat_id"] for call in client.link_calls] == ["-1007", "-1008"]
+    assert client.used_codes == ["START42"]
+    replies = [kw for name, kw in bot.calls if name == "send_message"]
+    assert any("Чат подключён" in kw["text"] for kw in replies)
+    assert any("Не удалось подключить чат" in kw["text"] for kw in replies)
+
+    # Сообщение, адресованное другому боту, не расходует код.
+    other = FakeEngineClient(valid_codes=["OTHER7"])
+    await moderator.on_message(
+        _message(
+            chat=_chat(-1009, title="Other"),
+            from_user=_user(10, username="admin", full_name="Админ"),
+            text="/start@otherbot OTHER7",
+            message_id=312,
+        ),
+        FakeBot(),
+        other,
+        _settings(),
+        TelegramExecutor(FakeBot()),
+        CachedAdminChecker(FakeBot()),  # type: ignore[arg-type]
+    )
+    assert other.link_calls == []
+    assert other.used_codes == []
 
 
 @pytest.mark.asyncio
@@ -870,7 +917,9 @@ async def test_left_chat_member_is_not_sent_as_event() -> None:
 
 
 @pytest.mark.asyncio
-async def test_edit_dedup_end_to_end_through_real_fastapi_engine() -> None:
+async def test_edit_dedup_end_to_end_through_real_fastapi_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import os
     import sys
 
@@ -886,10 +935,12 @@ async def test_edit_dedup_end_to_end_through_real_fastapi_engine() -> None:
     os.environ.setdefault("DATABASE_URL", test_url)
 
     from app.cache.base import MemoryCache, set_cache
+    from app.config import get_settings
     from app.db import normalize_db_url, set_engine_for_tests
     from app.main import create_app
     from app.models.entities import ActionExecution, Base, Incident
 
+    monkeypatch.setattr(get_settings(), "superadmin_telegram_ids", "555001")
     db_engine = create_async_engine(normalize_db_url(test_url), poolclass=NullPool)
     async with db_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
@@ -911,6 +962,13 @@ async def test_edit_dedup_end_to_end_through_real_fastapi_engine() -> None:
                 json={"telegram_id": 555001, "username": "owner", "name": "Owner"},
             )
             assert started.status_code == 200, started.text
+            created = await api.post(
+                "/internal/config/organizations/create",
+                headers=internal_headers,
+                json={"telegram_id": 555001, "name": "E2E Org"},
+            )
+            assert created.status_code == 200, created.text
+            assert created.json()["org"]["status"] == "approved"
             code_resp = await api.post(
                 "/internal/config/chat-link-code",
                 headers=internal_headers,
@@ -951,7 +1009,7 @@ async def test_edit_dedup_end_to_end_through_real_fastapi_engine() -> None:
         executor = TelegramExecutor(bot)
         checker = CachedAdminChecker(bot)
         chat = _chat(-100777, title="E2E чат")
-        author = _user(20, username="writer", full_name="Автор")
+        author = _user(20, username=None, full_name="Автор")
         factory = async_sessionmaker(db_engine, expire_on_commit=False)
 
         await _dispatch_edit(
@@ -1025,6 +1083,7 @@ async def test_edit_dedup_end_to_end_through_real_fastapi_engine() -> None:
             )
             executions_new = list((await session.execute(select(ActionExecution))).scalars().all())
         assert len(incidents_new) == 2
+        assert all(incident.username is None for incident in incidents_new)
         revisions = {incident.message_revision for incident in incidents_new}
         assert len(revisions) == 2
         assert None not in revisions

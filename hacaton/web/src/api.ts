@@ -24,6 +24,7 @@ import type {
   IntegrationsResponse,
   JoinRequestsResponse,
   LLMResponse,
+  OrganizationRequestResponse,
   OrganizationsResponse,
   PanelChat,
   RequestActionResponse,
@@ -228,6 +229,13 @@ export async function submitTelegramCode(
 
 export async function fetchOrganizations(): Promise<OrganizationsResponse> {
   return api<OrganizationsResponse>("/api/panel/organizations");
+}
+
+export async function requestOrganization(name: string): Promise<OrganizationRequestResponse> {
+  return api<OrganizationRequestResponse>("/api/panel/organizations", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
 }
 
 export async function selectOrganization(orgId: number): Promise<OrganizationsResponse> {

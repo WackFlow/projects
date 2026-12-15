@@ -226,7 +226,7 @@ def assess_join_risk(
     if folder:
         score += 70
         factors.append("via_chat_folder_invite_link")
-        if bool(cfg.get("block_folder_invites", True)):
+        if bool(cfg.get("block_folder_invites", False)):
             score += 30
             factors.append("folder_invites_blocked")
 

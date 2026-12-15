@@ -6,7 +6,7 @@ from typing import Any
 
 from httpx import AsyncClient
 
-from tests.conftest import INTERNAL_HEADERS
+from tests.conftest import INTERNAL_HEADERS, approve_test_org
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -27,6 +27,7 @@ async def _register_org(
     )
     assert response.status_code == 200, response.text
     data = response.json()
+    await approve_test_org(data["org"]["id"])
     return data["token"], data
 
 

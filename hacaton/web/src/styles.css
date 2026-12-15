@@ -2023,6 +2023,10 @@
   width: min(520px, 94vw);
 }
 
+.auth-wrap-stack .auth-card.onboarding-card {
+  width: min(600px, 94vw);
+}
+
 .demo-card {
   padding-top: 22px;
   padding-bottom: 24px;
@@ -2069,6 +2073,17 @@
   gap: 6px;
   margin-top: 8px;
   flex-wrap: wrap;
+}
+
+.console-new-org {
+  display: grid;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.console-new-org input {
+  width: 100%;
+  min-width: 0;
 }
 
 .org-demo-badge {

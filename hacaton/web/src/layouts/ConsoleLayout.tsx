@@ -1,3 +1,4 @@
+import type { FormEvent } from "react";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -6,9 +7,11 @@ import {
   clearToken,
   fetchOrganizations,
   getToken,
+  requestOrganization,
   selectOrganization,
 } from "../api";
 import { BrandMark } from "../components/BrandMark";
+import { Onboarding } from "../components/panel/Onboarding";
 import type { MeData, OrganizationItem } from "../panel-types";
 import { useBrandLinks } from "../useBrand";
 
@@ -57,21 +60,29 @@ export function ConsoleLayout() {
   const [orgSwitching, setOrgSwitching] = useState(false);
   const [orgError, setOrgError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [newOrgOpen, setNewOrgOpen] = useState(false);
+  const [newOrgName, setNewOrgName] = useState("");
+  const [newOrgError, setNewOrgError] = useState("");
+  const [newOrgSubmitting, setNewOrgSubmitting] = useState(false);
 
   const hasToken = Boolean(getToken());
+
+  const fetchSession = useCallback(async () => {
+    const [meData, orgsData] = await Promise.all([
+      api<MeData>("/api/panel/me"),
+      fetchOrganizations(),
+    ]);
+    setMe(meData);
+    setOrganizations(orgsData.organizations);
+    setActiveOrgId(orgsData.active_org_id ?? meData.org?.id ?? null);
+  }, []);
 
   const loadAll = useCallback(async () => {
     if (!getToken()) return;
     setLoading(true);
     setError("");
     try {
-      const [meData, orgsData] = await Promise.all([
-        api<MeData>("/api/panel/me"),
-        fetchOrganizations(),
-      ]);
-      setMe(meData);
-      setOrganizations(orgsData.organizations);
-      setActiveOrgId(orgsData.active_org_id ?? meData.org?.id ?? null);
+      await fetchSession();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         clearToken();
@@ -82,7 +93,25 @@ export function ConsoleLayout() {
     } finally {
       setLoading(false);
     }
+  }, [fetchSession, navigate]);
+
+  const logout = useCallback(() => {
+    clearToken();
+    navigate("/login", { replace: true });
   }, [navigate]);
+
+  const refreshOnboarding = useCallback(async () => {
+    try {
+      await fetchSession();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearToken();
+        navigate("/login", { replace: true });
+        return;
+      }
+      throw err;
+    }
+  }, [fetchSession, navigate]);
 
   const reloadMe = useCallback(async () => {
     try {
@@ -108,6 +137,28 @@ export function ConsoleLayout() {
       }
     }
   }, [navigate]);
+
+  const switchOrganization = useCallback(
+    async (nextId: number) => {
+      const target = organizations.find((org) => org.id === nextId);
+      if (!target || (target.status !== "approved" && target.status !== "demo")) {
+        throw new Error("Организация ещё не одобрена — переключение недоступно");
+      }
+      try {
+        await selectOrganization(nextId);
+        await fetchSession();
+        navigate("/app/overview");
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          clearToken();
+          navigate("/login", { replace: true });
+          return;
+        }
+        throw err;
+      }
+    },
+    [fetchSession, organizations, navigate],
+  );
 
   useEffect(() => {
     if (!getToken()) return;
@@ -166,6 +217,38 @@ export function ConsoleLayout() {
   if (!me) return null;
 
   const activeOrg = organizations.find((org) => org.id === activeOrgId) ?? null;
+  const currentOrg = activeOrg ?? me.org;
+  const orgActive = currentOrg?.status === "approved" || currentOrg?.status === "demo";
+  const gatedRouteAllowed =
+    pathname.startsWith("/app/settings") ||
+    (Boolean(me.user.is_superadmin) && pathname.startsWith("/app/superadmin"));
+  const approvedAlternatives = organizations.filter(
+    (org) => org.id !== currentOrg?.id && (org.status === "approved" || org.status === "demo"),
+  );
+
+  if (!orgActive && !gatedRouteAllowed) {
+    return (
+      <Onboarding
+        me={me}
+        org={
+          currentOrg
+            ? {
+                id: currentOrg.id,
+                name: currentOrg.name,
+                status: currentOrg.status,
+                is_demo: currentOrg.is_demo,
+              }
+            : null
+        }
+        approvedOrganizations={approvedAlternatives}
+        onSelectOrganization={switchOrganization}
+        onRefresh={refreshOnboarding}
+        onLogout={logout}
+      />
+    );
+  }
+
+  const gatedMode = !orgActive;
   const isActiveDemo = Boolean(activeOrg?.is_demo ?? me.org?.is_demo);
   const telegramVerified = Boolean(me.user.telegram_id || me.user.telegram_verified);
   const telegramUsername = me.user.telegram_username || me.user.username || "";
@@ -175,25 +258,46 @@ export function ConsoleLayout() {
     setOrgError("");
     setOrgSwitching(true);
     try {
-      const data = await selectOrganization(nextId);
-      setOrganizations(data.organizations);
-      setActiveOrgId(data.active_org_id ?? nextId);
-      navigate("/app/overview");
+      await switchOrganization(nextId);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        clearToken();
-        navigate("/login", { replace: true });
-        return;
-      }
       setOrgError(err instanceof Error ? err.message : "Не удалось переключить организацию");
     } finally {
       setOrgSwitching(false);
     }
   }
 
-  function logout() {
-    clearToken();
-    navigate("/login", { replace: true });
+  async function onCreateOrg(event: FormEvent) {
+    event.preventDefault();
+    const trimmed = newOrgName.trim();
+    if (!trimmed) {
+      setNewOrgError("Укажите название организации.");
+      return;
+    }
+    if (trimmed.length > 100) {
+      setNewOrgError("Название организации слишком длинное — максимум 100 символов.");
+      return;
+    }
+    setNewOrgError("");
+    setNewOrgSubmitting(true);
+    try {
+      await requestOrganization(trimmed);
+      setNewOrgName("");
+      setNewOrgOpen(false);
+      await fetchSession();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearToken();
+        navigate("/login", { replace: true });
+        return;
+      }
+      if (err instanceof ApiError && (err.status === 400 || err.status === 422)) {
+        setNewOrgError(err.message || "Проверьте название организации и попробуйте снова.");
+        return;
+      }
+      setNewOrgError(err instanceof Error ? err.message : "Не удалось отправить заявку");
+    } finally {
+      setNewOrgSubmitting(false);
+    }
   }
 
   const contextValue: ConsoleContextValue = {
@@ -257,39 +361,122 @@ export function ConsoleLayout() {
               {organizations.length === 0 && (
                 <option value="">{me.org?.name ?? "Без организации"}</option>
               )}
-              {organizations.map((org) => (
-                <option key={org.id} value={org.id}>
-                  {org.name}
-                </option>
-              ))}
+              {organizations.map((org) => {
+                const selectable = org.status === "approved" || org.status === "demo";
+                const suffix =
+                  org.status === "pending"
+                    ? " — на одобрении"
+                    : org.status === "rejected"
+                      ? " — отклонена"
+                      : "";
+                return (
+                  <option key={org.id} value={org.id} disabled={!selectable}>
+                    {org.name}
+                    {suffix}
+                  </option>
+                );
+              })}
             </select>
             <div className="console-org-meta">
               {isActiveDemo && <span className="badge badge-clay org-demo-badge">DEMO</span>}
+              {gatedMode && (
+                <span
+                  className={
+                    currentOrg?.status === "rejected" ? "badge badge-danger" : "badge badge-warn"
+                  }
+                >
+                  {currentOrg
+                    ? currentOrg.status === "pending"
+                      ? "НА ОДОБРЕНИИ"
+                      : currentOrg.status === "rejected"
+                        ? "ОТКЛОНЕНА"
+                        : (currentOrg.status || "НЕТ ДОСТУПА").toUpperCase()
+                    : "НЕТ ОРГАНИЗАЦИИ"}
+                </span>
+              )}
               <span className="badge">{(activeOrg?.role || me.role || "роль").toUpperCase()}</span>
               {orgSwitching && <span className="spinner" />}
             </div>
             {orgError && <div className="error-text">{orgError}</div>}
+            <button
+              type="button"
+              className="btn btn-quiet btn-small"
+              style={{ marginTop: 8 }}
+              onClick={() => {
+                setNewOrgError("");
+                setNewOrgOpen((value) => !value);
+              }}
+              aria-expanded={newOrgOpen}
+              aria-controls="console-new-org-form"
+            >
+              {newOrgOpen ? "Отмена" : "Новая организация"}
+            </button>
+            {newOrgOpen && (
+              <form id="console-new-org-form" className="console-new-org" onSubmit={onCreateOrg}>
+                <label className="field-label" htmlFor="console-new-org-name">
+                  Название новой организации
+                </label>
+                <input
+                  id="console-new-org-name"
+                  type="text"
+                  value={newOrgName}
+                  onChange={(event) => setNewOrgName(event.target.value)}
+                  maxLength={100}
+                  required
+                  disabled={newOrgSubmitting}
+                  placeholder="Например, «Новый проект»"
+                />
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-small"
+                  disabled={newOrgSubmitting}
+                >
+                  {newOrgSubmitting && <span className="spinner" />}
+                  {newOrgSubmitting ? "Отправляем..." : "Отправить заявку"}
+                </button>
+                {newOrgError && <div className="error-text">{newOrgError}</div>}
+              </form>
+            )}
           </div>
 
-          <nav className="console-nav" aria-label="Разделы консоли">
-            {NAV_ITEMS.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                className={({ isActive }) => (isActive ? "active" : "")}
-              >
-                {item.label}
+          {gatedMode ? (
+            <nav className="console-nav" aria-label="Разделы консоли">
+              <NavLink to="/app/overview" className={({ isActive }) => (isActive ? "active" : "")}>
+                Статус заявки
               </NavLink>
-            ))}
-            {me.user.is_superadmin && (
-              <NavLink
-                to="/app/superadmin"
-                className={({ isActive }) => (isActive ? "active" : "")}
-              >
-                Суперадмин
+              <NavLink to="/app/settings" className={({ isActive }) => (isActive ? "active" : "")}>
+                Настройки и Telegram
               </NavLink>
-            )}
-          </nav>
+              {me.user.is_superadmin && (
+                <NavLink
+                  to="/app/superadmin"
+                  className={({ isActive }) => (isActive ? "active" : "")}
+                >
+                  Суперадмин
+                </NavLink>
+              )}
+            </nav>
+          ) : (
+            <nav className="console-nav" aria-label="Разделы консоли">
+              {NAV_ITEMS.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  className={({ isActive }) => (isActive ? "active" : "")}
+                >
+                  {item.label}
+                </NavLink>
+              ))}
+              {me.user.is_superadmin && (
+                <NavLink
+                  to="/app/superadmin"
+                  className={({ isActive }) => (isActive ? "active" : "")}
+                >
+                  Суперадмин
+                </NavLink>
+              )}
+            </nav>
+          )}
 
           <div className="console-sidebar-foot">
             <div className="console-user">

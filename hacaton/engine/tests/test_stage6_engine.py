@@ -26,7 +26,7 @@ from app.services.face_control import (
     check_external_reputation,
     estimate_account_age_days,
 )
-from tests.conftest import INTERNAL_HEADERS
+from tests.conftest import INTERNAL_HEADERS, approve_test_org
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -47,6 +47,7 @@ async def _register(
     )
     assert response.status_code == 200, response.text
     data = response.json()
+    await approve_test_org(data["org"]["id"])
     return data["token"], data
 
 
@@ -287,7 +288,19 @@ async def test_external_reputation_allowlist_cache_and_fail_open(
 
 async def test_join_low_medium_captcha_duplicate_and_chat_member(client: AsyncClient) -> None:
     token, _api_key, chat_id = await _setup_chat(client, "-61001")
-    await _patch_chat(client, token, chat_id, settings={"welcome_text": "Добро пожаловать, {name}"})
+    await _patch_chat(
+        client,
+        token,
+        chat_id,
+        settings={
+            "welcome_text": "Добро пожаловать, {name}",
+            "face_control": {
+                "enabled": True,
+                "captcha_enabled": True,
+                "block_folder_invites": True,
+            },
+        },
+    )
 
     low_event = _join_event(
         "-61001",
@@ -446,6 +459,18 @@ async def test_join_folder_invite_high_risk_and_external_fail_open(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     token, _api_key, chat_id = await _setup_chat(client, "-61002")
+    await _patch_chat(
+        client,
+        token,
+        chat_id,
+        settings={
+            "face_control": {
+                "enabled": True,
+                "captcha_enabled": True,
+                "block_folder_invites": True,
+            }
+        },
+    )
     folder = await _event(
         client,
         _join_event(
@@ -564,6 +589,17 @@ async def test_antiraid_threshold_and_active_flag(client: AsyncClient) -> None:
 
 async def test_join_requests_modes_release_and_folder_decline(client: AsyncClient) -> None:
     token, _api_key, chat_id = await _setup_chat(client, "-61004")
+    await _patch_chat(
+        client,
+        token,
+        chat_id,
+        settings={
+            "face_control": {
+                "enabled": True,
+                "block_folder_invites": True,
+            }
+        },
+    )
     # auto + clean -> approved + approve action.
     clean = await _event(
         client,
@@ -1014,3 +1050,127 @@ async def test_commands_catalog_aliases_ds_variants_and_wipe(client: AsyncClient
         a["type"] == "answer_callback" and "устарело" in (a["text"] or "")
         for a in expired_cb["actions"]
     )
+
+
+async def test_new_chat_defaults_nonaggressive_and_opt_in(client: AsyncClient) -> None:
+    token, api_key, chat_id = await _setup_chat(client, "-61010")
+    detail = await client.get(f"/api/panel/chats/{chat_id}", headers=_auth(token))
+    assert detail.status_code == 200, detail.text
+    chat = detail.json()
+    assert chat["mode"] == "review"
+    settings = chat["settings"]
+    assert settings["face_control"]["enabled"] is False
+    assert settings["face_control"]["captcha_enabled"] is False
+    assert settings["face_control"]["block_folder_invites"] is False
+    assert settings["antiraid"]["enabled"] is False
+
+    # Новый чат не кикает/не каптит рискованные и folder-вступления по умолчанию.
+    risky_join = await _event(
+        client,
+        _join_event(
+            "-61010",
+            "8000000010",
+            name="admin123",
+            via_folder=True,
+            invite_link="https://t.me/+defaults",
+        ),
+    )
+    assert risky_join["verdict"] != "block"
+    assert not any(a["type"] in {"kick", "mute", "ban"} for a in risky_join["actions"])
+    assert risky_join["trace"]["L0"].get("captcha_required") is not True
+    assert risky_join["trace"]["L0"]["face_control"] is False
+
+    # Флуд и одинаковые сообщения не наказываются, пока анти-рейд выключен.
+    for index in range(12):
+        flood = await _event(
+            client,
+            await _message_event(
+                "-61010",
+                "700",
+                f"flood-{index}",
+                f"Обычное сообщение номер {index} без нарушений",
+            ),
+        )
+        assert flood["verdict"] == "allow"
+        assert not any(
+            a["type"] in {"mute", "restrict_chat", "ban", "kick"} for a in flood["actions"]
+        )
+    for index in range(3):
+        duplicate = await _event(
+            client,
+            await _message_event(
+                "-61010",
+                f"dup-{index}",
+                f"dup-{index}",
+                "Сегодня хорошая погода, давайте встретимся в парке после работы",
+            ),
+        )
+        assert duplicate["verdict"] == "allow"
+        assert not any(
+            a["type"] in {"restrict_chat", "mute", "ban", "kick"} for a in duplicate["actions"]
+        )
+
+    # Folder-заявка не отклоняется по умолчанию (face control выключен).
+    folder_request = await _event(
+        client,
+        _join_event(
+            "-61010",
+            "8000000011",
+            event_type="chat_join_request",
+            username="old",
+            name="Old",
+            is_premium=True,
+            via_folder=True,
+            invite_link="https://t.me/+defaults-req",
+        ),
+    )
+    assert folder_request["verdict"] in {"allow", "review"}
+    assert not any(a["type"] == "decline_join_request" for a in folder_request["actions"])
+
+    # Явный opt-in возвращает агрессивное поведение.
+    await _patch_chat(
+        client,
+        token,
+        chat_id,
+        settings={
+            "face_control": {
+                "enabled": True,
+                "captcha_enabled": True,
+                "block_folder_invites": True,
+            },
+            "antiraid": {
+                "enabled": True,
+                "messages_per_10s": 2,
+                "joins_per_minute": 10,
+                "duplicate_threshold": 3,
+                "action": "restrict",
+            },
+        },
+    )
+    opt_in_join = await _event(
+        client,
+        _join_event(
+            "-61010",
+            "8000000012",
+            username="old2",
+            name="Old2",
+            is_premium=True,
+            via_folder=True,
+            invite_link="https://t.me/+optin",
+        ),
+    )
+    assert any(a["type"] == "kick" for a in opt_in_join["actions"])
+    flood_actions = []
+    for index in range(3):
+        flood_actions.append(
+            await _event(
+                client,
+                await _message_event(
+                    "-61010",
+                    "701",
+                    f"opt-flood-{index}",
+                    f"Сообщение участника для проверки лимита {index}",
+                ),
+            )
+        )
+    assert any(a["type"] == "mute" for a in flood_actions[-1]["actions"])

@@ -118,6 +118,10 @@ export interface OrganizationsResponse {
   organizations: OrganizationItem[];
 }
 
+export interface OrganizationRequestResponse extends OrganizationsResponse {
+  org: OrgInfo;
+}
+
 export interface TelegramLinkCodeResponse {
   code: string;
   expires_in: number;

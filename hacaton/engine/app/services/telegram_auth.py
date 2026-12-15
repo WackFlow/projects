@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.core.security import hash_token, new_token
-from app.models.entities import AuthSession, AuthToken, Organization, User
+from app.models.entities import AuthSession, AuthToken, User
 from app.services.auth_service import (
     create_session,
     ensure_telegram_user,
@@ -21,6 +21,7 @@ from app.services.auth_service import (
     profile_payload,
     user_primary_org,
 )
+from app.services.auth_service import organization_public_payload as org_public_payload
 
 TG_AUTH_TTL_SECONDS = 300
 TG_CODE_TTL_SECONDS = 300
@@ -40,16 +41,6 @@ def _normalize_username(username: str | None) -> str | None:
         return None
     value = username.strip().lstrip("@")
     return value or None
-
-
-def org_public_payload(org: Organization) -> dict[str, Any]:
-    return {
-        "id": org.id,
-        "name": org.name,
-        "slug": org.slug,
-        "status": org.status,
-        "is_demo": bool(org.is_demo),
-    }
 
 
 async def _is_placeholder_telegram_user(session: AsyncSession, user: User) -> bool:
@@ -165,8 +156,7 @@ async def confirm_tg_deeplink(
         target.telegram_id = telegram_id
         if normalized_username is not None:
             target.telegram_username = normalized_username
-        if is_superadmin_telegram(telegram_id):
-            target.is_superadmin = True
+        target.is_superadmin = is_superadmin_telegram(telegram_id)
         row.user_id = target.id
         payload["confirmed"] = True
         payload["telegram_id"] = telegram_id
@@ -176,14 +166,12 @@ async def confirm_tg_deeplink(
         await session.flush()
         return {"ok": True, "purpose": "link", "user": profile_payload(target)}
 
-    user, _org, _membership = await ensure_telegram_user(
+    user, org, _membership = await ensure_telegram_user(
         session,
         telegram_id=telegram_id,
         username=normalized_username,
         name=name,
     )
-    if is_superadmin_telegram(telegram_id):
-        user.is_superadmin = True
     row.user_id = user.id
     payload["confirmed"] = True
     payload["telegram_id"] = telegram_id
@@ -191,7 +179,12 @@ async def confirm_tg_deeplink(
     payload["name"] = name
     row.payload = payload
     await session.flush()
-    return {"ok": True, "purpose": "login", "user": profile_payload(user)}
+    return {
+        "ok": True,
+        "purpose": "login",
+        "user": profile_payload(user),
+        "org": org_public_payload(org) if org is not None else None,
+    }
 
 
 async def tg_deeplink_status(session: AsyncSession, raw_token: str) -> dict[str, Any] | None:
@@ -350,8 +343,7 @@ async def verify_tg_code(
         target.telegram_id = telegram_id
         if username is not None:
             target.telegram_username = username
-        if is_superadmin_telegram(telegram_id):
-            target.is_superadmin = True
+        target.is_superadmin = is_superadmin_telegram(telegram_id)
         row.user_id = target.id
         row.used_at = _now()
         await session.flush()
@@ -363,8 +355,6 @@ async def verify_tg_code(
         username=username,
         name=name,
     )
-    if is_superadmin_telegram(telegram_id):
-        user.is_superadmin = True
     row.user_id = user.id
     row.used_at = _now()
     session_token = await create_session(session, user.id)
@@ -373,5 +363,5 @@ async def verify_tg_code(
         "mode": "login",
         "token": session_token,
         "user": profile_payload(user),
-        "org": org_public_payload(org),
+        "org": org_public_payload(org) if org is not None else None,
     }

@@ -36,7 +36,7 @@ from app.services.analytics_service import (
 )
 from app.services.analytics_service import http_get_json as real_http_get_json
 from app.services.vk_adapter import vk_payload_to_event
-from tests.conftest import INTERNAL_HEADERS
+from tests.conftest import INTERNAL_HEADERS, approve_test_org
 
 ENGINE_ROOT = Path(__file__).resolve().parents[1]
 HACATON_ROOT = ENGINE_ROOT.parent
@@ -60,6 +60,7 @@ async def _register(
     )
     assert response.status_code == 200, response.text
     data = response.json()
+    await approve_test_org(data["org"]["id"])
     return data["token"], data
 
 
@@ -315,7 +316,9 @@ async def test_vk_callback_secret_signature_and_unified_pipeline(client: AsyncCl
     assert parsed.message is not None and parsed.message.urls == ["https://bit.ly/abc"]
 
 
-async def test_support_tickets_statuses_superadmin_and_secrets(client: AsyncClient) -> None:
+async def test_support_tickets_statuses_superadmin_and_secrets(
+    client: AsyncClient, admin_telegram_id: int
+) -> None:
     token_a, data_a = await _register(client, email="sa-a@example.com", org_name="Support A")
     token_b, data_b = await _register(client, email="sa-b@example.com", org_name="Support B")
     org_b_id = int(data_b["org"]["id"])
@@ -476,7 +479,7 @@ async def test_support_tickets_statuses_superadmin_and_secrets(client: AsyncClie
     async with get_session_factory()() as session:
         user = await session.get(User, int(data_a["user"]["id"]))
         assert user is not None
-        user.is_superadmin = True
+        user.telegram_id = admin_telegram_id
         await session.commit()
 
     overview = await client.get("/api/panel/superadmin/overview", headers=_auth(token_a))

@@ -35,7 +35,7 @@ from app.services.webhook_service import (
     process_pending_deliveries,
     validate_webhook_url,
 )
-from tests.conftest import INTERNAL_HEADERS
+from tests.conftest import INTERNAL_HEADERS, approve_test_org
 
 TEST_PASSWORD = "test" + "-pass-" + "12345"
 
@@ -53,6 +53,7 @@ async def _register(
     )
     assert response.status_code == 200, response.text
     data = response.json()
+    await approve_test_org(data["org"]["id"])
     return data["token"], data
 
 

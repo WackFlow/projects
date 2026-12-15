@@ -121,13 +121,24 @@ async def test_deeplink_login_flow_and_conflicts(client: AsyncClient) -> None:
     assert status_data["token"]
     assert status_data["user"]["telegram_id"] == 910001
     assert status_data["user"]["telegram_verified"] is True
-    assert status_data["org"]["id"]
-    assert status_data["org"]["is_demo"] is False
+    assert status_data["org"] is None
 
     me = await client.get("/api/panel/me", headers=_auth(status_data["token"]))
     assert me.status_code == 200
     assert me.json()["user"]["telegram_id"] == 910001
     assert me.json()["user"]["telegram_verified"] is True
+    assert me.json()["org"] is None
+    assert me.json()["role"] == "viewer"
+
+    created_org = await client.post(
+        "/api/panel/organizations",
+        headers=_auth(status_data["token"]),
+        json={"name": "Организация Deep"},
+    )
+    assert created_org.status_code == 200, created_org.text
+    created_data = created_org.json()
+    assert created_data["org"]["status"] == "pending"
+    assert created_data["active_org_id"] == created_data["org"]["id"]
 
     consumed = await client.post("/api/panel/auth/telegram/deeplink/status", json={"token": raw})
     assert consumed.status_code == 200
@@ -263,7 +274,7 @@ async def test_code_login_link_reissue_expiry_and_rate_limit(client: AsyncClient
     assert login_data["token"]
     assert login_data["user"]["telegram_id"] == 910020
     assert login_data["user"]["telegram_verified"] is True
-    assert login_data["org"]["id"]
+    assert login_data["org"] is None
 
     repeat = await client.post("/api/panel/auth/telegram/code", json={"code": code})
     assert repeat.status_code == 401
@@ -367,13 +378,16 @@ async def test_organizations_create_select_chats_and_foreign(
     )
     assert start.status_code == 200, start.text
     start_data = start.json()
-    first_org_id = start_data["org"]["id"]
-    assert start_data["active_org_id"] == first_org_id
+    assert start_data["org"] is None
+    assert start_data["active_org_id"] is None
+    assert start_data["organizations"] == []
+    assert start_data["role"] == "viewer"
     assert start_data["is_superadmin"] is False
     assert start_data["expires_in"] == 300
-    assert len(start_data["organizations"]) == 1
-    assert start_data["organizations"][0]["is_active"] is True
-    assert start_data["organizations"][0]["role"] == "owner"
+
+    cfg_me = await _internal(client, "/internal/config/me", {"telegram_id": 910040})
+    assert cfg_me.status_code == 200, cfg_me.text
+    assert cfg_me.json()["org"] is None
 
     magic = await _internal(
         client,
@@ -382,6 +396,20 @@ async def test_organizations_create_select_chats_and_foreign(
     )
     assert magic.status_code == 200
     assert magic.json()["expires_in"] == 300
+
+    created_first = await _internal(
+        client,
+        "/internal/config/organizations/create",
+        {"telegram_id": 910040, "name": "Первая организация"},
+    )
+    assert created_first.status_code == 200, created_first.text
+    first_data = created_first.json()
+    first_org_id = first_data["org"]["id"]
+    assert first_data["org"]["status"] == "pending"
+    assert first_data["active_org_id"] == first_org_id
+    assert len(first_data["organizations"]) == 1
+    assert first_data["organizations"][0]["is_active"] is True
+    assert first_data["organizations"][0]["role"] == "owner"
 
     bad_name = await _internal(
         client,
@@ -407,6 +435,7 @@ async def test_organizations_create_select_chats_and_foreign(
     assert second_org_id != first_org_id
     assert created_data["active_org_id"] == second_org_id
     assert created_data["org"]["name"] == "Вторая организация"
+    assert created_data["org"]["status"] == "pending"
     assert len(created_data["organizations"]) == 2
     active_flags = {item["id"]: item["is_active"] for item in created_data["organizations"]}
     assert active_flags[second_org_id] is True
@@ -457,7 +486,15 @@ async def test_organizations_create_select_chats_and_foreign(
         "/internal/config/start",
         {"telegram_id": 910041, "username": "foreign"},
     )
-    foreign_org_id = foreign.json()["org"]["id"]
+    assert foreign.status_code == 200
+    assert foreign.json()["org"] is None
+    foreign_created = await _internal(
+        client,
+        "/internal/config/organizations/create",
+        {"telegram_id": 910041, "name": "Чужая организация"},
+    )
+    assert foreign_created.status_code == 200
+    foreign_org_id = foreign_created.json()["org"]["id"]
     denied = await _internal(
         client,
         "/internal/config/organizations/select",

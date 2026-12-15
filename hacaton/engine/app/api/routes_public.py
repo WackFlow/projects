@@ -10,7 +10,13 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import optional_api_key, rate_limit, require_api_key, require_internal
+from app.api.deps import (
+    optional_api_key,
+    rate_limit,
+    require_api_key,
+    require_approved,
+    require_internal,
+)
 from app.cache.base import Cache, get_cache
 from app.config import get_settings
 from app.core.events import (
@@ -238,10 +244,7 @@ async def internal_events(
     existing_chat = await load_chat(session, event.platform, event.chat.external_id)
     if existing_chat is not None:
         existing_org = await session.get(Organization, existing_chat.org_id)
-        if existing_org is not None and existing_org.is_demo:
-            raise HTTPException(
-                status_code=403, detail="Приём событий для демо-организации запрещён"
-            )
+        require_approved(existing_org)
     try:
         response = await handle_event(session, event)
     except DemoIngestError as exc:
@@ -273,8 +276,7 @@ async def internal_events_for_org(
     org = await session.get(Organization, org_id) if org_id else None
     if org is None:
         raise HTTPException(status_code=404, detail="Организация не найдена")
-    if org.is_demo:
-        raise HTTPException(status_code=403, detail="Приём событий для демо-организации запрещён")
+    require_approved(org)
     try:
         response = await handle_event(session, event, org_id_for_ingest=org.id)
     except DemoIngestError as exc:
@@ -316,13 +318,10 @@ class EnsureChatRequest(BaseModel):
 async def internal_ensure_chat(
     payload: EnsureChatRequest, session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
-    from app.models.entities import Organization
-
     org = await session.get(Organization, payload.org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Организация не найдена")
-    if org.is_demo:
-        raise HTTPException(status_code=403, detail="Демо-организация не может подключать чаты")
+    require_approved(org)
     existing_chat = await load_chat(session, payload.platform, payload.external_chat_id)
     if existing_chat is not None and existing_chat.org_id != org.id:
         raise HTTPException(status_code=409, detail="Чат уже подключён к другой организации")
@@ -372,8 +371,7 @@ async def internal_link_chat(
     org = await session.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=400, detail="Организация не найдена")
-    if org.is_demo:
-        raise HTTPException(status_code=403, detail="Демо-организация не может подключать чаты")
+    require_approved(org)
     existing = await load_chat(session, payload.platform, payload.external_chat_id)
     if existing is not None and existing.org_id != org_id:
         raise HTTPException(status_code=409, detail="Чат уже подключён к другой организации")

@@ -6,14 +6,14 @@ from typing import Any
 
 from httpx import AsyncClient
 
-from tests.conftest import INTERNAL_HEADERS
+from tests.conftest import INTERNAL_HEADERS, approve_test_org
 
 
 def _test_password() -> str:
     return "test" + "-pass-" + "12345"
 
 
-async def _register(client: AsyncClient) -> tuple[str, dict[str, Any]]:
+async def _register(client: AsyncClient, *, approved: bool = True) -> tuple[str, dict[str, Any]]:
     response = await client.post(
         "/api/panel/auth/register",
         json={
@@ -25,6 +25,8 @@ async def _register(client: AsyncClient) -> tuple[str, dict[str, Any]]:
     )
     assert response.status_code == 200, response.text
     data = response.json()
+    if approved:
+        await approve_test_org(data["org"]["id"])
     return data["token"], data
 
 
@@ -70,8 +72,8 @@ async def test_health_and_public_check(client: AsyncClient) -> None:
 
 
 async def test_panel_register_login_and_me(client: AsyncClient) -> None:
-    token, data = await _register(client)
-    assert data["org"]["status"] == "approved"
+    token, data = await _register(client, approved=False)
+    assert data["org"]["status"] == "pending"
     me = await client.get("/api/panel/me", headers=_auth(token))
     assert me.status_code == 200
     assert me.json()["role"] == "owner"
@@ -245,7 +247,15 @@ async def test_config_bot_link_and_moderator_commands(client: AsyncClient) -> No
     )
     assert start.status_code == 200, start.text
     start_data = start.json()
-    assert start_data["org"]["status"] == "approved"
+    assert start_data["org"] is None
+    created = await client.post(
+        "/internal/config/organizations/create",
+        headers=INTERNAL_HEADERS,
+        json={"telegram_id": 777, "name": "Тестовая организация"},
+    )
+    assert created.status_code == 200
+    org_id = created.json()["org"]["id"]
+    await approve_test_org(org_id)
     assert "/login?token=" in start_data["panel_link"]
 
     magic_token = start_data["panel_link"].split("token=", 1)[1]
@@ -265,7 +275,7 @@ async def test_config_bot_link_and_moderator_commands(client: AsyncClient) -> No
         json={"code": code, "external_chat_id": "-100999", "title": "Клуб"},
     )
     assert linked.status_code == 200, linked.text
-    assert linked.json()["org_id"] == start_data["org"]["id"]
+    assert linked.json()["org_id"] == org_id
 
     base = {
         "platform": "telegram",
@@ -429,7 +439,9 @@ async def test_support_tickets_and_panel_reply(client: AsyncClient) -> None:
     assert appeal.json()["incident_id"] == incident_id
 
 
-async def test_superadmin_approval_and_blacklist(client: AsyncClient) -> None:
+async def test_superadmin_approval_and_blacklist(
+    client: AsyncClient, admin_telegram_id: int
+) -> None:
     token, _ = await _register(client)
     # Сделать первого пользователя суперадмином
     from sqlalchemy import select
@@ -440,7 +452,7 @@ async def test_superadmin_approval_and_blacklist(client: AsyncClient) -> None:
     async with get_session_factory()() as session:
         user = (await session.execute(select(User))).scalars().first()
         assert user is not None
-        user.is_superadmin = True
+        user.telegram_id = admin_telegram_id
         await session.commit()
 
     settings = await client.put(

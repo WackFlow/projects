@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
+from app.core.security import hash_token
 from app.db import get_session_factory
-from app.models.entities import Membership, Organization, User
-from tests.conftest import INTERNAL_HEADERS
+from app.models.entities import ApiKey, Chat, Membership, Organization, User
+from app.services.auth_service import issue_token
+from tests.conftest import INTERNAL_HEADERS, approve_test_org
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -25,6 +28,7 @@ async def _register(client: AsyncClient) -> str:
         },
     )
     assert response.status_code == 200, response.text
+    await approve_test_org(response.json()["org"]["id"])
     return str(response.json()["token"])
 
 
@@ -137,3 +141,65 @@ async def test_panel_organizations_switch_and_link_code_status(client: AsyncClie
     demo_token = demo.json()["token"]
     demo_code = await client.post("/api/panel/telegram/link-code", headers=_auth(demo_token))
     assert demo_code.status_code == 403
+
+
+@pytest.mark.parametrize("status", ["pending", "rejected"])
+async def test_unapproved_org_has_no_operational_access(client: AsyncClient, status: str) -> None:
+    registration = await client.post(
+        "/api/panel/auth/register",
+        json={
+            "email": "waiting@example.com",
+            "password": "testing-only",
+            "name": "Тест",
+            "org_name": "Заявка",
+        },
+    )
+    assert registration.status_code == 200
+    data = registration.json()
+    assert data["org"]["status"] == "pending"
+    headers = _auth(data["token"])
+    org_id = data["org"]["id"]
+    key = "fixture-org-key"
+    async with get_session_factory()() as session:
+        org = await session.get(Organization, org_id)
+        user = await session.get(User, data["user"]["id"])
+        assert org is not None and user is not None
+        org.status = status
+        user.telegram_id = 551001
+        session.add(ApiKey(org_id=org_id, key_hash=hash_token(key), scopes=["*"]))
+        code = await issue_token(session, kind="chat_link", org_id=org_id, short=True)
+        await session.commit()
+
+    event = {
+        "type": "message",
+        "chat": {"external_id": "-10099001"},
+        "user": {"id": "1"},
+        "message": {"id": "1", "text": "Привет"},
+    }
+    checks = [
+        ("POST", "/api/panel/telegram/link-code", headers, {}),
+        ("POST", "/api/panel/chats/1/link-code", headers, {}),
+        ("POST", "/internal/config/chat-link-code", INTERNAL_HEADERS, {"telegram_id": 551001}),
+        (
+            "POST",
+            "/internal/link-chat",
+            INTERNAL_HEADERS,
+            {"code": code, "external_chat_id": "-100991"},
+        ),
+        (
+            "POST",
+            "/internal/chats/ensure",
+            INTERNAL_HEADERS,
+            {"platform": "vk", "org_id": org_id, "external_chat_id": "190001"},
+        ),
+        ("PUT", "/api/panel/integrations", headers, {"vk_group_id": "190001"}),
+        ("POST", "/api/panel/api-keys", headers, {"name": "blocked"}),
+        ("POST", "/api/v1/check", {"X-API-Key": key}, {"text": "Привет"}),
+        ("POST", "/api/v1/ingest", {"X-API-Key": key}, event),
+        ("POST", f"/internal/events-for-org?org_id={org_id}", INTERNAL_HEADERS, event),
+    ]
+    for method, path, auth, body in checks:
+        response = await client.request(method, path, headers=auth, json=body)
+        assert response.status_code == 403, (path, response.text)
+    async with get_session_factory()() as session:
+        assert (await session.scalars(select(Chat))).first() is None

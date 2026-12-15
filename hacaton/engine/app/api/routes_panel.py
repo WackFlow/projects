@@ -73,12 +73,15 @@ from app.services.audience_service import (
 from app.services.auth_service import (
     consume_token,
     create_demo_session,
+    create_organization,
     create_session,
+    decide_organization,
     ensure_telegram_user,
     issue_token,
     login_email,
     panel_magic_link,
     register_email,
+    user_is_superadmin,
     user_primary_org,
     verify_telegram_login,
 )
@@ -114,6 +117,7 @@ from app.services.support_service import (
     ticket_to_dict,
 )
 from app.services.telegram_auth import (
+    org_public_payload,
     start_tg_deeplink,
     tg_deeplink_status,
     verify_tg_code,
@@ -131,10 +135,10 @@ router = APIRouter(prefix="/api/panel")
 
 
 class RegisterRequest(BaseModel):
-    email: str
+    email: str = Field(max_length=255)
     password: str = Field(min_length=8, max_length=200)
-    name: str = ""
-    org_name: str = ""
+    name: str = Field(default="", max_length=200)
+    org_name: str = Field(default="", max_length=100)
 
 
 class LoginRequest(BaseModel):
@@ -159,7 +163,7 @@ async def auth_register(
         email=payload.email,
         password=payload.password,
         name=payload.name,
-        org_name=payload.org_name or f"Организация {payload.name or payload.email}",
+        org_name=payload.org_name.strip() or f"Организация {payload.name or payload.email}"[:100],
     )
     if result is None:
         raise HTTPException(status_code=400, detail="Некорректные данные или email уже занят")
@@ -169,7 +173,13 @@ async def auth_register(
     return {
         "token": token,
         "user": {"id": user.id, "email": user.email, "name": user.name},
-        "org": {"id": org.id, "name": org.name, "slug": org.slug, "status": org.status},
+        "org": {
+            "id": org.id,
+            "name": org.name,
+            "slug": org.slug,
+            "status": org.status,
+            "is_demo": bool(org.is_demo),
+        },
     }
 
 
@@ -243,12 +253,16 @@ async def auth_telegram(
         )
         or None,
     )
+    if org is None:
+        org, _role = await user_primary_org(session, user)
     token = await create_session(session, user.id)
     await session.commit()
     return {
         "token": token,
         "user": {"id": user.id, "name": user.name, "telegram_id": user.telegram_id},
-        "org": {"id": org.id, "name": org.name, "status": org.status},
+        "org": (
+            {"id": org.id, "name": org.name, "status": org.status} if org is not None else None
+        ),
     }
 
 
@@ -420,6 +434,38 @@ async def panel_organizations(
     return await _panel_organizations_payload(session, ctx.user)
 
 
+class CreateOrganizationRequest(BaseModel):
+    name: str
+
+
+@router.post("/organizations")
+async def panel_create_organization(
+    payload: CreateOrganizationRequest,
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    name = (payload.name or "").strip()
+    if not 1 <= len(name) <= 100:
+        raise HTTPException(status_code=400, detail="Название организации: 1..100 символов")
+    if ctx.org is not None and ctx.org.is_demo:
+        raise HTTPException(
+            status_code=403, detail="Демо-организация не может создавать организации"
+        )
+    org = await create_organization(session, ctx.user, name, source="web")
+    ctx.user.active_org_id = org.id
+    await session.flush()
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=ctx.user.id,
+        action="panel.org_create",
+        details={"org_id": org.id, "status": org.status},
+    )
+    result = await _panel_organizations_payload(session, ctx.user)
+    await session.commit()
+    return {**result, "org": org_public_payload(org)}
+
+
 @router.post("/organizations/select")
 async def panel_select_organization(
     payload: SelectOrganizationRequest,
@@ -539,7 +585,7 @@ async def me(
             "telegram_id": ctx.user.telegram_id,
             "telegram_username": ctx.user.telegram_username,
             "telegram_verified": ctx.user.telegram_id is not None,
-            "is_superadmin": ctx.user.is_superadmin,
+            "is_superadmin": user_is_superadmin(ctx.user),
         },
         "org": (
             {
@@ -3152,30 +3198,24 @@ async def superadmin_org_decision(
     ctx: AuthContext = Depends(require_superadmin),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    org = await session.get(Organization, org_id)
-    if org is None:
-        raise HTTPException(status_code=404, detail="Организация не найдена")
-    if payload.decision not in {"approve", "reject"}:
-        raise HTTPException(status_code=400, detail="decision: approve или reject")
-    org.status = "approved" if payload.decision == "approve" else "rejected"
-    await audit(
+    result = await decide_organization(
         session,
-        org_id=org.id,
-        actor_user_id=ctx.user.id,
-        action="superadmin.org_decision",
-        details={"decision": payload.decision},
+        org_id=org_id,
+        decision=payload.decision,
+        actor_user=ctx.user,
+        actor_type="user",
+        source="web",
     )
     await session.commit()
-    return {"ok": True, "id": org.id, "status": org.status}
+    return result
 
 
 @router.get("/superadmin/settings")
 async def superadmin_settings(
     ctx: AuthContext = Depends(require_superadmin), session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
-    platform = await get_setting(session, "platform", {})
     return {
-        "approval_required": bool(platform.get("approval_required", False)),
+        "approval_required": True,
         "brand_name": await get_brand_name(session),
         "llm": await _effective_llm_dict(session, None),
     }
@@ -3193,8 +3233,6 @@ async def put_superadmin_settings(
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     data = await get_setting(session, "platform", {})
-    if payload.approval_required is not None:
-        data["approval_required"] = payload.approval_required
     if payload.brand_name:
         data["brand_name"] = payload.brand_name[:100]
     await set_setting(session, "platform", data)

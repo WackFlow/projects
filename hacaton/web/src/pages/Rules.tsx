@@ -55,6 +55,7 @@ export function Rules() {
   const [clearLolsKey, setClearLolsKey] = useState(false);
 
   // Ночной режим / анти-рейд
+  const [arEnabled, setArEnabled] = useState(false);
   const [arJoinsPerMinute, setArJoinsPerMinute] = useState(20);
   const [arDuplicateThreshold, setArDuplicateThreshold] = useState(3);
   const [arProtectionTtl, setArProtectionTtl] = useState("");
@@ -135,6 +136,7 @@ export function Rules() {
     setClearLolsKey(false);
 
     const ar = asRecord(st.antiraid);
+    setArEnabled(ar.enabled === true);
     setArJoinsPerMinute(typeof ar.joins_per_minute === "number" ? ar.joins_per_minute : 20);
     setArDuplicateThreshold(
       typeof ar.duplicate_threshold === "number" ? ar.duplicate_threshold : 3,
@@ -213,6 +215,7 @@ export function Rules() {
     const existingNight = asRecord(existingAntiraid.night_mode);
     const antiraid: Record<string, unknown> = {
       ...existingAntiraid,
+      enabled: arEnabled,
       joins_per_minute: joinsPerMinute,
       duplicate_threshold: duplicateThreshold,
       night_mode: {
@@ -609,6 +612,16 @@ export function Rules() {
 
               <div className="form-section">
                 <h3>Ночной режим / Анти-рейд</h3>
+                <div className="checkbox-row">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={arEnabled}
+                      onChange={(event) => setArEnabled(event.target.checked)}
+                    />
+                    Включить автоматическую защиту от рейдов и флуда
+                  </label>
+                </div>
                 <p className="inline-note">
                   Порог вступлений в минуту для детекции волны, защита от дублирующихся инвайтов и
                   ограничения в ночное время. Остальные ключи antiraid сохраняются автоматически.

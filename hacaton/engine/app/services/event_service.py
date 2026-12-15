@@ -253,7 +253,7 @@ async def _check_raid_duplicate(
     text: str,
     antiraid: dict[str, Any],
 ) -> bool:
-    if not antiraid.get("enabled", True):
+    if not antiraid.get("enabled", False):
         return False
     normalized = normalize_text(text)
     if len(normalized) < 12:
@@ -769,10 +769,11 @@ async def handle_event(
     rate_count: int | None = None
     if event.type == "message":
         antiraid = settings.antiraid or {}
+        antiraid_enabled = bool(antiraid.get("enabled", False))
         threshold = int(antiraid.get("messages_per_10s", 10) or 10)
-        rate = await scoped.incr(f"rate:{user.id}", 10)
-        rate_count = rate
-        if rate > threshold:
+        rate = await scoped.incr(f"rate:{user.id}", 10) if antiraid_enabled else 0
+        rate_count = rate if antiraid_enabled else None
+        if antiraid_enabled and rate > threshold:
             trace = {"L0": {"rate": rate, "flood": True, "threshold": threshold}}
             actions = [
                 Action(type="delete_message", message_id=message.id),
@@ -839,7 +840,9 @@ async def handle_event(
             await _remember_result(scoped, dedup_key, response)
             return response
 
-        if await _check_raid_duplicate(scoped, user.id, message.text, antiraid):
+        if antiraid_enabled and await _check_raid_duplicate(
+            scoped, user.id, message.text, antiraid
+        ):
             trace = {"L0": {"raid_duplicate": True}}
             actions = [
                 Action(type="delete_message", message_id=message.id),
@@ -1448,7 +1451,7 @@ async def _handle_join(
         )
 
     antiraid = settings.antiraid or {}
-    if antiraid.get("enabled", True):
+    if antiraid.get("enabled", False):
         joins = await scoped.incr("joins", 60)
         threshold = int(antiraid.get("joins_per_minute", 10) or 10)
         if joins >= threshold:
@@ -1525,9 +1528,9 @@ async def _handle_join(
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
 
-    if fc.get("enabled", True):
+    if fc.get("enabled", False):
         folder_blocked = bool(event.via_chat_folder_invite_link) and bool(
-            fc.get("block_folder_invites", True)
+            fc.get("block_folder_invites", False)
         )
         if risk.band == "high" or folder_blocked:
             actions = [
@@ -1594,7 +1597,7 @@ async def _handle_join(
                 trace=trace,
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
-        if risk.band == "medium" and fc.get("captcha_enabled", True):
+        if risk.band == "medium" and fc.get("captcha_enabled", False):
             try:
                 timeout = max(1, int(fc.get("captcha_timeout_seconds", 120) or 120))
             except (TypeError, ValueError):
@@ -1672,7 +1675,7 @@ async def _handle_join(
         explanation="Приветствие",
         trace={
             "L0": {
-                "face_control": bool(fc.get("enabled", True)),
+                "face_control": bool(fc.get("enabled", False)),
                 **_risk_trace(risk),
             }
         },

@@ -178,8 +178,10 @@ async def create_join_request(
     available_at: datetime | None = None
     decided_at: datetime | None = None
 
-    folder_blocked = bool(event.via_chat_folder_invite_link) and bool(
-        fc.get("block_folder_invites", True)
+    folder_blocked = (
+        bool(fc.get("enabled", False))
+        and bool(event.via_chat_folder_invite_link)
+        and bool(fc.get("block_folder_invites", False))
     )
     if folder_blocked:
         status = "rejected"

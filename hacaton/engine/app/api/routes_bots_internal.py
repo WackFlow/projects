@@ -10,7 +10,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import require_internal
+from app.api.deps import require_approved, require_internal
 from app.cache.base import get_cache
 from app.config import get_settings
 from app.db import get_db
@@ -26,10 +26,16 @@ from app.models.entities import (
 )
 from app.services.audience_service import run_maintenance
 from app.services.auth_service import (
+    complete_notification,
     create_organization,
+    decide_organization,
     ensure_telegram_user,
+    is_superadmin_telegram,
     issue_token,
+    list_pending_notifications,
+    notification_to_dict,
     panel_magic_link,
+    user_is_superadmin,
     user_primary_org,
 )
 from app.services.event_service import ensure_settings, load_chat
@@ -96,7 +102,11 @@ async def _organizations_payload(session: AsyncSession, user: User) -> dict[str,
                 "is_active": org.id == active_org_id,
             }
         )
-    return {"active_org_id": active_org_id, "organizations": organizations}
+    return {
+        "active_org_id": active_org_id,
+        "organizations": organizations,
+        "org": org_public_payload(primary_org) if primary_org is not None else None,
+    }
 
 
 async def _find_tg_user(session: AsyncSession, telegram_id: int) -> User:
@@ -112,34 +122,32 @@ async def _find_tg_user(session: AsyncSession, telegram_id: int) -> User:
 async def config_start(
     payload: TgUserRequest, session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
-    user, org, _membership = await ensure_telegram_user(
+    user, _org, _membership = await ensure_telegram_user(
         session,
         telegram_id=payload.telegram_id,
         username=payload.username,
         name=payload.name,
     )
-    primary_org, role = await user_primary_org(session, user)
-    if primary_org is not None:
-        org = primary_org
+    org, role = await user_primary_org(session, user)
     token = await issue_token(
-        session, kind="magic_login", user_id=user.id, org_id=org.id, ttl_seconds=300
+        session,
+        kind="magic_login",
+        user_id=user.id,
+        org_id=org.id if org is not None else None,
+        ttl_seconds=300,
     )
     settings = get_settings()
     orgs_payload = await _organizations_payload(session, user)
+    brand = await get_brand_name(session)
+    approval_required = await is_approval_required(session)
     await session.commit()
     return {
         "user_id": user.id,
-        "org": {
-            "id": org.id,
-            "name": org.name,
-            "slug": org.slug,
-            "status": org.status,
-            "is_demo": bool(org.is_demo),
-        },
+        "org": org_public_payload(org) if org is not None else None,
         "role": role,
-        "brand": await get_brand_name(session),
-        "approval_required": await is_approval_required(session),
-        "is_superadmin": bool(user.is_superadmin),
+        "brand": brand,
+        "approval_required": approval_required,
+        "is_superadmin": user_is_superadmin(user),
         "organizations": orgs_payload["organizations"],
         "active_org_id": orgs_payload["active_org_id"],
         "panel_link": panel_magic_link(settings.public_link_base, token),
@@ -158,23 +166,24 @@ async def config_me(
     if user is None:
         raise HTTPException(status_code=404, detail="Пользователь не зарегистрирован")
     org, role = await user_primary_org(session, user)
-    if org is None:
-        raise HTTPException(status_code=404, detail="Нет организации")
-    chats_count = int(
-        (
-            await session.execute(
-                select(func.count()).select_from(Chat).where(Chat.org_id == org.id)
-            )
-        ).scalar_one()
-    )
+    chats_count = 0
+    if org is not None:
+        chats_count = int(
+            (
+                await session.execute(
+                    select(func.count()).select_from(Chat).where(Chat.org_id == org.id)
+                )
+            ).scalar_one()
+        )
     return {
         "user_id": user.id,
-        "org": {"id": org.id, "name": org.name, "status": org.status},
+        "org": org_public_payload(org) if org is not None else None,
         "role": role,
         "chats_count": chats_count,
         "brand": await get_brand_name(session),
         "approval_required": await is_approval_required(session),
-        "is_superadmin": bool(user.is_superadmin),
+        "is_superadmin": user_is_superadmin(user),
+        "active_org_id": org.id if org is not None else None,
     }
 
 
@@ -279,7 +288,7 @@ async def config_organizations_create(
     if not 1 <= len(name) <= 100:
         raise HTTPException(status_code=400, detail="Название организации: 1..100 символов")
     user = await _find_tg_user(session, payload.telegram_id)
-    org = await create_organization(session, user, name)
+    org = await create_organization(session, user, name, source="bot")
     user.active_org_id = org.id
     await session.flush()
     await audit(
@@ -288,7 +297,7 @@ async def config_organizations_create(
         actor_user_id=user.id,
         actor_type="telegram_config_bot",
         action="config.org_create",
-        details={"org_id": org.id},
+        details={"org_id": org.id, "status": org.status},
     )
     result = await _organizations_payload(session, user)
     await session.commit()
@@ -328,6 +337,67 @@ async def config_organizations_select(
     return {**result, "org": org_public_payload(org)}
 
 
+class OrgDecisionRequest(BaseModel):
+    telegram_id: int
+    decision: str
+
+
+@router.post("/config/organizations/{org_id}/decision")
+async def config_organization_decision(
+    org_id: int,
+    payload: OrgDecisionRequest,
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if not is_superadmin_telegram(payload.telegram_id):
+        raise HTTPException(status_code=403, detail="Только для суперадмина")
+    actor = (
+        await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
+    ).scalar_one_or_none()
+    result = await decide_organization(
+        session,
+        org_id=org_id,
+        decision=payload.decision,
+        actor_user=actor,
+        actor_type="telegram_config_bot",
+        source="bot",
+    )
+    await session.commit()
+    return result
+
+
+class NotificationResultRequest(BaseModel):
+    ok: bool
+    error: str = ""
+
+
+@router.get("/notifications/pending")
+async def notifications_pending(
+    limit: int = Query(default=50, ge=1, le=200),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    rows = await list_pending_notifications(session, limit=limit)
+    await session.commit()
+    return {"items": [notification_to_dict(row) for row in rows]}
+
+
+@router.post("/notifications/{notification_id}/result")
+async def notification_result(
+    notification_id: int,
+    payload: NotificationResultRequest,
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    result = await complete_notification(
+        session,
+        notification_id,
+        ok=payload.ok,
+        error=payload.error,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="Уведомление не найдено")
+    await session.commit()
+    return result
+
+
 class ChatLinkCodeRequest(BaseModel):
     telegram_id: int
 
@@ -344,8 +414,7 @@ async def config_chat_link_code(
     org, _ = await user_primary_org(session, user)
     if org is None:
         raise HTTPException(status_code=404, detail="Нет организации")
-    if org.is_demo:
-        raise HTTPException(status_code=403, detail="Демо-организация не может подключать чаты")
+    require_approved(org)
     code = await issue_token(
         session, kind="chat_link", org_id=org.id, ttl_seconds=86400, prefix="", short=True
     )
@@ -647,7 +716,7 @@ async def adapter_configs(platform: str, session: AsyncSession = Depends(get_db)
     orgs = list((await session.execute(select(Organization))).scalars().all())
     items: list[dict[str, Any]] = []
     for org in orgs:
-        if org.status != "approved":
+        if org.is_demo or org.status != "approved":
             continue
         if platform == "vk":
             token = decrypt_secret(org.vk_group_token_enc or "")

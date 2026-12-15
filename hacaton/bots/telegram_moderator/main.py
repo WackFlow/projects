@@ -194,6 +194,20 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
 
 LINK_RE = re.compile(r"^/(?:start|link)(?:@\w+)?\s+([A-Za-z0-9_-]{4,32})\s*$")
 
+
+def _match_link_code(text: str, bot_username: str | None = None) -> str | None:
+    stripped = text.strip()
+    match = LINK_RE.match(stripped)
+    if not match:
+        return None
+    head = stripped.split(None, 1)[0]
+    if "@" in head and bot_username:
+        _, mentioned = head.split("@", 1)
+        if mentioned.lower() != bot_username.lstrip("@").lower():
+            return None
+    return match.group(1)
+
+
 router = Router()
 
 
@@ -652,11 +666,9 @@ async def on_new_chat_members(
         await _send_reply(executor, chat_id, report, message.message_id)
     text = message.text or ""
     if text:
-        match = LINK_RE.match(text.strip())
-        if match:
-            await _handle_link_code(
-                message, match.group(1), bot, client, executor, chat_id, chat.title
-            )
+        code = _match_link_code(text, settings.telegram_moderator_bot_username or None)
+        if code:
+            await _handle_link_code(message, code, bot, client, executor, chat_id, chat.title)
     for event in join_events_from_message(message):
         await _handle_event(event, None, client, executor)
 
@@ -693,6 +705,18 @@ async def on_message(
             bot_username=settings.telegram_moderator_bot_username or None,
         )
         if parsed is None:
+            link_code = _match_link_code(text, settings.telegram_moderator_bot_username or None)
+            if link_code:
+                await _handle_link_code(
+                    message,
+                    link_code,
+                    bot,
+                    client,
+                    executor,
+                    chat_id,
+                    chat.title,
+                )
+                return
             if _is_slash_command(text):
                 return
         else:

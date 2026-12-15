@@ -30,7 +30,6 @@ interface RequestItem {
 }
 
 interface SettingsData {
-  approval_required: boolean;
   brand_name: string;
   llm: EffectiveLLM;
 }
@@ -80,9 +79,13 @@ export function Superadmin() {
   const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
   const [statusDrafts, setStatusDrafts] = useState<Record<number, string>>({});
   const [requests, setRequests] = useState<RequestItem[]>([]);
+  const [requestNotice, setRequestNotice] = useState("");
+  const [deciding, setDeciding] = useState<{
+    id: number;
+    decision: "approve" | "reject";
+  } | null>(null);
   const [orgs, setOrgs] = useState<OrgItem[]>([]);
   const [settings, setSettings] = useState<SettingsData | null>(null);
-  const [approvalRequired, setApprovalRequired] = useState(false);
   const [brandName, setBrandName] = useState("");
   const [llmForm, setLlmForm] = useState({
     provider: "",
@@ -153,7 +156,6 @@ export function Superadmin() {
       setRequests(requestsData.items);
       setOrgs(orgsData.items);
       setSettings(settingsData);
-      setApprovalRequired(settingsData.approval_required);
       setBrandName(settingsData.brand_name);
       setLlmForm({
         provider: settingsData.llm.provider,
@@ -190,6 +192,10 @@ export function Superadmin() {
   }
 
   async function decide(orgId: number, decision: "approve" | "reject") {
+    if (deciding !== null) return;
+    setDeciding({ id: orgId, decision });
+    setRequestNotice("");
+    setError("");
     try {
       await api(`/api/panel/superadmin/organizations/${orgId}/decision`, {
         method: "POST",
@@ -198,7 +204,24 @@ export function Superadmin() {
       flash(decision === "approve" ? "Организация одобрена" : "Заявка отклонена");
       await load();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearToken();
+        navigate("/login");
+        return;
+      }
+      if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
+        setRequestNotice(
+          err.status === 409
+            ? `${err.message || "Заявка уже рассмотрена"} — список заявок обновлён.`
+            : "Заявка уже неактуальна — список заявок обновлён.",
+        );
+        flash("Список заявок обновлён");
+        await load();
+        return;
+      }
       handleError(err);
+    } finally {
+      setDeciding(null);
     }
   }
 
@@ -206,7 +229,7 @@ export function Superadmin() {
     try {
       await api("/api/panel/superadmin/settings", {
         method: "PUT",
-        body: JSON.stringify({ approval_required: approvalRequired, brand_name: brandName }),
+        body: JSON.stringify({ brand_name: brandName }),
       });
       flash("Настройки платформы сохранены");
       await load();
@@ -578,6 +601,11 @@ export function Superadmin() {
       {tab === "requests" && (
         <div className="panel-section" style={{ marginTop: 0 }}>
           <h2>Заявки на регистрацию</h2>
+          {requestNotice && (
+            <div className="banner banner-warn" role="status">
+              {requestNotice}
+            </div>
+          )}
           <div className="table-wrap">
             <table className="simple">
               <thead>
@@ -603,15 +631,21 @@ export function Superadmin() {
                         type="button"
                         className="btn btn-primary btn-small"
                         onClick={() => void decide(item.id, "approve")}
+                        disabled={deciding !== null}
                       >
-                        Одобрить
+                        {deciding?.id === item.id && deciding.decision === "approve"
+                          ? "Одобряем..."
+                          : "Одобрить"}
                       </button>{" "}
                       <button
                         type="button"
                         className="btn btn-ghost btn-small"
                         onClick={() => void decide(item.id, "reject")}
+                        disabled={deciding !== null}
                       >
-                        Отклонить
+                        {deciding?.id === item.id && deciding.decision === "reject"
+                          ? "Отклоняем..."
+                          : "Отклонить"}
                       </button>
                     </td>
                   </tr>
@@ -689,15 +723,10 @@ export function Superadmin() {
               onChange={(event) => setBrandName(event.target.value)}
             />
           </div>
-          <div className="checkbox-row">
-            <label>
-              <input
-                type="checkbox"
-                checked={approvalRequired}
-                onChange={(event) => setApprovalRequired(event.target.checked)}
-              />
-              Требовать ручное одобрение новых организаций
-            </label>
+          <div className="banner">
+            Одобрение новых организаций обязательно: заявки из регистрации, панели и бота попадают в
+            раздел «Заявки» и активируются только после решения суперадмина. Отключить обязательное
+            одобрение нельзя.
           </div>
           <div className="inline-actions">
             <button type="button" className="btn btn-primary" onClick={savePlatformSettings}>

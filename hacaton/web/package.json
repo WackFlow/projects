@@ -9,7 +9,8 @@
     "build:space": "tsc --noEmit && vite build --mode space",
     "preview": "vite preview --host 127.0.0.1 --port 5173",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check src"
+    "lint": "biome check src",
+    "test:smoke": "node tests/onboarding-smoke.cjs"
   },
   "dependencies": {
     "react": "^19.1.0",

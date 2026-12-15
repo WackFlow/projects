@@ -14,7 +14,7 @@ from app.config import get_settings
 from app.core.security import hash_token
 from app.db import get_db
 from app.models.entities import ApiKey, Organization, User
-from app.services.auth_service import get_user_by_session, user_primary_org
+from app.services.auth_service import get_user_by_session, is_superadmin_telegram, user_primary_org
 
 
 async def require_internal(
@@ -37,7 +37,15 @@ async def _lookup_api_key(session: AsyncSession, raw_key: str) -> ApiKey | None:
         ApiKey.key_hash == hash_token(raw_key),
         ApiKey.revoked_at.is_(None),
     )
-    return (await session.execute(stmt)).scalar_one_or_none()
+    row = (await session.execute(stmt)).scalar_one_or_none()
+    if row is not None:
+        require_approved(await session.get(Organization, row.org_id))
+    return row
+
+
+def require_approved(org: Organization | None) -> None:
+    if org is None or org.is_demo or org.status != "approved":
+        raise HTTPException(status_code=403, detail="Нужна одобренная организация")
 
 
 async def optional_api_key(
@@ -129,20 +137,22 @@ async def optional_auth_context(
     return AuthContext(user=user, org=org, role=role)
 
 
-async def require_editor(ctx: AuthContext = Depends(get_auth_context)) -> AuthContext:
-    if ctx.role == "viewer" and not ctx.user.is_superadmin:
+async def require_org(ctx: AuthContext = Depends(get_auth_context)) -> AuthContext:
+    if ctx.org is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет организации")
+    if not ctx.org.is_demo:
+        require_approved(ctx.org)
+    return ctx
+
+
+async def require_editor(ctx: AuthContext = Depends(require_org)) -> AuthContext:
+    if ctx.role == "viewer" and not is_superadmin_telegram(ctx.user.telegram_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
     return ctx
 
 
-async def require_org(ctx: AuthContext = Depends(get_auth_context)) -> AuthContext:
-    if ctx.org is None:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет организации")
-    return ctx
-
-
 async def require_superadmin(ctx: AuthContext = Depends(get_auth_context)) -> AuthContext:
-    if not ctx.user.is_superadmin:
+    if not is_superadmin_telegram(ctx.user.telegram_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Только для суперадмина")
     return ctx
 

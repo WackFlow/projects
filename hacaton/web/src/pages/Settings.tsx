@@ -1,5 +1,6 @@
 import type { FormEvent } from "react";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { ApiError, submitTelegramCode } from "../api";
 import { AccessTab } from "../components/panel/AccessTab";
 import { formatSeconds, useTelegramDeeplink } from "../hooks/useTelegramDeeplink";
@@ -7,7 +8,7 @@ import { useConsole } from "../layouts/ConsoleLayout";
 import { useBrandLinks } from "../useBrand";
 
 export function Settings() {
-  const { me, reloadMe } = useConsole();
+  const { me, organizations, activeOrgId, reloadMe } = useConsole();
   const links = useBrandLinks();
   const [code, setCode] = useState("");
   const [codeError, setCodeError] = useState("");
@@ -66,7 +67,9 @@ export function Settings() {
 
   const telegramUsername = me.user.telegram_username || me.user.username || "";
   const telegramVerified = Boolean(me.user.telegram_id || me.user.telegram_verified);
-  const isDemo = Boolean(me.org?.is_demo);
+  const currentOrg = organizations.find((org) => org.id === activeOrgId) ?? me.org;
+  const orgActive = currentOrg?.status === "approved" || currentOrg?.status === "demo";
+  const isDemo = Boolean(currentOrg?.is_demo ?? me.org?.is_demo);
 
   return (
     <>
@@ -75,13 +78,30 @@ export function Settings() {
           <h1>Настройки</h1>
           <p>Аккаунт, Telegram-верификация и API-ключи организации.</p>
         </div>
-        {isDemo && <span className="badge badge-clay">DEMO</span>}
+        <div className="inline-actions" style={{ marginTop: 0 }}>
+          {isDemo && <span className="badge badge-clay">DEMO</span>}
+          {!orgActive && (
+            <Link to="/app/overview" className="btn btn-ghost btn-small">
+              К статусу заявки
+            </Link>
+          )}
+        </div>
       </div>
 
       {isDemo && (
         <div className="banner banner-warn">
           Демо-организация: часть действий (API-ключи, Telegram-привязка) может быть ограничена
           сервером.
+        </div>
+      )}
+
+      {!orgActive && (
+        <div className="banner banner-warn">
+          {currentOrg
+            ? currentOrg.status === "rejected"
+              ? `Организация «${currentOrg.name}» отклонена. Привязка Telegram к аккаунту доступна, но рабочие разделы и API-ключи недоступны.`
+              : `Организация «${currentOrg.name}» ещё не одобрена. Привязка Telegram к аккаунту доступна, чтобы получить решение по заявке; рабочие разделы и API-ключи откроются после одобрения.`
+            : "Организация ещё не создана. Привязка Telegram к аккаунту доступна; рабочие разделы и API-ключи появятся после создания и одобрения организации."}
         </div>
       )}
 
@@ -98,9 +118,9 @@ export function Settings() {
             <dd>{me.user.email || "не указан"}</dd>
             <dt>Организация</dt>
             <dd>
-              {me.org ? (
+              {currentOrg ? (
                 <>
-                  {me.org.name} <span className="muted">({me.org.slug})</span>
+                  {currentOrg.name} <span className="muted">({currentOrg.slug})</span>
                 </>
               ) : (
                 "нет организации"
@@ -109,7 +129,7 @@ export function Settings() {
             <dt>Роль</dt>
             <dd>{me.role || "—"}</dd>
             <dt>Статус организации</dt>
-            <dd>{me.org?.status || "—"}</dd>
+            <dd>{currentOrg?.status || "—"}</dd>
             <dt>Чатов</dt>
             <dd>{me.chats_count}</dd>
             <dt>Telegram</dt>
@@ -244,9 +264,11 @@ export function Settings() {
         </div>
       </div>
 
-      <div className="mt-20">
-        <AccessTab me={me} />
-      </div>
+      {orgActive && (
+        <div className="mt-20">
+          <AccessTab me={me} />
+        </div>
+      )}
     </>
   );
 }

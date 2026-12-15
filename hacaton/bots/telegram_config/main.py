@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import weakref
 from typing import Any
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -26,21 +27,53 @@ from bots.common.engine_client import EngineClient, EngineError
 
 logger = logging.getLogger(__name__)
 
-CONFIG_COMMANDS: tuple[str, ...] = ("start", "code", "link", "panel", "org", "neworg")
+CONFIG_COMMANDS: tuple[str, ...] = (
+    "neworg",
+    "start",
+    "code",
+    "link",
+    "panel",
+    "org",
+    "status",
+)
 COMMAND_DESCRIPTIONS: dict[str, str] = {
+    "neworg": "Подать заявку на организацию: /neworg <название>",
     "start": "Главное меню",
-    "code": "Получить код для входа на сайт",
+    "code": "Код для входа в панель",
     "link": "Подключить чат",
-    "panel": "Открыть панель управления",
+    "panel": "Открыть панель",
     "org": "Организации",
-    "neworg": "Создать организацию: /neworg <название>",
+    "status": "Статус организации и заявки",
 }
 
 AUTH_CONFIRM_PREFIX = "authconfirm:"
 AUTH_DEEPLINK_PREFIX = "auth_"
+ORG_SELECT_PREFIX = "org:select:"
+ORG_DECISION_PREFIX = "orgdecision:"
 DEFAULT_MODERATOR_USERNAME = "EasyConturMod_bot"
 TOKEN_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
 _KEEP_MARKUP = object()
+ORG_STATUS_LABELS: dict[str, str] = {
+    "approved": "подтверждена",
+    "pending": "ожидает одобрения суперадмина",
+    "rejected": "отклонена",
+    "demo": "демо-доступ",
+}
+BTN_APPLY_ORG = "Подать заявку на организацию"
+BTN_LOGIN_CODE = "Код для входа в панель"
+BTN_OPEN_PANEL = "Открыть панель"
+BTN_CONNECT_CHAT = "Подключить чат"
+BTN_ORGANIZATIONS = "Организации"
+BTN_STATUS = "Статус"
+BTN_SUPERADMIN = "Панель суперадмина"
+
+_DELIVERED_NOTIFICATION_IDS: weakref.WeakKeyDictionary[Any, set[int]] = weakref.WeakKeyDictionary()
+_SECRET_BOT_TOKEN_RE = re.compile(r"(?i)(https?://api\.telegram\.org/bot)[^/\s]+")
+_SECRET_BOT_TOKEN_INLINE_RE = re.compile(r"(?i)\bbot\d{6,}:[A-Za-z0-9_-]{10,}\b")
+_SECRET_QUERY_TOKEN_RE = re.compile(r"(?i)(\b(?:token|auth_token|code)=)[^&\s]+")
+_SECRET_BEARER_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+")
+_SECRET_AUTH_PREFIX_RE = re.compile(r"(?i)\bauth_[A-Za-z0-9._~-]+")
+_SECRET_MAGIC_PATH_RE = re.compile(r"(?i)(/magic/)[A-Za-z0-9._~-]+")
 
 router = Router()
 
@@ -114,23 +147,154 @@ def _superadmin_url(settings: BotSettings, data: dict[str, Any]) -> str | None:
     return f"{base}/superadmin"
 
 
+def _can_decide_organizations(tg_id: int, settings: BotSettings) -> bool:
+    """Локальная проверка актора inline-решения; движок дополнительно проверяет права."""
+    return tg_id in _superadmin_ids(settings)
+
+
+def _status_label(status: Any) -> str | None:
+    if status is None:
+        return None
+    value = str(status).strip().lower()
+    if not value:
+        return None
+    return ORG_STATUS_LABELS.get(value, value)
+
+
+def _organizations_list(data: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = data.get("organizations")
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def _extract_org(data: dict[str, Any]) -> dict[str, Any] | None:
+    org = data.get("org")
+    if isinstance(org, dict) and org:
+        return org
+    organization = data.get("organization")
+    if isinstance(organization, dict) and organization:
+        return organization
+    organizations = _organizations_list(data)
+    active_id = data.get("active_org_id")
+    if active_id is not None:
+        for item in organizations:
+            if item.get("id") == active_id:
+                return item
+    for item in organizations:
+        if item.get("is_active"):
+            return item
+    return organizations[0] if organizations else None
+
+
+def _org_status(org: dict[str, Any] | None, data: dict[str, Any] | None = None) -> str | None:
+    if org:
+        status = org.get("status")
+        if status:
+            return str(status)
+    if data:
+        status = data.get("org_status") or data.get("status")
+        if isinstance(status, str) and status:
+            return status
+    return None
+
+
+def _is_approved_org(org: dict[str, Any] | None) -> bool:
+    if org is None:
+        return False
+    status = org.get("status")
+    if status is None:
+        return True
+    return str(status).strip().lower() == "approved"
+
+
+def _is_working_org(org: dict[str, Any] | None, data: dict[str, Any] | None = None) -> bool:
+    if org is None:
+        return False
+    status = _org_status(org, data)
+    if status is None:
+        return True
+    return status.strip().lower() == "approved"
+
+
+def _has_other_approved_membership(
+    org: dict[str, Any] | None, organizations: list[dict[str, Any]]
+) -> bool:
+    current_id = org.get("id") if org else None
+    for item in organizations:
+        if current_id is not None and item.get("id") == current_id:
+            continue
+        if _is_approved_org(item):
+            return True
+    return current_id is None and any(_is_approved_org(item) for item in organizations)
+
+
+def _event_chat_type(event: Any) -> str | None:
+    chat = getattr(event, "chat", None)
+    if chat is None:
+        message = getattr(event, "message", None)
+        if message is not None:
+            chat = getattr(message, "chat", None)
+    if chat is None:
+        return None
+    raw = getattr(chat, "type", None)
+    if raw is None:
+        return None
+    return str(raw).strip().lower().split(".")[-1]
+
+
+def _is_private_event(event: Any) -> bool:
+    chat_type = _event_chat_type(event)
+    if chat_type is None:
+        # Реальный Telegram всегда присылает chat.type; тестовые заглушки без чата
+        # считаем личными, чтобы не ломать прямые вызовы обработчиков.
+        return True
+    return chat_type == "private"
+
+
+def _sanitize_error(detail: Any, settings: BotSettings | None = None) -> str:
+    value = str(detail or "").strip() or "не выполнено"
+    if settings is not None:
+        for secret in (
+            getattr(settings, "telegram_config_bot_token", ""),
+            getattr(settings, "telegram_moderator_bot_token", ""),
+            getattr(settings, "telegram_support_bot_token", ""),
+            getattr(settings, "internal_token", ""),
+        ):
+            if isinstance(secret, str) and len(secret) >= 6:
+                value = value.replace(secret, "***")
+    value = _SECRET_BOT_TOKEN_RE.sub(r"\1***", value)
+    value = _SECRET_BOT_TOKEN_INLINE_RE.sub("bot***", value)
+    value = _SECRET_QUERY_TOKEN_RE.sub(r"\1***", value)
+    value = _SECRET_BEARER_RE.sub(r"\1***", value)
+    value = _SECRET_AUTH_PREFIX_RE.sub("auth_***", value)
+    value = _SECRET_MAGIC_PATH_RE.sub(r"\1***", value)
+    return value
+
+
 def _main_keyboard_for_user(
     tg_id: int, settings: BotSettings, data: dict[str, Any]
 ) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = [
-        [InlineKeyboardButton(text="🔐 Получить код для входа на сайт", callback_data="cfg:code")],
-        [InlineKeyboardButton(text="➕ Подключить чат", callback_data="cfg:connect")],
-        [
-            InlineKeyboardButton(text="🖥 Войти в панель", callback_data="cfg:panel"),
-            InlineKeyboardButton(text="🏢 Организации", callback_data="cfg:org"),
-        ],
-    ]
+    org = _extract_org(data)
+    organizations = _organizations_list(data)
+    working = _is_working_org(org, data)
+    rows: list[list[InlineKeyboardButton]] = []
+    if not working:
+        rows.append([InlineKeyboardButton(text=BTN_APPLY_ORG, callback_data="cfg:neworg")])
+    rows.append([InlineKeyboardButton(text=BTN_LOGIN_CODE, callback_data="cfg:code")])
+    if working:
+        rows.append([InlineKeyboardButton(text=BTN_CONNECT_CHAT, callback_data="cfg:connect")])
+    panel_row = [InlineKeyboardButton(text=BTN_OPEN_PANEL, callback_data="cfg:panel")]
+    if working or _has_other_approved_membership(org, organizations):
+        panel_row.append(InlineKeyboardButton(text=BTN_ORGANIZATIONS, callback_data="cfg:org"))
+    rows.append(panel_row)
+    rows.append([InlineKeyboardButton(text=BTN_STATUS, callback_data="cfg:status")])
     superadmin_url = _superadmin_url(settings, data)
     if _is_superadmin(tg_id, settings, data) and superadmin_url:
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="👑 Панель суперадмина",
+                    text=BTN_SUPERADMIN,
                     url=superadmin_url,
                 )
             ]
@@ -156,7 +320,7 @@ async def _edit_or_answer(
             await edit_text(text, **kwargs)
             return
         except Exception as exc:
-            logger.info("Не удалось отредактировать сообщение: %s", exc)
+            logger.info("Не удалось отредактировать сообщение: %s", _sanitize_error(exc))
     answer_kwargs: dict[str, Any] = {}
     if reply_markup is not _KEEP_MARKUP:
         answer_kwargs["reply_markup"] = reply_markup
@@ -165,9 +329,11 @@ async def _edit_or_answer(
     await message.answer(text, **answer_kwargs)
 
 
-async def _answer_callback(callback: Any, text: str | None = None) -> None:
+async def _answer_callback(callback: Any, text: str | None = None, *, alert: bool = False) -> None:
     with contextlib.suppress(Exception):
-        if text is not None:
+        if text is not None and alert:
+            await callback.answer(text, show_alert=True)
+        elif text is not None:
             await callback.answer(text)
         else:
             await callback.answer()
@@ -184,6 +350,8 @@ def _start_payload(message: Any) -> str:
 
 
 async def handle_start(message: Any, client: EngineClient, settings: BotSettings) -> None:
+    if not _is_private_event(message):
+        return
     user = getattr(message, "from_user", None)
     if user is None:
         return
@@ -198,60 +366,51 @@ async def handle_start(message: Any, client: EngineClient, settings: BotSettings
     try:
         data = await client.config_start(tg_id, username, name)
     except EngineError as exc:
-        await message.answer(f"Не удалось запустить Конфигуратор: {exc}")
+        await message.answer(f"Не удалось запустить Конфигуратор: {_sanitize_error(exc, settings)}")
         return
     brand = _brand(settings, data)
-    org = data.get("org") if isinstance(data.get("org"), dict) else {}
+    org = _extract_org(data)
     org_name = org.get("name") if org else None
-    if not org_name and not org:
-        organizations = data.get("organizations")
-        active_id = data.get("active_org_id")
-        if isinstance(organizations, list) and organizations:
-            for item in organizations:
-                if isinstance(item, dict) and item.get("id") == active_id:
-                    org_name = item.get("name")
-                    break
-            if not org_name:
-                active_orgs = [
-                    item.get("name")
-                    for item in organizations
-                    if isinstance(item, dict) and item.get("is_active")
-                ]
-                if active_orgs:
-                    org_name = active_orgs[0]
     superadmin = _is_superadmin(tg_id, settings, data)
     superadmin_url = _superadmin_url(settings, data)
+    working = _is_working_org(org, data)
 
-    lines = [f"👋 Добро пожаловать в {brand}!"]
+    lines = [f"Добро пожаловать в {brand}!"]
     if superadmin:
-        lines.append("👑 Суперадмин платформы")
+        lines.append("Суперадмин платформы")
     lines.append("")
     lines.append(f"Организация: {org_name or 'не выбрана'}")
-    status = org.get("status") if org else None
+    if org is None:
+        lines.append(
+            "Чтобы начать, подайте заявку на организацию командой /neworg <название> "
+            "или нажмите кнопку ниже."
+        )
+    status = _org_status(org, data)
     if status:
-        status_text = {
-            "approved": "подтверждена",
-            "pending": "ожидает одобрения суперадмина",
-            "rejected": "отклонена",
-        }.get(str(status), str(status))
-        lines.append(f"Статус: {status_text}")
-    elif data.get("approval_required"):
+        lines.append(f"Статус: {_status_label(status)}")
+        if status.lower() == "pending":
+            lines.append("Заявка ожидает решения суперадмина; вы получите уведомление.")
+        elif status.lower() == "rejected":
+            lines.append("Заявка отклонена. Можно подать новую заявку: /neworg <название>.")
+    elif org is not None and data.get("approval_required"):
         lines.append("Статус: ожидает одобрения суперадмина")
     role = data.get("role")
     if role:
         lines.append(f"Роль: {role}")
     if superadmin and superadmin_url:
         lines.append(f"Панель суперадмина: {superadmin_url}")
-    lines.extend(
-        [
-            "",
-            "Выберите действие в меню ниже или используйте команды:",
-            "/code — код для входа на сайт",
-            "/link — подключить чат",
-            "/panel — открыть панель",
-            "/org — организации",
-        ]
-    )
+    command_lines = [
+        "",
+        "Выберите действие в меню ниже или используйте команды:",
+        "/neworg <название> — подать заявку на организацию",
+        "/code — код для входа в панель",
+        "/panel — открыть панель",
+        "/org — организации",
+        "/status — статус заявки",
+    ]
+    if working:
+        command_lines.insert(2, "/link — подключить чат")
+    lines.extend(command_lines)
     await message.answer(
         "\n".join(lines),
         reply_markup=_main_keyboard_for_user(tg_id, settings, data),
@@ -259,6 +418,8 @@ async def handle_start(message: Any, client: EngineClient, settings: BotSettings
 
 
 async def _send_auth_confirmation(message: Any, settings: BotSettings, token: str) -> None:
+    if not _is_private_event(message):
+        return
     brand = _brand(settings)
     if not token or len(token) > 52 or not TOKEN_RE.match(token):
         await message.answer(
@@ -274,7 +435,7 @@ async def _send_auth_confirmation(message: Any, settings: BotSettings, token: st
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="✅ Подтвердить вход / верификацию",
+                    text="Подтвердить вход / верификацию",
                     callback_data=callback_data,
                 )
             ]
@@ -288,6 +449,8 @@ async def _send_auth_confirmation(message: Any, settings: BotSettings, token: st
 
 
 async def handle_code(message: Any, client: EngineClient, settings: BotSettings) -> None:
+    if not _is_private_event(message):
+        return
     user = getattr(message, "from_user", None)
     if user is None:
         return
@@ -295,7 +458,7 @@ async def handle_code(message: Any, client: EngineClient, settings: BotSettings)
     try:
         data = await client.issue_auth_code(tg_id, _username(user), _full_name(user))
     except EngineError as exc:
-        await message.answer(f"Не удалось получить код для входа: {exc}")
+        await message.answer(f"Не удалось получить код для входа: {_sanitize_error(exc, settings)}")
         return
     code = str(data.get("code") or "").strip()
     if not code:
@@ -303,7 +466,7 @@ async def handle_code(message: Any, client: EngineClient, settings: BotSettings)
         return
     brand = _brand(settings, data)
     await message.answer(
-        f"🔐 Код для входа на сайт {brand}: <b>{code}</b>\n\n"
+        f"Код для входа в панель {brand}: <b>{code}</b>\n\n"
         "Код действует 5 минут, одноразовый; введите его на сайте для входа "
         "или привязки Telegram.",
         parse_mode="HTML",
@@ -311,6 +474,8 @@ async def handle_code(message: Any, client: EngineClient, settings: BotSettings)
 
 
 async def handle_link(message: Any, client: EngineClient, settings: BotSettings) -> None:
+    if not _is_private_event(message):
+        return
     user = getattr(message, "from_user", None)
     if user is None:
         return
@@ -318,7 +483,9 @@ async def handle_link(message: Any, client: EngineClient, settings: BotSettings)
     try:
         data = await client.config_chat_link_code(tg_id)
     except EngineError as exc:
-        await message.answer(f"Не удалось создать код для подключения чата: {exc}")
+        await message.answer(
+            f"Не удалось создать код для подключения чата: {_sanitize_error(exc, settings)}"
+        )
         return
     code = str(data.get("code") or "").strip()
     moderator = _moderator_username(settings, data)
@@ -326,7 +493,7 @@ async def handle_link(message: Any, client: EngineClient, settings: BotSettings)
     if code and "/link" in command_hint and code not in command_hint:
         command_hint = f"/link {code}"
     deep_link = data.get("deep_link")
-    lines = ["🔗 Подключение чата"]
+    lines = ["Подключение чата"]
     if code:
         lines.append(f"\nКод: <code>{code}</code>")
     if deep_link:
@@ -363,6 +530,8 @@ def _panel_link_from(data: dict[str, Any]) -> str:
 
 
 async def handle_panel(message: Any, client: EngineClient, settings: BotSettings) -> None:
+    if not _is_private_event(message):
+        return
     user = getattr(message, "from_user", None)
     if user is None:
         return
@@ -370,40 +539,39 @@ async def handle_panel(message: Any, client: EngineClient, settings: BotSettings
     try:
         data = await client.config_magic_link(tg_id)
     except EngineError as exc:
-        await message.answer(f"Не удалось создать ссылку для входа в панель: {exc}")
+        await message.answer(
+            f"Не удалось создать ссылку для входа в панель: {_sanitize_error(exc, settings)}"
+        )
         return
     link = _panel_link_from(data)
     if not link:
         await message.answer("Движок не вернул ссылку для входа в панель. Попробуйте позже.")
         return
     await message.answer(
-        f"🖥 Одноразовая ссылка для входа в панель (действует 5 минут):\n{link}",
+        f"Одноразовая ссылка для входа в панель (действует 5 минут):\n{link}",
         reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="🖥 Открыть панель", url=link)]]
+            inline_keyboard=[[InlineKeyboardButton(text=BTN_OPEN_PANEL, url=link)]]
         ),
     )
 
 
 def _format_organizations(data: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
-    organizations = [item for item in (data.get("organizations") or []) if isinstance(item, dict)]
+    organizations = _organizations_list(data)
+    current_org = _extract_org(data)
     active_id = data.get("active_org_id")
-    current_org = data.get("org") if isinstance(data.get("org"), dict) else None
     if active_id is None and current_org is not None:
         active_id = current_org.get("id")
-    if active_id is None:
-        for org in organizations:
-            if org.get("is_active"):
-                active_id = org.get("id")
-                break
     current_name = current_org.get("name") if current_org else None
-    if not current_name and active_id is not None:
-        for org in organizations:
-            if org.get("id") == active_id:
-                current_name = org.get("name")
-                break
+    current_status = _org_status(current_org, data) if current_org else None
+    if current_org is None:
+        active_id = None
 
-    lines = ["🏢 Организации"]
+    lines = ["Организации"]
     lines.append(f"Текущая организация: {current_name or 'не выбрана'}")
+    if current_status:
+        lines.append(f"Статус: {_status_label(current_status)}")
+    if not organizations:
+        lines.append("Организаций пока нет. Подайте первую заявку.")
     buttons: list[list[InlineKeyboardButton]] = []
     if organizations:
         lines.append("")
@@ -413,47 +581,107 @@ def _format_organizations(data: dict[str, Any]) -> tuple[str, InlineKeyboardMark
             is_active = bool(
                 org.get("is_active") or (active_id is not None and org_id == active_id)
             )
-            mark = "✅ " if is_active else "• "
+            status_text = _status_label(org.get("status"))
+            mark = "• "
             suffix = " — активная" if is_active else ""
-            lines.append(f"{mark}{name}{suffix}")
+            status_suffix = f" ({status_text})" if status_text else ""
+            lines.append(f"{mark}{name}{suffix}{status_suffix}")
             if org_id is not None:
+                button_text = f"{name}{' (активная)' if is_active else ''}{status_suffix}"
                 buttons.append(
                     [
                         InlineKeyboardButton(
-                            text=f"{'✅ ' if is_active else ''}{name}"[:60],
-                            callback_data=f"org:select:{org_id}",
+                            text=button_text[:60],
+                            callback_data=f"{ORG_SELECT_PREFIX}{org_id}",
                         )
                     ]
                 )
-    else:
-        lines.append("Организаций пока нет.")
     lines.append("")
-    lines.append("Создать организацию: /neworg <название>")
-    buttons.append(
-        [InlineKeyboardButton(text="➕ Создать организацию", callback_data="cfg:neworg")]
-    )
+    lines.append("Подать заявку на организацию: /neworg <название>")
+    lines.append("Проверить статус: /status")
+    buttons.append([InlineKeyboardButton(text=BTN_APPLY_ORG, callback_data="cfg:neworg")])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-async def _send_organizations(message: Any, client: EngineClient, user: Any) -> None:
+async def _send_organizations(
+    message: Any, client: EngineClient, user: Any, settings: BotSettings | None = None
+) -> None:
+    if not _is_private_event(message):
+        return
     tg_id = _tg_id(user)
     try:
         data = await client.config_organizations(tg_id)
     except EngineError as exc:
-        await message.answer(f"Не удалось загрузить организации: {exc}")
+        await message.answer(f"Не удалось загрузить организации: {_sanitize_error(exc, settings)}")
         return
     text, keyboard = _format_organizations(data)
     await message.answer(text, reply_markup=keyboard)
 
 
 async def handle_org(message: Any, client: EngineClient, settings: BotSettings) -> None:
+    if not _is_private_event(message):
+        return
     user = getattr(message, "from_user", None)
     if user is None:
         return
-    await _send_organizations(message, client, user)
+    await _send_organizations(message, client, user, settings)
+
+
+def _format_status(data: dict[str, Any]) -> str:
+    organizations = _organizations_list(data)
+    org = _extract_org(data)
+    if org is None:
+        return (
+            "Статус\n"
+            "Организация: не выбрана\n"
+            "Организация ещё не создана. Подайте заявку командой /neworg <название>."
+        )
+    name = org.get("name") or f"#{org.get('id')}"
+    status = _org_status(org, data)
+    lines = ["Статус", f"Организация: {name}"]
+    if status:
+        lines.append(f"Статус: {_status_label(status)}")
+        normalized = status.lower()
+        if normalized == "pending":
+            lines.append(
+                "Заявка ожидает решения суперадмина. После одобрения вы получите уведомление."
+            )
+        elif normalized == "approved":
+            lines.append("Организация подтверждена: можно подключать чаты и открывать панель.")
+        elif normalized == "rejected":
+            lines.append("Заявка отклонена. Можно подать новую заявку: /neworg <название>.")
+    role = org.get("role")
+    if not role:
+        for item in organizations:
+            if item.get("id") == org.get("id"):
+                role = item.get("role")
+                break
+    if role:
+        lines.append(f"Роль: {role}")
+    if len(organizations) > 1:
+        lines.append(f"Организаций в аккаунте: {len(organizations)}")
+    lines.append("Управление организациями: /org")
+    return "\n".join(lines)
+
+
+async def handle_status(message: Any, client: EngineClient, settings: BotSettings) -> None:
+    if not _is_private_event(message):
+        return
+    user = getattr(message, "from_user", None)
+    if user is None:
+        return
+    tg_id = _tg_id(user)
+    try:
+        data = await client.config_organizations(tg_id)
+    except EngineError as exc:
+        await message.answer(f"Не удалось загрузить статус: {_sanitize_error(exc, settings)}")
+        return
+    await message.answer(_format_status(data))
 
 
 async def handle_neworg(message: Any, client: EngineClient, settings: BotSettings) -> None:
+    if not _is_private_event(message):
+        return
     user = getattr(message, "from_user", None)
     if user is None:
         return
@@ -470,15 +698,23 @@ async def handle_neworg(message: Any, client: EngineClient, settings: BotSetting
     try:
         data = await client.config_create_organization(tg_id, name)
     except EngineError as exc:
-        await message.answer(f"Не удалось создать организацию: {exc}")
+        await message.answer(f"Не удалось создать организацию: {_sanitize_error(exc, settings)}")
         return
     org = data.get("org") if isinstance(data.get("org"), dict) else {}
     if not org and isinstance(data.get("organization"), dict):
         org = data["organization"]
     created_name = org.get("name") or data.get("name") or name
-    await message.answer(
-        f"✅ Организация «{created_name}» создана.\nСписок организаций и переключение: /org"
-    )
+    status = _org_status(org or None, data)
+    status_text = _status_label(status) or "ожидает одобрения суперадмина"
+    lines = [f"Организация «{created_name}» создана.", f"Статус: {status_text}."]
+    if status is None or status.lower() == "pending":
+        lines.append(
+            "Заявка отправлена суперадмину; после решения вы получите уведомление. "
+            "Проверить статус: /status."
+        )
+    else:
+        lines.append("Список организаций и переключение: /org")
+    await message.answer("\n".join(lines))
 
 
 def _auth_success_text(data: dict[str, Any]) -> str:
@@ -490,7 +726,11 @@ def _auth_success_text(data: dict[str, Any]) -> str:
     return "Готово: вход/привязка Telegram подтверждены. Вернитесь на сайт."
 
 
-async def _handle_auth_confirm(callback: Any, client: EngineClient, token: str) -> None:
+async def _handle_auth_confirm(
+    callback: Any, client: EngineClient, token: str, settings: BotSettings | None = None
+) -> None:
+    if not _is_private_event(callback):
+        return
     await _answer_callback(callback)
     user = callback.from_user
     tg_id = _tg_id(user)
@@ -510,7 +750,7 @@ async def _handle_auth_confirm(callback: Any, client: EngineClient, token: str) 
         result = await client.confirm_auth_deeplink(token, tg_id, username, name)
     except EngineError as exc:
         text = (
-            f"Не удалось подтвердить вход / верификацию: {exc}\n"
+            f"Не удалось подтвердить вход / верификацию: {_sanitize_error(exc, settings)}\n"
             "Ссылка могла истечь, уже быть использована или относиться к другому аккаунту. "
             "Запросите новую ссылку на сайте."
         )
@@ -522,7 +762,14 @@ async def _handle_auth_confirm(callback: Any, client: EngineClient, token: str) 
         await _edit_or_answer(message, text, reply_markup=None)
 
 
-async def _handle_org_select(callback: Any, client: EngineClient, org_id: int) -> None:
+async def _handle_org_select(
+    callback: Any,
+    client: EngineClient,
+    org_id: int,
+    settings: BotSettings | None = None,
+) -> None:
+    if not _is_private_event(callback):
+        return
     await _answer_callback(callback)
     user = callback.from_user
     tg_id = _tg_id(user)
@@ -533,7 +780,7 @@ async def _handle_org_select(callback: Any, client: EngineClient, org_id: int) -
         if message is not None:
             await _edit_or_answer(
                 message,
-                f"Не удалось выбрать организацию: {exc}",
+                f"Не удалось выбрать организацию: {_sanitize_error(exc, settings)}",
             )
         return
     if message is None:
@@ -545,7 +792,7 @@ async def _handle_org_select(callback: Any, client: EngineClient, org_id: int) -
         selected_name = org.get("name") or result.get("name") or f"#{org_id}"
         await _edit_or_answer(
             message,
-            f"✅ Организация «{selected_name}» выбрана.",
+            f"Организация «{selected_name}» выбрана.",
             reply_markup=None,
         )
         return
@@ -553,9 +800,132 @@ async def _handle_org_select(callback: Any, client: EngineClient, org_id: int) -
     await _edit_or_answer(message, text, reply_markup=keyboard)
 
 
+def _callback_message_text(message: Any) -> str:
+    for attr in ("text", "caption"):
+        value = getattr(message, attr, None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _decision_note(original: str, note: str) -> str:
+    if not original:
+        return note
+    if note in original:
+        return original
+    return f"{original[:3500]}\n\n{note}"
+
+
+def _decision_result_line(org_id: int, decision: str, data: dict[str, Any]) -> str:
+    org = data.get("org") if isinstance(data.get("org"), dict) else None
+    if org is None and isinstance(data.get("organization"), dict):
+        org = data["organization"]
+    org_name = ""
+    if org:
+        org_name = str(org.get("name") or "")
+    if not org_name:
+        org_name = str(data.get("org_name") or data.get("name") or "")
+    raw_status = str(data.get("status") or data.get("decision_status") or "").lower()
+    if raw_status in {"approved", "rejected"}:
+        effective = raw_status
+    else:
+        effective = "approved" if decision == "approve" else "rejected"
+    label = "одобрена" if effective == "approved" else "отклонена"
+    backend_message = str(data.get("message") or "").strip()
+    if backend_message:
+        if org_name:
+            return f"{backend_message}: «{org_name}»."
+        return f"{backend_message}."
+    target = f"Организация «{org_name}»" if org_name else f"Заявка организации #{org_id}"
+    return f"Решение принято: {target} {label}."
+
+
+async def _call_org_decision(
+    client: EngineClient, org_id: int, telegram_id: int, decision: str
+) -> dict[str, Any]:
+    method = getattr(client, "config_organization_decision", None)
+    if not callable(method):
+        method = getattr(client, "decide_organization", None)
+    if not callable(method):
+        raise EngineError("Движок не поддерживает решение по организациям")
+    result = await method(org_id, telegram_id, decision)
+    return result if isinstance(result, dict) else {}
+
+
+async def _handle_org_decision(
+    callback: Any,
+    client: EngineClient,
+    settings: BotSettings,
+    org_id: int,
+    decision: str,
+) -> None:
+    if not _is_private_event(callback):
+        return
+    user = getattr(callback, "from_user", None)
+    if user is None:
+        await _answer_callback(callback)
+        return
+    tg_id = _tg_id(user)
+    message = getattr(callback, "message", None)
+    if not _can_decide_organizations(tg_id, settings):
+        await _answer_callback(callback, "Недостаточно прав", alert=True)
+        return
+    original = _callback_message_text(message)
+    try:
+        result = await _call_org_decision(client, org_id, tg_id, decision)
+    except EngineError as exc:
+        detail = _sanitize_error(exc, settings)
+        status_code = getattr(exc, "status_code", None)
+        if status_code in {400, 403, 404, 409, 410}:
+            if status_code == 403:
+                note = f"Недостаточно прав для решения заявки: {detail}"
+            elif status_code == 409:
+                note = detail if "рассмотрена" in detail else f"Заявка уже рассмотрена: {detail}"
+            elif status_code == 404:
+                note = f"Заявка не найдена: {detail}"
+            else:
+                note = f"Не удалось применить решение: {detail}"
+            if message is not None:
+                await _edit_or_answer(
+                    message,
+                    _decision_note(original, note),
+                    reply_markup=None,
+                )
+            await _answer_callback(
+                callback,
+                "Заявка уже рассмотрена" if status_code == 409 else "Ошибка",
+                alert=status_code not in {409, 410},
+            )
+            return
+        note = f"Не удалось применить решение: {detail}. Попробуйте ещё раз."
+        if message is not None:
+            await _edit_or_answer(message, _decision_note(original, note))
+        await _answer_callback(callback, "Ошибка", alert=True)
+        return
+    if result.get("ok") is False:
+        detail = _sanitize_error(
+            result.get("detail") or result.get("error") or "не выполнено", settings
+        )
+        note = f"Не удалось применить решение: {detail}"
+        if message is not None:
+            await _edit_or_answer(message, _decision_note(original, note))
+        await _answer_callback(callback, "Ошибка", alert=True)
+        return
+    note = _decision_result_line(org_id, decision, result)
+    if message is not None:
+        await _edit_or_answer(
+            message,
+            _decision_note(original, note),
+            reply_markup=None,
+        )
+    await _answer_callback(callback, "Готово")
+
+
 async def handle_callback(
     callback: CallbackQuery, client: EngineClient, settings: BotSettings
 ) -> None:
+    if not _is_private_event(callback):
+        return
     user = getattr(callback, "from_user", None)
     if user is None:
         await _answer_callback(callback)
@@ -565,17 +935,31 @@ async def handle_callback(
 
     if data.startswith(AUTH_CONFIRM_PREFIX):
         token = data[len(AUTH_CONFIRM_PREFIX) :].strip()
-        await _handle_auth_confirm(callback, client, token)
+        await _handle_auth_confirm(callback, client, token, settings)
         return
 
-    if data.startswith("org:select:"):
-        raw_id = data[len("org:select:") :].strip()
+    if data.startswith(ORG_DECISION_PREFIX):
+        raw = data[len(ORG_DECISION_PREFIX) :]
+        parts = raw.split(":")
+        if (
+            len(parts) != 2
+            or not parts[0].isdigit()
+            or int(parts[0]) <= 0
+            or parts[1] not in {"approve", "reject"}
+        ):
+            await _answer_callback(callback, "Некорректное действие", alert=True)
+            return
+        await _handle_org_decision(callback, client, settings, int(parts[0]), parts[1])
+        return
+
+    if data.startswith(ORG_SELECT_PREFIX):
+        raw_id = data[len(ORG_SELECT_PREFIX) :].strip()
         try:
             org_id = int(raw_id)
         except ValueError:
             await _answer_callback(callback, "Некорректная организация")
             return
-        await _handle_org_select(callback, client, org_id)
+        await _handle_org_select(callback, client, org_id, settings)
         return
 
     if data == "cfg:code":
@@ -599,15 +983,22 @@ async def handle_callback(
     if data == "cfg:org":
         await _answer_callback(callback)
         if message is not None:
-            await _send_organizations(message, client, user)
+            await _send_organizations(message, client, user, settings)
+        return
+
+    if data == "cfg:status":
+        await _answer_callback(callback)
+        if message is not None:
+            await handle_status(message, client, settings)
         return
 
     if data == "cfg:neworg":
         await _answer_callback(callback)
         if message is not None:
             await message.answer(
-                "Чтобы создать организацию, отправьте команду:\n"
-                "/neworg <название>\n\nНазвание — до 100 символов."
+                "Чтобы подать заявку на организацию, отправьте команду:\n"
+                "/neworg <название>\n\nНазвание — до 100 символов.\n"
+                "Проверить статус заявки: /status"
             )
         return
 
@@ -615,12 +1006,120 @@ async def handle_callback(
 
 
 async def handle_fallback(message: Any, client: EngineClient, settings: BotSettings) -> None:
+    if not _is_private_event(message):
+        return
     user = getattr(message, "from_user", None)
     if user is None:
         return
-    await message.answer(
-        "Главное меню: /start\nКоманды: /code, /link, /panel, /org, /neworg <название>"
-    )
+    await message.answer("Команды: /neworg <название>, /start, /code, /panel, /org, /status")
+
+
+def _notification_markup(buttons: Any) -> InlineKeyboardMarkup | None:
+    if not isinstance(buttons, list):
+        return None
+    rows: list[list[InlineKeyboardButton]] = []
+    for row in buttons:
+        if not isinstance(row, list):
+            continue
+        built: list[InlineKeyboardButton] = []
+        for raw in row:
+            if not isinstance(raw, dict):
+                continue
+            text = raw.get("text")
+            if not text:
+                continue
+            callback_data = raw.get("callback_data")
+            url = raw.get("url")
+            if callback_data:
+                encoded = str(callback_data).encode("utf-8")
+                if len(encoded) > 64:
+                    logger.warning("Пропущена кнопка уведомления: callback_data > 64 байт")
+                    continue
+                built.append(
+                    InlineKeyboardButton(
+                        text=str(text)[:64],
+                        callback_data=str(callback_data),
+                    )
+                )
+            elif url:
+                built.append(InlineKeyboardButton(text=str(text)[:64], url=str(url)))
+        if built:
+            rows.append(built)
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+async def _report_notification_result(
+    client: Any, notification_id: int, *, ok: bool, error: str = ""
+) -> None:
+    reporter = getattr(client, "notification_result", None)
+    if not callable(reporter):
+        return
+    try:
+        await reporter(notification_id, ok=ok, error=error)
+    except TypeError:
+        await reporter(notification_id, ok, error)
+
+
+async def deliver_pending_notifications(bot: Bot, client: EngineClient, *, limit: int = 50) -> int:
+    """Доставляет pending-уведомления из outbox движка через токен Конфигуратора."""
+    fetcher = getattr(client, "notifications_pending", None)
+    if not callable(fetcher):
+        return 0
+    try:
+        data = await fetcher(limit=limit)
+    except Exception as exc:
+        logger.debug("Не удалось получить очередь уведомлений: %s", _sanitize_error(exc))
+        return 0
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return 0
+    try:
+        sent_ids = _DELIVERED_NOTIFICATION_IDS.setdefault(client, set())
+    except TypeError:
+        sent_ids = set()
+    delivered = 0
+    seen_ids: set[int] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        notification_id = item.get("id")
+        telegram_id = item.get("telegram_id")
+        text = str(item.get("text") or "")
+        if not isinstance(notification_id, int) or not isinstance(telegram_id, int) or not text:
+            continue
+        if notification_id in seen_ids:
+            continue
+        seen_ids.add(notification_id)
+        if notification_id in sent_ids:
+            with contextlib.suppress(Exception):
+                await _report_notification_result(client, notification_id, ok=True)
+            continue
+        markup = _notification_markup(item.get("buttons"))
+        send_kwargs: dict[str, Any] = {}
+        if markup is not None:
+            send_kwargs["reply_markup"] = markup
+        try:
+            await bot.send_message(chat_id=telegram_id, text=text[:4096], **send_kwargs)
+        except Exception as exc:
+            error = _sanitize_error(exc)[:500]
+            logger.info("Не удалось отправить уведомление %s: %s", notification_id, error)
+            with contextlib.suppress(Exception):
+                await _report_notification_result(client, notification_id, ok=False, error=error)
+            continue
+        sent_ids.add(notification_id)
+        delivered += 1
+        with contextlib.suppress(Exception):
+            await _report_notification_result(client, notification_id, ok=True)
+    return delivered
+
+
+async def notifications_loop(bot: Bot, client: EngineClient) -> None:
+    while True:
+        try:
+            await deliver_pending_notifications(bot, client)
+        except Exception as exc:
+            logger.warning("Ошибка цикла доставки уведомлений: %s", _sanitize_error(exc))
+        await asyncio.sleep(2.0)
 
 
 async def setup_commands(bot: Bot) -> None:
@@ -632,7 +1131,7 @@ async def setup_commands(bot: Bot) -> None:
     try:
         await bot.set_my_commands(commands)
     except Exception as exc:
-        logger.info("Не удалось установить меню команд: %s", exc)
+        logger.info("Не удалось установить меню команд: %s", _sanitize_error(exc))
 
 
 async def _start_handler(message: Message, client: EngineClient, settings: BotSettings) -> None:
@@ -655,6 +1154,10 @@ async def _org_handler(message: Message, client: EngineClient, settings: BotSett
     await handle_org(message, client, settings)
 
 
+async def _status_handler(message: Message, client: EngineClient, settings: BotSettings) -> None:
+    await handle_status(message, client, settings)
+
+
 async def _neworg_handler(message: Message, client: EngineClient, settings: BotSettings) -> None:
     await handle_neworg(message, client, settings)
 
@@ -669,14 +1172,15 @@ async def _fallback_handler(message: Message, client: EngineClient, settings: Bo
     await handle_fallback(message, client, settings)
 
 
-router.message.register(_start_handler, CommandStart())
-router.message.register(_code_handler, Command("code"))
-router.message.register(_link_handler, Command("link"))
-router.message.register(_panel_handler, Command("panel"))
-router.message.register(_org_handler, Command("org"))
-router.message.register(_neworg_handler, Command("neworg"))
-router.message.register(_fallback_handler, F.text)
-router.callback_query.register(_callback_handler)
+router.message.register(_start_handler, CommandStart(), F.chat.type == "private")
+router.message.register(_code_handler, Command("code"), F.chat.type == "private")
+router.message.register(_link_handler, Command("link"), F.chat.type == "private")
+router.message.register(_panel_handler, Command("panel"), F.chat.type == "private")
+router.message.register(_org_handler, Command("org"), F.chat.type == "private")
+router.message.register(_status_handler, Command("status"), F.chat.type == "private")
+router.message.register(_neworg_handler, Command("neworg"), F.chat.type == "private")
+router.message.register(_fallback_handler, F.text, F.chat.type == "private")
+router.callback_query.register(_callback_handler, F.message.chat.type == "private")
 
 
 def build_dispatcher() -> Dispatcher:
@@ -700,10 +1204,14 @@ async def run() -> None:
     bot = Bot(token=settings.telegram_config_bot_token)
     client = EngineClient(settings.engine_base_url, settings.internal_token)
     dispatcher = build_dispatcher()
+    notifications_task = asyncio.create_task(notifications_loop(bot, client))
     try:
         await setup_commands(bot)
         await dispatcher.start_polling(bot, client=client, settings=settings)
     finally:
+        notifications_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await notifications_task
         await client.close()
         await bot.session.close()
 
