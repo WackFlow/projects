@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache.base import Cache
+from app.core.circuit_breaker import get_circuit_breaker
 from app.core.security import decrypt_secret
 from app.models.entities import (
     AnalyticsMetric,
@@ -30,6 +31,20 @@ from app.pipeline.normalize import mask_pii
 ALLOWED_ANALYTICS_HOSTS: frozenset[str] = frozenset({"api.tgstat.ru", "api.vk.com"})
 ANALYTICS_TIMEOUT_SECONDS = 4.0
 ANALYTICS_CACHE_TTL_SECONDS = 900
+ANALYTICS_BREAKER_FAILURE_THRESHOLD = 5
+ANALYTICS_BREAKER_RECOVERY_SECONDS = 30.0
+ANALYTICS_FAILURE_STATUSES = frozenset(
+    {
+        "timeout",
+        "unavailable",
+        "rate_limited",
+        "http_error",
+        "redirect_blocked",
+        "invalid_json",
+        "auth_error",
+        "api_error",
+    }
+)
 VK_API_VERSION = "5.199"
 TGSTAT_BASE_URL = "https://api.tgstat.ru"
 VK_API_BASE_URL = "https://api.vk.com/method"
@@ -232,15 +247,32 @@ async def fetch_tgstat_analytics(
         result = dict(cached)
         result["cached"] = True
         return result
+    breaker = get_circuit_breaker(
+        "tgstat",
+        failure_threshold=ANALYTICS_BREAKER_FAILURE_THRESHOLD,
+        recovery_timeout=ANALYTICS_BREAKER_RECOVERY_SECONDS,
+    )
+    if not breaker.allow_request():
+        return {
+            "source": "tgstat",
+            "status": "circuit_open",
+            "cached": False,
+            "items": [],
+            "fallback": "manual",
+            "error_code": None,
+        }
     response = await http_get_json(
         f"{TGSTAT_BASE_URL}/channels/stat",
         {"token": api_key, "channelId": cleaned_channel},
         transport=transport,
     )
     if response.get("status") != "ok":
+        status = str(response.get("status"))
+        if status in ANALYTICS_FAILURE_STATUSES:
+            breaker.record_failure()
         return {
             "source": "tgstat",
-            "status": str(response.get("status")),
+            "status": status,
             "cached": False,
             "items": [],
             "fallback": "manual",
@@ -248,6 +280,7 @@ async def fetch_tgstat_analytics(
         }
     data = response.get("data")
     if isinstance(data, dict) and str(data.get("status") or "").lower() in {"error", "fail"}:
+        breaker.record_failure()
         return {
             "source": "tgstat",
             "status": "api_error",
@@ -255,6 +288,7 @@ async def fetch_tgstat_analytics(
             "items": [],
             "fallback": "manual",
         }
+    breaker.record_success()
     items = normalize_items(data, source="tgstat")
     mentions_items: list[dict[str, Any]] = []
     mentions_total: int | float | None = None
@@ -342,6 +376,20 @@ async def fetch_vk_analytics(
         result = dict(cached)
         result["cached"] = True
         return result
+    breaker = get_circuit_breaker(
+        "vk",
+        failure_threshold=ANALYTICS_BREAKER_FAILURE_THRESHOLD,
+        recovery_timeout=ANALYTICS_BREAKER_RECOVERY_SECONDS,
+    )
+    if not breaker.allow_request():
+        return {
+            "source": "vk",
+            "status": "circuit_open",
+            "cached": False,
+            "items": [],
+            "fallback": "manual",
+            "error_code": None,
+        }
     stats_response = await http_get_json(
         f"{VK_API_BASE_URL}/stats.get",
         {
@@ -354,23 +402,31 @@ async def fetch_vk_analytics(
         transport=transport,
     )
     if stats_response.get("status") != "ok":
+        status_str = str(stats_response.get("status"))
+        if status_str in ANALYTICS_FAILURE_STATUSES:
+            breaker.record_failure()
         return {
             "source": "vk",
-            "status": str(stats_response.get("status")),
+            "status": status_str,
             "cached": False,
             "items": [],
+            "fallback": "manual",
             "error_code": stats_response.get("code"),
         }
     stats_data = stats_response.get("data")
     if isinstance(stats_data, dict) and "error" in stats_data:
         status, code = _vk_error_status(stats_data)
+        if status in ANALYTICS_FAILURE_STATUSES:
+            breaker.record_failure()
         return {
             "source": "vk",
             "status": status,
             "cached": False,
             "items": [],
+            "fallback": "manual",
             "error_code": code,
         }
+    breaker.record_success()
     items = normalize_items(stats_data, source="vk")
     members: int | float | None = None
     group_response = await http_get_json(

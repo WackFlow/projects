@@ -10,27 +10,36 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import routes_bots_internal, routes_grids, routes_panel, routes_public
+from app.api import (
+    routes_actions,
+    routes_bots_internal,
+    routes_grids,
+    routes_panel,
+    routes_public,
+)
 from app.cache.base import get_cache
 from app.config import get_settings
 from app.db import close_db, get_session_factory
-from app.services.stats import purge_expired_incidents
-from app.services.webhook_service import process_pending_deliveries
+from app.services.maintenance_service import (
+    run_demo_cleanup_cycle,
+    run_maintenance_cycle,
+    run_retention_cycle,
+    run_webhook_cycle,
+)
 
 logger = logging.getLogger(__name__)
 PURGE_INTERVAL_SECONDS = 300
 MAINTENANCE_INTERVAL_SECONDS = 5
 WEBHOOK_INTERVAL_SECONDS = 2
+DEMO_CLEANUP_INTERVAL_SECONDS = 300
 
 
 async def _maintenance_loop() -> None:
-    from app.services.audience_service import run_maintenance
-
     while True:
         await asyncio.sleep(MAINTENANCE_INTERVAL_SECONDS)
         try:
             async with get_session_factory()() as session:
-                await run_maintenance(session, get_cache())
+                await run_maintenance_cycle(session, get_cache())
                 await session.commit()
         except asyncio.CancelledError:
             raise
@@ -43,14 +52,19 @@ async def _retention_purge_loop() -> None:
         await asyncio.sleep(PURGE_INTERVAL_SECONDS)
         try:
             async with get_session_factory()() as session:
-                deleted = await purge_expired_incidents(session)
+                result = await run_retention_cycle(session)
                 await session.commit()
-            if deleted:
-                logger.info("Retention purge удалил просроченных инцидентов: %s", deleted)
+            if result and any(result.values()):
+                logger.info(
+                    "Retention purge: инциденты=%s, вебхуки=%s, ingress=%s",
+                    result.get("incidents_deleted", 0),
+                    result.get("webhook_deliveries_deleted", 0),
+                    result.get("ingress_receipts_deleted", 0),
+                )
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.warning("Не удалось выполнить retention purge инцидентов", exc_info=True)
+            logger.warning("Не удалось выполнить retention purge", exc_info=True)
 
 
 async def _webhook_loop() -> None:
@@ -58,7 +72,7 @@ async def _webhook_loop() -> None:
         await asyncio.sleep(WEBHOOK_INTERVAL_SECONDS)
         try:
             async with get_session_factory()() as session:
-                await process_pending_deliveries(session)
+                await run_webhook_cycle(session)
                 await session.commit()
         except asyncio.CancelledError:
             raise
@@ -66,23 +80,42 @@ async def _webhook_loop() -> None:
             logger.warning("Не удалось обработать очередь вебхуков", exc_info=True)
 
 
+async def _demo_cleanup_loop() -> None:
+    while True:
+        await asyncio.sleep(DEMO_CLEANUP_INTERVAL_SECONDS)
+        try:
+            async with get_session_factory()() as session:
+                deleted = await run_demo_cleanup_cycle(session)
+                await session.commit()
+            if deleted:
+                logger.info("Demo cleanup удалил демо-организаций: %s", deleted)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Не удалось выполнить очистку демо-организаций", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     purge_task = asyncio.create_task(_retention_purge_loop())
     maintenance_task = asyncio.create_task(_maintenance_loop())
     webhook_task = asyncio.create_task(_webhook_loop())
+    demo_cleanup_task = asyncio.create_task(_demo_cleanup_loop())
     try:
         yield
     finally:
         purge_task.cancel()
         maintenance_task.cancel()
         webhook_task.cancel()
+        demo_cleanup_task.cancel()
         with suppress(asyncio.CancelledError):
             await purge_task
         with suppress(asyncio.CancelledError):
             await maintenance_task
         with suppress(asyncio.CancelledError):
             await webhook_task
+        with suppress(asyncio.CancelledError):
+            await demo_cleanup_task
         await close_db()
         await get_cache().close()
 
@@ -107,6 +140,7 @@ def create_app() -> FastAPI:
     application.include_router(routes_bots_internal.router)
     application.include_router(routes_panel.router)
     application.include_router(routes_grids.router)
+    application.include_router(routes_actions.router)
     return application
 
 

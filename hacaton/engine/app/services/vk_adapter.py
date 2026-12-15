@@ -73,6 +73,33 @@ def _extract_request_user_id(obj: dict[str, Any]) -> Any:
     return None
 
 
+def _vk_delivery_ids(payload: dict[str, Any], group_id: Any) -> tuple[str | None, str | None]:
+    """Стабильные bot_id/update_id из payload VK callback/long poll (строки)."""
+    bot_id = str(group_id) if group_id is not None else None
+    raw_update_id = payload.get("event_id")
+    if raw_update_id is None:
+        raw_update_id = payload.get("update_id")
+    update_id = str(raw_update_id) if raw_update_id is not None else None
+    return bot_id, update_id
+
+
+def _with_delivery_ids(
+    event: Event | None, *, bot_id: str | None, update_id: str | None
+) -> Event | None:
+    if event is None:
+        return None
+    updates: dict[str, Any] = {}
+    if bot_id is not None:
+        updates["bot_id"] = bot_id
+    if update_id is not None:
+        updates["update_id"] = update_id
+    if not updates:
+        return event
+    fields = getattr(type(event), "model_fields", {})
+    accepted = {key: value for key, value in updates.items() if key in fields}
+    return event.model_copy(update=accepted) if accepted else event
+
+
 def vk_payload_to_event(
     payload: dict[str, Any], *, default_group_id: str | None = None
 ) -> Event | None:
@@ -80,12 +107,17 @@ def vk_payload_to_event(
     raw_object = payload.get("object")
     obj: dict[str, Any] = raw_object if isinstance(raw_object, dict) else {}
     group_id = payload.get("group_id") or default_group_id
+    bot_id, update_id = _vk_delivery_ids(payload, group_id)
     if event_type == "message_new":
         message = obj["message"] if isinstance(obj.get("message"), dict) else obj
-        return _message_event(message, "message")
+        return _with_delivery_ids(
+            _message_event(message, "message"), bot_id=bot_id, update_id=update_id
+        )
     if event_type == "message_edit":
         message = obj["message"] if isinstance(obj.get("message"), dict) else obj
-        return _message_event(message, "edit")
+        return _with_delivery_ids(
+            _message_event(message, "edit"), bot_id=bot_id, update_id=update_id
+        )
     if event_type in {"message_delete", "message_deny"}:
         message = obj["message"] if isinstance(obj.get("message"), dict) else obj
         peer_id = message.get("peer_id") or obj.get("peer_id") or group_id
@@ -103,34 +135,46 @@ def vk_payload_to_event(
                     user = {"id": str(from_id)}
             except (TypeError, ValueError):
                 user = None
-        return Event(
-            type="delete",
-            platform="vk",
-            chat=_group_chat(peer_id),
-            user=user,
-            message={"id": str(message_id), "text": ""},
+        return _with_delivery_ids(
+            Event(
+                type="delete",
+                platform="vk",
+                chat=_group_chat(peer_id),
+                user=user,
+                message={"id": str(message_id), "text": ""},
+            ),
+            bot_id=bot_id,
+            update_id=update_id,
         )
     if event_type == "group_join":
         user_id = obj.get("user_id")
         if user_id is None or group_id is None:
             return None
         link = obj.get("link")
-        return Event(
-            type="join",
-            platform="vk",
-            chat=_group_chat(group_id),
-            user={"id": str(user_id)},
-            invite_link=str(link) if isinstance(link, str) and link else None,
+        return _with_delivery_ids(
+            Event(
+                type="join",
+                platform="vk",
+                chat=_group_chat(group_id),
+                user={"id": str(user_id)},
+                invite_link=str(link) if isinstance(link, str) and link else None,
+            ),
+            bot_id=bot_id,
+            update_id=update_id,
         )
     if event_type == "group_leave":
         user_id = obj.get("user_id")
         if user_id is None or group_id is None:
             return None
-        return Event(
-            type="leave",
-            platform="vk",
-            chat=_group_chat(group_id),
-            user={"id": str(user_id)},
+        return _with_delivery_ids(
+            Event(
+                type="leave",
+                platform="vk",
+                chat=_group_chat(group_id),
+                user={"id": str(user_id)},
+            ),
+            bot_id=bot_id,
+            update_id=update_id,
         )
     if event_type in {
         "group_join_request",
@@ -141,11 +185,15 @@ def vk_payload_to_event(
         user_id = _extract_request_user_id(obj)
         if user_id is None or group_id is None:
             return None
-        return Event(
-            type="chat_join_request",
-            platform="vk",
-            chat=_group_chat(group_id),
-            user={"id": str(user_id)},
+        return _with_delivery_ids(
+            Event(
+                type="chat_join_request",
+                platform="vk",
+                chat=_group_chat(group_id),
+                user={"id": str(user_id)},
+            ),
+            bot_id=bot_id,
+            update_id=update_id,
         )
     return None
 

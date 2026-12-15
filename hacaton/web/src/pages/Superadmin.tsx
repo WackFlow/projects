@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError, api, clearToken } from "../api";
+import { OutboxPanel } from "../components/panel/OutboxPanel";
 import { useConsole } from "../layouts/ConsoleLayout";
 import type { SuperadminOverview, SuperadminTicket } from "../panel-types";
 
@@ -495,6 +496,10 @@ export function Superadmin() {
                 </table>
               </div>
             </div>
+          </div>
+
+          <div className="mt-16">
+            <OutboxPanel mode="superadmin" />
           </div>
         </>
       )}

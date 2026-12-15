@@ -151,6 +151,9 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
 ) -> None:
     default_db = "postgresql+asyncpg://postgres@localhost:5432/chat_shield_test"
     test_url = os.environ.get("TEST_DATABASE_URL") or default_db
+    test_db_name = test_url.rsplit("/", 1)[-1].split("?", 1)[0]
+    if not (test_db_name.endswith("_test") or "_verify" in test_db_name):
+        raise RuntimeError(f"Unsafe test database name for verification: {test_db_name!r}")
     os.environ["DATABASE_URL"] = test_url
 
     from app.cache.base import MemoryCache, set_cache

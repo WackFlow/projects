@@ -105,15 +105,28 @@ class EngineClient:
         detail: str = "",
         error_type: str = "",
         error_code: int | None = None,
+        idempotency_key: str | None = None,
+        retry_after_seconds: float | None = None,
+        http_status: int | None = None,
+        claim_generation: int | None = None,
     ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "ok": bool(ok),
+            "detail": detail,
+            "error_type": error_type,
+            "error_code": error_code,
+        }
+        if idempotency_key is not None:
+            payload["idempotency_key"] = idempotency_key
+        if retry_after_seconds is not None:
+            payload["retry_after_seconds"] = retry_after_seconds
+        if http_status is not None:
+            payload["http_status"] = http_status
+        if claim_generation is not None:
+            payload["claim_generation"] = claim_generation
         return await self._post(
             f"/internal/action-queue/{execution_id}/result",
-            {
-                "ok": bool(ok),
-                "detail": detail,
-                "error_type": error_type,
-                "error_code": error_code,
-            },
+            payload,
         )
 
     async def link_chat(
@@ -345,29 +358,50 @@ async def process_action_queue(
         selected_executor = executor
         if callable(resolve_executor):
             selected_executor = resolve_executor(item.get("org_id"))
+        idempotency_key = item.get("idempotency_key")
+        extra: dict[str, Any] = {}
+        if isinstance(idempotency_key, str) and idempotency_key:
+            extra["idempotency_key"] = idempotency_key
+        claim_generation = item.get("claim_generation")
+        fence: dict[str, Any] = {}
+        if isinstance(claim_generation, int) and not isinstance(claim_generation, bool):
+            extra["claim_generation"] = claim_generation
+            fence["claim_generation"] = claim_generation
         if selected_executor is None:
             await client.complete_action_queue_item(
                 item["id"],
                 ok=False,
                 detail="Адаптер для организации не настроен",
                 error_type="not_configured",
+                **fence,
+                **({"idempotency_key": idempotency_key} if idempotency_key else {}),
             )
             processed += 1
             continue
         try:
             results = await execute_actions(
-                [action], selected_executor, chat_id=str(item.get("chat_id") or "")
+                [action],
+                selected_executor,
+                chat_id=str(item.get("chat_id") or ""),
+                idempotency_key=extra.get("idempotency_key"),
             )
             if results:
                 result = results[0]
             else:
                 result = ActionResult(str(action.get("type", "")), False, "результат не получен")
+            completion_extra: dict[str, Any] = {}
+            if isinstance(idempotency_key, str) and idempotency_key:
+                completion_extra["idempotency_key"] = idempotency_key
+            completion_extra.update(fence)
+            if result.retry_after_seconds is not None:
+                completion_extra["retry_after_seconds"] = result.retry_after_seconds
             await client.complete_action_queue_item(
                 item["id"],
                 ok=result.ok,
                 detail=result.detail,
                 error_type=result.error_type,
                 error_code=result.error_code,
+                **completion_extra,
             )
             processed += 1
         except asyncio.CancelledError:

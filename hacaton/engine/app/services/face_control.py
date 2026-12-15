@@ -13,11 +13,14 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from app.cache.base import Cache
+from app.core.circuit_breaker import get_circuit_breaker
 from app.models.entities import DEFAULT_FACE_CONTROL
 
 ALLOWED_REPUTATION_HOSTS = {"api.cas.chat", "api.lols.bot"}
 EXTERNAL_TIMEOUT_SECONDS = 1.5
 EXTERNAL_CACHE_TTL_SECONDS = 86400
+EXTERNAL_BREAKER_FAILURE_THRESHOLD = 5
+EXTERNAL_BREAKER_RECOVERY_SECONDS = 30.0
 
 # user_id -> примерная дата создания аккаунта (год, месяц, день)
 ACCOUNT_AGE_CALIBRATION: list[tuple[int, tuple[int, int, int]]] = [
@@ -359,6 +362,18 @@ async def check_external_reputation(
                 "cached": True,
             }
             continue
+        breaker = get_circuit_breaker(
+            provider_name,
+            failure_threshold=EXTERNAL_BREAKER_FAILURE_THRESHOLD,
+            recovery_timeout=EXTERNAL_BREAKER_RECOVERY_SECONDS,
+        )
+        if not breaker.allow_request():
+            result["providers"][provider_name] = {
+                "checked": False,
+                "flagged": False,
+                "circuit_open": True,
+            }
+            continue
         headers: dict[str, str] = {}
         if provider_name == "lols" and lols_api_key:
             headers["Authorization"] = f"Bearer {lols_api_key}"
@@ -369,13 +384,16 @@ async def check_external_reputation(
             ) as client:
                 response = await client.get(url, headers=headers)
             if response.status_code != 200:
+                breaker.record_failure()
                 result["providers"][provider_name] = {"checked": False, "flagged": False}
                 continue
             payload = response.json()
         except Exception:
             # Fail-open: любые ошибки/таймауты/невалидный JSON не ломают вход.
+            breaker.record_failure()
             result["providers"][provider_name] = {"checked": False, "flagged": False}
             continue
+        breaker.record_success()
         flagged = _parse_flagged(payload)
         with contextlib.suppress(Exception):
             await cache.set(cache_key, {"flagged": bool(flagged)}, EXTERNAL_CACHE_TTL_SECONDS)

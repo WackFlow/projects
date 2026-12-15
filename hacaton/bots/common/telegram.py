@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
+from bots.common.intake import attach_delivery_ids
+
 logger = logging.getLogger(__name__)
 
 _TEXT_LINK_RE = re.compile(r"(?i)(?:https?://|t\.me/|www\.)")
@@ -24,6 +26,7 @@ class CallOutcome:
     error_type: str = ""
     error_code: int | None = None
     detail: str = ""
+    retry_after: float | None = None
 
 
 def _tg_id(value: Any) -> int | str:
@@ -118,6 +121,8 @@ def message_to_event(
     event_type: str = "message",
     is_admin: bool = False,
     author_is_bot: bool = False,
+    bot_id: str | int | None = None,
+    update_id: str | int | None = None,
 ) -> dict[str, Any] | None:
     chat = getattr(message, "chat", None)
     from_user = getattr(message, "from_user", None)
@@ -152,28 +157,37 @@ def message_to_event(
     sender_chat_type = str(getattr(sender_chat, "type", "") or "") if sender_chat else ""
     sticker = getattr(message, "sticker", None)
     sticker_pack = getattr(sticker, "set_name", None) if sticker is not None else None
-    return {
-        "type": event_type,
-        "platform": "telegram",
-        "chat": chat_to_dict(chat),
-        "user": user,
-        "message": {
-            "id": str(getattr(message, "message_id", "")),
-            "text": text,
-            "urls": urls,
-            "reply_to_id": reply_to_id,
-            "is_forwarded": _forwarded_from(message) is not None,
-            "forwarded_from": _forwarded_from(message),
-            "author_id": str(reply_author) if reply_author else None,
-            "is_channel_post": bool(sender_chat_type == "channel" or is_automatic_forward),
-            "is_automatic_forward": is_automatic_forward,
-            "sticker_pack": sticker_pack,
-            "has_link": bool(urls) or bool(_TEXT_LINK_RE.search(text)),
+    return attach_delivery_ids(
+        {
+            "type": event_type,
+            "platform": "telegram",
+            "chat": chat_to_dict(chat),
+            "user": user,
+            "message": {
+                "id": str(getattr(message, "message_id", "")),
+                "text": text,
+                "urls": urls,
+                "reply_to_id": reply_to_id,
+                "is_forwarded": _forwarded_from(message) is not None,
+                "forwarded_from": _forwarded_from(message),
+                "author_id": str(reply_author) if reply_author else None,
+                "is_channel_post": bool(sender_chat_type == "channel" or is_automatic_forward),
+                "is_automatic_forward": is_automatic_forward,
+                "sticker_pack": sticker_pack,
+                "has_link": bool(urls) or bool(_TEXT_LINK_RE.search(text)),
+            },
         },
-    }
+        bot_id=bot_id,
+        update_id=update_id,
+    )
 
 
-def join_events_from_message(message: Any) -> list[dict[str, Any]]:
+def join_events_from_message(
+    message: Any,
+    *,
+    bot_id: str | int | None = None,
+    update_id: str | int | None = None,
+) -> list[dict[str, Any]]:
     chat = getattr(message, "chat", None)
     if chat is None:
         return []
@@ -181,7 +195,7 @@ def join_events_from_message(message: Any) -> list[dict[str, Any]]:
     for member in getattr(message, "new_chat_members", None) or []:
         if bool(getattr(member, "is_bot", False)):
             continue
-        events.append(
+        event = attach_delivery_ids(
             {
                 "type": "join",
                 "platform": "telegram",
@@ -189,12 +203,21 @@ def join_events_from_message(message: Any) -> list[dict[str, Any]]:
                 "user": user_to_dict(member) or {"id": str(member.id)},
                 "invite_link": None,
                 "via_chat_folder_invite_link": False,
-            }
+            },
+            bot_id=bot_id,
+            update_id=update_id,
         )
+        if event is not None:
+            events.append(event)
     return events
 
 
-def leave_event_from_message(message: Any) -> dict[str, Any] | None:
+def leave_event_from_message(
+    message: Any,
+    *,
+    bot_id: str | int | None = None,
+    update_id: str | int | None = None,
+) -> dict[str, Any] | None:
     chat = getattr(message, "chat", None)
     left = getattr(message, "left_chat_member", None)
     if chat is None or left is None:
@@ -204,10 +227,20 @@ def leave_event_from_message(message: Any) -> dict[str, Any] | None:
     user = user_to_dict(left)
     if user is None:
         return None
-    return {"type": "leave", "platform": "telegram", "chat": chat_to_dict(chat), "user": user}
+    return attach_delivery_ids(
+        {"type": "leave", "platform": "telegram", "chat": chat_to_dict(chat), "user": user},
+        bot_id=bot_id,
+        update_id=update_id,
+    )
 
 
-def callback_to_event(callback_query: Any, *, is_admin: bool = False) -> dict[str, Any] | None:
+def callback_to_event(
+    callback_query: Any,
+    *,
+    is_admin: bool = False,
+    bot_id: str | int | None = None,
+    update_id: str | int | None = None,
+) -> dict[str, Any] | None:
     message = getattr(callback_query, "message", None)
     chat = getattr(message, "chat", None) if message is not None else None
     from_user = getattr(callback_query, "from_user", None)
@@ -229,7 +262,7 @@ def callback_to_event(callback_query: Any, *, is_admin: bool = False) -> dict[st
     message_id = getattr(message, "message_id", None) if message is not None else None
     if message_id is not None:
         event["message"] = {"id": str(message_id)}
-    return event
+    return attach_delivery_ids(event, bot_id=bot_id, update_id=update_id)
 
 
 def maybe_duration(minutes: int | None) -> timedelta | None:
@@ -331,13 +364,17 @@ class TelegramExecutor:
         detail: str,
         error_type: str = "",
         error_code: int | None = None,
+        retry_after: float | None = None,
     ) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "ok": False,
             "detail": detail,
             "error_type": error_type,
             "error_code": error_code,
         }
+        if retry_after is not None:
+            payload["retry_after_seconds"] = retry_after
+        return payload
 
     @staticmethod
     def _outcome_failure(outcome: CallOutcome, fallback: str = "") -> dict[str, Any]:
@@ -345,6 +382,7 @@ class TelegramExecutor:
             outcome.detail or fallback or "не выполнено",
             outcome.error_type,
             outcome.error_code,
+            outcome.retry_after,
         )
 
     @staticmethod
@@ -404,6 +442,7 @@ class TelegramExecutor:
                     error_type=type(exc).__name__,
                     error_code=self._error_code(exc),
                     detail=self._error_detail(exc),
+                    retry_after=float(retry_after),
                 )
                 if attempt < attempts - 1:
                     await asyncio.sleep(wait)

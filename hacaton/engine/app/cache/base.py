@@ -5,11 +5,18 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import time
 from typing import Any, Protocol
 
 from app.cache.keys import ScopedCache, cache_scope
 from app.config import get_settings
+from app.core.circuit_breaker import CircuitBreaker
+
+logger = logging.getLogger(__name__)
+
+REDIS_BREAKER_FAILURE_THRESHOLD = 5
+REDIS_BREAKER_RECOVERY_SECONDS = 30.0
 
 
 class Cache(Protocol):
@@ -99,60 +106,139 @@ class MemoryCache:
 
 
 class RedisCache:
-    """Кеш в Redis с теми же правилами TTL и сериализации, что и MemoryCache."""
+    """Кеш в Redis с circuit breaker и безопасным memory-fallback."""
 
-    def __init__(self, url: str = "", client: Any | None = None) -> None:
+    def __init__(
+        self,
+        url: str = "",
+        client: Any | None = None,
+        *,
+        breaker: CircuitBreaker | None = None,
+        fallback: MemoryCache | None = None,
+    ) -> None:
         if client is None:
             from redis.asyncio import Redis
 
             client = Redis.from_url(url, decode_responses=True)
         self._client: Any = client
+        self._breaker = breaker or CircuitBreaker(
+            "redis",
+            failure_threshold=REDIS_BREAKER_FAILURE_THRESHOLD,
+            recovery_timeout=REDIS_BREAKER_RECOVERY_SECONDS,
+        )
+        self._fallback = fallback or MemoryCache()
+
+    @property
+    def breaker(self) -> CircuitBreaker:
+        return self._breaker
+
+    @property
+    def fallback(self) -> MemoryCache:
+        return self._fallback
+
+    async def _run_primary(
+        self,
+        primary: Any,
+        fallback: Any,
+    ) -> Any:
+        if not self._breaker.allow_request():
+            return await fallback()
+        try:
+            result = await primary()
+        except asyncio.CancelledError:
+            self._breaker.record_failure()
+            raise
+        except Exception as exc:
+            self._breaker.record_failure()
+            logger.warning(
+                "Redis cache недоступен (%s), используется memory fallback",
+                type(exc).__name__,
+            )
+            return await fallback()
+        self._breaker.record_success()
+        return result
 
     async def get(self, key: str) -> Any | None:
-        raw = await self._client.get(key)
-        if raw is None:
-            return None
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            return raw
+        async def primary() -> Any | None:
+            raw = await self._client.get(key)
+            if raw is None:
+                return None
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError:
+                return raw
+
+        async def fallback() -> Any | None:
+            return await self._fallback.get(key)
+
+        return await self._run_primary(primary, fallback)
 
     async def set(self, key: str, value: Any, ttl_seconds: int = 3600) -> None:
-        if ttl_seconds <= 0:
-            await self.delete(key)
-            return
-        await self._client.set(key, json.dumps(value, ensure_ascii=False), ex=ttl_seconds)
+        async def primary() -> None:
+            if ttl_seconds <= 0:
+                await self._client.delete(key)
+                return
+            await self._client.set(key, json.dumps(value, ensure_ascii=False), ex=ttl_seconds)
+
+        async def fallback() -> None:
+            await self._fallback.set(key, value, ttl_seconds)
+
+        await self._run_primary(primary, fallback)
 
     async def delete(self, key: str) -> None:
-        await self._client.delete(key)
+        async def primary() -> None:
+            await self._client.delete(key)
+
+        async def fallback() -> None:
+            await self._fallback.delete(key)
+
+        await self._run_primary(primary, fallback)
 
     async def incr(self, key: str, ttl_seconds: int = 60) -> int:
-        value = int(await self._client.incr(key))
-        if ttl_seconds <= 0:
-            await self._client.delete(key)
+        async def primary() -> int:
+            value = int(await self._client.incr(key))
+            if ttl_seconds <= 0:
+                await self._client.delete(key)
+                return value
+            if value == 1:
+                await self._client.expire(key, ttl_seconds)
             return value
-        if value == 1:
-            await self._client.expire(key, ttl_seconds)
-        return value
+
+        async def fallback() -> int:
+            return await self._fallback.incr(key, ttl_seconds)
+
+        return int(await self._run_primary(primary, fallback))
 
     async def push_bounded(self, key: str, item: Any, max_len: int, ttl_seconds: int) -> None:
-        if max_len <= 0 or ttl_seconds <= 0:
-            await self.delete(key)
-            return
-        payload = json.dumps(item, ensure_ascii=False)
-        await self._client.rpush(key, payload)
-        await self._client.ltrim(key, -max_len, -1)
-        await self._client.expire(key, ttl_seconds)
+        async def primary() -> None:
+            if max_len <= 0 or ttl_seconds <= 0:
+                await self._client.delete(key)
+                return
+            payload = json.dumps(item, ensure_ascii=False)
+            await self._client.rpush(key, payload)
+            await self._client.ltrim(key, -max_len, -1)
+            await self._client.expire(key, ttl_seconds)
+
+        async def fallback() -> None:
+            await self._fallback.push_bounded(key, item, max_len, ttl_seconds)
+
+        await self._run_primary(primary, fallback)
 
     async def get_list(self, key: str) -> list[Any]:
-        raw_items = await self._client.lrange(key, 0, -1)
-        result: list[Any] = []
-        for raw in raw_items:
-            try:
-                result.append(json.loads(raw))
-            except json.JSONDecodeError:
-                result.append(raw)
-        return result
+        async def primary() -> list[Any]:
+            raw_items = await self._client.lrange(key, 0, -1)
+            result: list[Any] = []
+            for raw in raw_items:
+                try:
+                    result.append(json.loads(raw))
+                except json.JSONDecodeError:
+                    result.append(raw)
+            return result
+
+        async def fallback() -> list[Any]:
+            return await self._fallback.get_list(key)
+
+        return list(await self._run_primary(primary, fallback))
 
     def scope(self, *, org_id: int | None = None, chat_id: int | None = None) -> Cache:
         return ScopedCache(self, cache_scope(org_id=org_id, chat_id=chat_id))
@@ -160,9 +246,13 @@ class RedisCache:
     async def close(self) -> None:
         close_method = getattr(self._client, "aclose", None) or getattr(self._client, "close", None)
         if close_method is not None:
-            result = close_method()
-            if inspect.isawaitable(result):
-                await result
+            try:
+                result = close_method()
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as exc:
+                logger.warning("Не удалось закрыть Redis-клиент (%s)", type(exc).__name__)
+        await self._fallback.close()
 
 
 _cache: Cache | None = None

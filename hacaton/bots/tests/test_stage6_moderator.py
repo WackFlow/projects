@@ -622,7 +622,7 @@ async def test_stage6_wipe_confirmation_and_callback_execution() -> None:
     )
     assert len(client.events) == before_events + 1
 
-    client.event_error = EngineError("движок недоступен", 503)
+    client.event_error = EngineError("движок недоступен", 500)
     fail_callback = _Callback(
         f"confirm:wipe:{token}:no",
         chat=_chat(-1010),

@@ -33,6 +33,7 @@ from app.models.entities import (
 )
 from app.pipeline.base import Category, as_dict
 from app.pipeline.normalize import normalize_text
+from app.services import ingress
 from app.services.analysis_service import AnalysisOutcome, analyze_text
 from app.services.audience_service import (
     create_join_request,
@@ -299,42 +300,6 @@ def _stat_kwargs(outcome: AnalysisOutcome) -> dict[str, Any]:
     }
 
 
-async def _remember_result(scoped: Cache, key: str, response: EventResponse) -> None:
-    payload = {
-        "verdict": response.verdict,
-        "action": response.action,
-        "incident_id": response.incident_id,
-        "score": response.score,
-        "category": response.category,
-        "categories": list(response.categories),
-        "layer": response.layer,
-        "explanation": response.explanation,
-        "trace": response.trace,
-    }
-    await scoped.set(key, payload, 86400)
-
-
-def _duplicate_from_cached(cached: dict[str, Any], started: float) -> EventResponse:
-    trace = dict(cached.get("trace") or {})
-    l0 = dict(trace.get("L0") or {})
-    l0["duplicate"] = True
-    trace["L0"] = l0
-    raw_categories = cached.get("categories") or []
-    return EventResponse(
-        actions=[],
-        verdict=str(cached.get("verdict", "allow")),
-        action=str(cached.get("action", "allow")),
-        incident_id=cached.get("incident_id"),
-        score=int(cached.get("score", 0) or 0),
-        category=cached.get("category"),
-        categories=[str(c) for c in raw_categories],
-        layer="L0",
-        explanation=str(cached.get("explanation", "") or ""),
-        trace=trace,
-        latency_ms=int((time.perf_counter() - started) * 1000),
-    )
-
-
 def _duplicate_from_incident(incident: Incident, started: float) -> EventResponse:
     trace = dict(incident.trace or {})
     l0 = dict(trace.get("L0") or {})
@@ -418,8 +383,6 @@ async def _l0_message_filter(
     message_id: str,
     revision: str,
     started: float,
-    scoped: Cache,
-    dedup_key: str,
 ) -> EventResponse | None:
     filters = {**DEFAULT_CONTENT_FILTERS, **(settings.content_filters or {})}
     now = datetime.now(UTC)
@@ -500,7 +463,6 @@ async def _l0_message_filter(
             trace=trace,
             latency_ms=int((time.perf_counter() - started) * 1000),
         )
-        await _remember_result(scoped, dedup_key, response)
         return response
 
     # Автооткрепление комментариев канала.
@@ -515,7 +477,6 @@ async def _l0_message_filter(
             trace={"L0": {"content_filter": "auto_unpin"}},
             latency_ms=int((time.perf_counter() - started) * 1000),
         )
-        await _remember_result(scoped, dedup_key, response)
         return response
 
     content_filter_name: str | None = None
@@ -616,7 +577,7 @@ async def handle_event(
             raise ChatOwnershipError("Организация не найдена")
         if org.is_demo:
             raise DemoIngestError("Приём событий для демо-организации запрещён")
-    brand = await get_brand_name(session)
+    await ingress.lock_chat(session, event)
     chat = await load_chat(session, event.platform, event.chat.external_id)
     if chat is not None and org_id_for_ingest is not None and chat.org_id != org_id_for_ingest:
         raise ChatOwnershipError("Чат уже подключён к другой организации")
@@ -640,6 +601,19 @@ async def handle_event(
                     trace={"L0": {"unknown_chat": True}},
                 )
             return EventResponse(layer="L0", trace={"L0": {"unknown_chat": True}})
+    keys = ingress.receipt_keys(chat, event)
+    duplicate = await ingress.claim(session, chat, keys)
+    if duplicate is not None:
+        return duplicate
+    brand = await get_brand_name(session)
+    result = await _process_event(session, event, chat, cache, brand, started)
+    await ingress.finish(session, keys, result)
+    return result
+
+
+async def _process_event(
+    session: AsyncSession, event: Event, chat: Chat, cache: Cache, brand: str, started: float
+) -> EventResponse:
     settings = ensure_settings(chat)
     if event.chat.title and chat.title != event.chat.title:
         chat.title = event.chat.title
@@ -745,11 +719,6 @@ async def handle_event(
         if message.id
         else f"hash:{hashlib.sha256(message.text.encode('utf-8')).hexdigest()[:16]}:{user.id}"
     )
-    dedup_key = f"l0:dedup:{event.type}:{message_id}:{revision}"
-    cached_result = await scoped.get(dedup_key)
-    if isinstance(cached_result, dict):
-        return _duplicate_from_cached(cached_result, started)
-
     filtered = await _l0_message_filter(
         session,
         chat=chat,
@@ -760,8 +729,6 @@ async def handle_event(
         message_id=message_id,
         revision=revision,
         started=started,
-        scoped=scoped,
-        dedup_key=dedup_key,
     )
     if filtered is not None:
         return filtered
@@ -837,7 +804,6 @@ async def handle_event(
                 trace=trace,
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
-            await _remember_result(scoped, dedup_key, response)
             return response
 
         if antiraid_enabled and await _check_raid_duplicate(
@@ -909,7 +875,6 @@ async def handle_event(
                 trace=trace,
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
-            await _remember_result(scoped, dedup_key, response)
             return response
 
         await _update_activity(session, chat, user.id, user.username, is_message=True)
@@ -1036,7 +1001,6 @@ async def handle_event(
             latency_ms=int((time.perf_counter() - started) * 1000),
             **_llm_response_kwargs(outcome),
         )
-        await _remember_result(scoped, dedup_key, response)
         return response
 
     if outcome.action == "allow":
@@ -1059,7 +1023,6 @@ async def handle_event(
             latency_ms=int((time.perf_counter() - started) * 1000),
             **_llm_response_kwargs(outcome),
         )
-        await _remember_result(scoped, dedup_key, response)
         return response
 
     forced_block = outcome.verdict is not None and outcome.verdict.forced
@@ -1271,7 +1234,6 @@ async def handle_event(
         latency_ms=int((time.perf_counter() - started) * 1000),
         **_llm_response_kwargs(outcome),
     )
-    await _remember_result(scoped, dedup_key, response)
     return response
 
 

@@ -4,6 +4,7 @@ import { ApiError, api, clearToken } from "../../api";
 import { formatDateTime, formatNumber, formatUsd } from "../../format";
 import type { IncidentItem, MeData, StatsData } from "../../panel-types";
 import { VerdictBadge } from "../VerdictBadge";
+import { OutboxPanel } from "./OutboxPanel";
 import { StatsTab } from "./StatsTab";
 
 interface OverviewTabProps {
@@ -175,6 +176,10 @@ export function OverviewTab({ me }: OverviewTabProps) {
           </div>
         </>
       )}
+
+      <div className="mt-20">
+        <OutboxPanel mode="org" />
+      </div>
 
       <div className="mt-20">
         <StatsTab compact />

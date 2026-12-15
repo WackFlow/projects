@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 import time
@@ -24,6 +25,7 @@ from app.models.entities import (
     Chat,
     ChatDailyStat,
     Incident,
+    IngressReceipt,
     LlmUsageDaily,
     Organization,
     Strike,
@@ -798,11 +800,12 @@ async def test_stage3_edit_idempotency_revisions_and_replay(client: AsyncClient)
     assert isinstance(cache, MemoryCache)
     now = time.monotonic()
     chatbuf_entries = [exp for key, (_, exp) in cache._values.items() if key.endswith(":chatbuf")]
-    dedup_entries = [exp for key, (_, exp) in cache._values.items() if ":l0:dedup:" in key]
     assert chatbuf_entries
-    assert dedup_entries
     assert 172000 < chatbuf_entries[0] - now <= 172801
-    assert 86000 < dedup_entries[0] - now <= 86401
+    async with get_session_factory()() as session:
+        expiry = await session.scalar(select(func.max(IngressReceipt.expires_at)))
+        assert expiry is not None
+        assert 86000 < (expiry - datetime.now(UTC)).total_seconds() <= 86401
 
     duplicate = await client.post("/api/v1/ingest", headers={"X-API-Key": api_key}, json=edit_event)
     assert duplicate.status_code == 200, duplicate.text
@@ -858,6 +861,60 @@ async def test_stage3_edit_idempotency_revisions_and_replay(client: AsyncClient)
             await session.flush()
         await session.rollback()
     _ = data
+
+
+async def test_ingress_twenty_simultaneous_deliveries(client: AsyncClient) -> None:
+    token, _, key, chat = await _bootstrap_chat(client)
+    assert (
+        await client.patch(
+            f"/api/panel/chats/{chat['id']}", headers=_auth(token), json={"mode": "auto"}
+        )
+    ).is_success
+    payload = {
+        **_event("Служба безопасности банка: сообщите код из СМС"),
+        "update_id": 510,
+        "bot_id": 120,
+    }
+    requests = [
+        client.post("/api/v1/ingest", headers={"X-API-Key": key}, json=payload) for _ in range(20)
+    ]
+    responses = await asyncio.gather(*requests)
+    assert all(r.status_code == 200 for r in responses)
+    results = [r.json() for r in responses]
+    assert sum(bool(r["actions"]) for r in results) == 1
+    assert sum(bool(r["trace"].get("L0", {}).get("duplicate")) for r in results) == 19
+    assert len({r["incident_id"] for r in results}) == 1
+    assert await _count_rows(Incident) == await _count_rows(Strike) == 1
+
+
+async def test_ingress_overload_unmarks_and_ttl_allows_retry(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import update
+
+    from app.services import ingress
+
+    _, _, key, _ = await _bootstrap_chat(client)
+    headers = {"X-API-Key": key}
+    payload = {**_event("hello", mid="retry"), "update_id": "new-1", "bot_id": 42}
+    before = await _count_rows(IngressReceipt)
+    with monkeypatch.context() as context:
+        context.setattr(ingress, "ADMISSION_SLOTS", 0)
+        rejected = await client.post("/api/v1/ingest", headers=headers, json=payload)
+    assert rejected.status_code == 503 and rejected.headers["retry-after"] == "1"
+    assert await _count_rows(IngressReceipt) == before
+    first = await client.post("/api/v1/ingest", headers=headers, json=payload)
+    assert first.is_success and not first.json()["trace"]["L0"].get("duplicate")
+    assert await _count_rows(IngressReceipt) == before + 1
+    retry = await client.post("/api/v1/ingest", headers=headers, json=payload)
+    assert retry.json()["trace"]["L0"]["duplicate"]
+    async with get_session_factory()() as session:
+        await session.execute(
+            update(IngressReceipt).values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+        await session.commit()
+    fresh = await client.post("/api/v1/ingest", headers=headers, json=payload)
+    assert fresh.is_success and not fresh.json()["trace"]["L0"].get("duplicate")
 
 
 async def test_stage3_llm_fail_safe_timeout_http_invalid_json(

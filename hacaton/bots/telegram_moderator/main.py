@@ -15,6 +15,7 @@ from bots.common.actions import ActionResult, execute_actions
 from bots.common.commands import ParsedCommand, parse_command, to_command_request
 from bots.common.config import BotSettings, get_bot_settings
 from bots.common.engine_client import EngineClient, EngineError, process_action_queue
+from bots.common.intake import is_retryable_engine_error, send_event_with_retry
 from bots.common.telegram import (
     CachedAdminChecker,
     TelegramExecutor,
@@ -29,6 +30,9 @@ from bots.common.telegram import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Production delivery on 503 retries forever (cancellable); tests may set a finite limit.
+EVENT_DELIVERY_MAX_ATTEMPTS: int | None = None
 
 MODERATOR_COMMANDS: tuple[str, ...] = (
     "link",
@@ -351,6 +355,31 @@ def _coerce_incident_id(value: Any) -> int | None:
         return None
 
 
+def _delivery_ids(
+    *,
+    bot: Any = None,
+    executor: Any = None,
+    source: Any = None,
+    event_update: Any = None,
+) -> tuple[str | int | None, str | int | None]:
+    """Извлечь стабильные bot_id/update_id из реального Telegram-апдейта."""
+    bot_id: str | int | None = None
+    for candidate in (bot, getattr(executor, "bot", None), getattr(source, "bot", None)):
+        if candidate is not None:
+            value = getattr(candidate, "id", None)
+            if value is not None:
+                bot_id = value
+                break
+    update_id: str | int | None = None
+    for candidate in (event_update, source):
+        if candidate is not None:
+            value = getattr(candidate, "update_id", None)
+            if value is not None:
+                update_id = value
+                break
+    return bot_id, update_id
+
+
 def _event_message_id(event: dict[str, Any], message: Message | None) -> str | None:
     if message is not None and getattr(message, "message_id", None) is not None:
         return str(message.message_id)
@@ -495,10 +524,14 @@ async def _handle_event(
     raise_on_error: bool = False,
 ) -> None:
     try:
-        response = await client.send_event(event)
+        response = await send_event_with_retry(
+            client.send_event,
+            event,
+            max_attempts=EVENT_DELIVERY_MAX_ATTEMPTS,
+        )
     except EngineError as exc:
-        logger.warning("Движок недоступен при обработке события: %s", exc)
-        if raise_on_error:
+        logger.warning("Движок недоступен при обработке события: статус %s", exc.status_code)
+        if raise_on_error or is_retryable_engine_error(exc):
             raise
         return
     raw_actions = response.get("actions") or []
@@ -652,6 +685,8 @@ async def on_new_chat_members(
     settings: BotSettings,
     executor: TelegramExecutor,
     checker: CachedAdminChecker,
+    *,
+    event_update: Any = None,
 ) -> None:
     chat = message.chat
     chat_id = chat.id
@@ -669,7 +704,18 @@ async def on_new_chat_members(
         code = _match_link_code(text, settings.telegram_moderator_bot_username or None)
         if code:
             await _handle_link_code(message, code, bot, client, executor, chat_id, chat.title)
-    for event in join_events_from_message(message):
+    bot_id, update_id = _delivery_ids(bot=bot, source=message, event_update=event_update)
+    join_events = join_events_from_message(message, bot_id=bot_id, update_id=update_id)
+    if len(join_events) > 1 and update_id is not None:
+        # Один Telegram-апдейт с несколькими участниками — истинный fanout:
+        # детерминированно различаем под-события, сохраняя реальный update_id как префикс.
+        for index, join_event in enumerate(join_events):
+            member = join_event.get("user") or {}
+            discriminator = member.get("id")
+            if discriminator is None:
+                discriminator = index
+            join_event["update_id"] = f"{update_id}:join:{discriminator}"
+    for event in join_events:
         await _handle_event(event, None, client, executor)
 
 
@@ -680,11 +726,21 @@ async def on_message(
     settings: BotSettings,
     executor: TelegramExecutor,
     checker: CachedAdminChecker,
+    *,
+    event_update: Any = None,
 ) -> None:
     if message.chat.type == "private":
         return
     if message.new_chat_members:
-        await on_new_chat_members(message, bot, client, settings, executor, checker)
+        await on_new_chat_members(
+            message,
+            bot,
+            client,
+            settings,
+            executor,
+            checker,
+            event_update=event_update,
+        )
         return
     if getattr(message, "left_chat_member", None) is not None:
         return
@@ -740,7 +796,13 @@ async def on_message(
                 return
     if message.text is None and message.caption is None:
         return
-    event = message_to_event(message, is_admin=is_admin)
+    bot_id, update_id = _delivery_ids(bot=bot, source=message, event_update=event_update)
+    event = message_to_event(
+        message,
+        is_admin=is_admin,
+        bot_id=bot_id,
+        update_id=update_id,
+    )
     if event is None:
         return
     await _handle_event(event, message, client, executor)
@@ -752,6 +814,8 @@ async def on_edited_message(
     client: EngineClient,
     executor: TelegramExecutor,
     checker: CachedAdminChecker,
+    *,
+    event_update: Any = None,
 ) -> None:
     if message.chat.type == "private":
         return
@@ -760,7 +824,14 @@ async def on_edited_message(
         is_admin = await checker.is_admin(message.chat.id, message.from_user.id)
     if _is_anonymous_admin(message):
         is_admin = True
-    event = message_to_event(message, event_type="edit", is_admin=is_admin)
+    bot_id, update_id = _delivery_ids(bot=bot, source=message, event_update=event_update)
+    event = message_to_event(
+        message,
+        event_type="edit",
+        is_admin=is_admin,
+        bot_id=bot_id,
+        update_id=update_id,
+    )
     if event is None:
         return
     await _handle_event(event, message, client, executor)
@@ -791,6 +862,9 @@ async def on_chat_member(
     client: EngineClient,
     executor: TelegramExecutor,
     checker: CachedAdminChecker,
+    *,
+    bot: Any = None,
+    event_update: Any = None,
 ) -> None:
     chat = getattr(update, "chat", None)
     new_member = getattr(update, "new_chat_member", None)
@@ -810,7 +884,10 @@ async def on_chat_member(
     user = user_to_dict(member_user)
     if user is None:
         return
-    event = {
+    bot_id, update_id = _delivery_ids(
+        bot=bot, executor=executor, source=update, event_update=event_update
+    )
+    event: dict[str, Any] = {
         "type": "chat_member",
         "platform": "telegram",
         "chat": chat_to_dict(chat),
@@ -819,6 +896,10 @@ async def on_chat_member(
         "invite_link": _invite_link_from_update(update, new_member),
         "via_chat_folder_invite_link": bool(getattr(update, "via_chat_folder_invite_link", False)),
     }
+    if bot_id is not None:
+        event["bot_id"] = bot_id
+    if update_id is not None:
+        event["update_id"] = update_id
     await _handle_event(event, None, client, executor)
 
 
@@ -826,6 +907,9 @@ async def on_chat_join_request(
     update: Any,
     client: EngineClient,
     executor: TelegramExecutor,
+    *,
+    bot: Any = None,
+    event_update: Any = None,
 ) -> None:
     chat = getattr(update, "chat", None)
     from_user = getattr(update, "from_user", None)
@@ -834,7 +918,10 @@ async def on_chat_join_request(
     user = user_to_dict(from_user)
     if user is None:
         return
-    event = {
+    bot_id, update_id = _delivery_ids(
+        bot=bot, executor=executor, source=update, event_update=event_update
+    )
+    event: dict[str, Any] = {
         "type": "chat_join_request",
         "platform": "telegram",
         "chat": chat_to_dict(chat),
@@ -842,6 +929,10 @@ async def on_chat_join_request(
         "invite_link": _invite_link_from_update(update),
         "via_chat_folder_invite_link": bool(getattr(update, "via_chat_folder_invite_link", False)),
     }
+    if bot_id is not None:
+        event["bot_id"] = bot_id
+    if update_id is not None:
+        event["update_id"] = update_id
     await _handle_event(event, None, client, executor)
 
 
@@ -850,6 +941,9 @@ async def on_callback_query(
     client: EngineClient,
     executor: TelegramExecutor,
     checker: CachedAdminChecker,
+    *,
+    bot: Any = None,
+    event_update: Any = None,
 ) -> None:
     message = getattr(callback, "message", None)
     chat = getattr(message, "chat", None) if message is not None else None
@@ -860,7 +954,15 @@ async def on_callback_query(
             is_admin = await checker.is_admin(chat.id, from_user.id)
         except Exception:
             is_admin = False
-    event = callback_to_event(callback, is_admin=is_admin)
+    bot_id, update_id = _delivery_ids(
+        bot=bot, executor=executor, source=callback, event_update=event_update
+    )
+    event = callback_to_event(
+        callback,
+        is_admin=is_admin,
+        bot_id=bot_id,
+        update_id=update_id,
+    )
     if event is None:
         answer = getattr(callback, "answer", None)
         if callable(answer):
@@ -962,6 +1064,7 @@ async def run() -> None:
         await dispatcher.start_polling(
             bot,
             allowed_updates=ALLOWED_UPDATES,
+            handle_as_tasks=False,
             client=client,
             settings=settings,
             executor=executor,

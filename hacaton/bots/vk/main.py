@@ -13,6 +13,11 @@ import httpx
 from bots.common.actions import ActionResult, execute_actions
 from bots.common.config import BotSettings, get_bot_settings
 from bots.common.engine_client import EngineClient, EngineError, process_action_queue
+from bots.common.intake import (
+    attach_delivery_ids,
+    is_retryable_engine_error,
+    retry_engine_call,
+)
 
 logger = logging.getLogger(__name__)
 VK_API = "https://api.vk.com/method"
@@ -104,6 +109,18 @@ def _delete_event(update_object: dict[str, Any], group_id: str | None) -> dict[s
     }
 
 
+def vk_delivery_ids(
+    update: dict[str, Any], effective_group: str | int | None
+) -> tuple[str | None, str | None]:
+    """Стабильные bot_id/update_id VK: community id и event_id, строки для callback/polling."""
+    bot_id = str(effective_group) if effective_group is not None else None
+    raw_update_id = update.get("event_id")
+    if raw_update_id is None:
+        raw_update_id = update.get("update_id")
+    update_id = str(raw_update_id) if raw_update_id is not None else None
+    return bot_id, update_id
+
+
 def vk_update_to_event(
     update: dict[str, Any], *, group_id: str | int | None = None
 ) -> dict[str, Any] | None:
@@ -113,36 +130,36 @@ def vk_update_to_event(
     raw_object = update.get("object")
     obj: dict[str, Any] = raw_object if isinstance(raw_object, dict) else {}
     effective_group = update.get("group_id") or group_id
+    bot_id, update_id = vk_delivery_ids(update, effective_group)
+    event: dict[str, Any] | None = None
     if update_type == "message_new":
         message = obj["message"] if isinstance(obj.get("message"), dict) else obj
-        return vk_message_to_event(message)
-    if update_type == "message_edit":
+        event = vk_message_to_event(message)
+    elif update_type == "message_edit":
         message = obj["message"] if isinstance(obj.get("message"), dict) else obj
-        return vk_message_to_event(message, event_type="edit")
-    if update_type in {"message_delete", "message_deny"}:
-        return _delete_event(obj, str(effective_group) if effective_group is not None else None)
-    if update_type in {"group_join", "group_leave"}:
+        event = vk_message_to_event(message, event_type="edit")
+    elif update_type in {"message_delete", "message_deny"}:
+        event = _delete_event(obj, str(effective_group) if effective_group is not None else None)
+    elif update_type in {"group_join", "group_leave"}:
         user_id = obj.get("user_id")
-        if user_id is None or effective_group is None:
-            return None
-        chat = {"platform": "vk", "external_id": str(effective_group), "title": None}
-        event: dict[str, Any] = {
-            "type": "join" if update_type == "group_join" else "leave",
-            "platform": "vk",
-            "chat": chat,
-            "user": {
-                "id": str(user_id),
-                "username": None,
-                "name": None,
-                "is_admin": False,
-                "is_bot": False,
-            },
-        }
-        link = obj.get("link")
-        if update_type == "group_join" and isinstance(link, str) and link:
-            event["invite_link"] = link
-        return event
-    if update_type in {
+        if user_id is not None and effective_group is not None:
+            chat = {"platform": "vk", "external_id": str(effective_group), "title": None}
+            event = {
+                "type": "join" if update_type == "group_join" else "leave",
+                "platform": "vk",
+                "chat": chat,
+                "user": {
+                    "id": str(user_id),
+                    "username": None,
+                    "name": None,
+                    "is_admin": False,
+                    "is_bot": False,
+                },
+            }
+            link = obj.get("link")
+            if update_type == "group_join" and isinstance(link, str) and link:
+                event["invite_link"] = link
+    elif update_type in {
         "group_join_request",
         "group_candidate_join",
         "group_candidate_join_request",
@@ -151,21 +168,20 @@ def vk_update_to_event(
         user_id = obj.get("user_id")
         if user_id is None and isinstance(obj.get("candidate"), dict):
             user_id = obj["candidate"].get("user_id")
-        if user_id is None or effective_group is None:
-            return None
-        return {
-            "type": "chat_join_request",
-            "platform": "vk",
-            "chat": {"platform": "vk", "external_id": str(effective_group), "title": None},
-            "user": {
-                "id": str(user_id),
-                "username": None,
-                "name": None,
-                "is_admin": False,
-                "is_bot": False,
-            },
-        }
-    return None
+        if user_id is not None and effective_group is not None:
+            event = {
+                "type": "chat_join_request",
+                "platform": "vk",
+                "chat": {"platform": "vk", "external_id": str(effective_group), "title": None},
+                "user": {
+                    "id": str(user_id),
+                    "username": None,
+                    "name": None,
+                    "is_admin": False,
+                    "is_bot": False,
+                },
+            }
+    return attach_delivery_ids(event, bot_id=bot_id, update_id=update_id)
 
 
 def is_allowed_vk_long_poll_url(url: str) -> bool:
@@ -420,14 +436,22 @@ async def dispatch_update(
     chat_id = str(event["chat"]["external_id"])
     try:
         if org_id is not None and ensured is not None and chat_id not in ensured:
-            await client.ensure_chat(org_id=int(org_id), platform="vk", external_chat_id=chat_id)
+            await retry_engine_call(
+                lambda: client.ensure_chat(
+                    org_id=int(org_id), platform="vk", external_chat_id=chat_id
+                )
+            )
             ensured.add(chat_id)
         if org_id is not None:
-            response = await client.send_event_for_org(event, int(org_id))
+            response = await retry_engine_call(
+                lambda: client.send_event_for_org(event, int(org_id))
+            )
         else:
-            response = await client.send_event(event)
+            response = await retry_engine_call(lambda: client.send_event(event))
     except EngineError as exc:
-        logger.warning("VK событие не обработано: %s", exc)
+        if is_retryable_engine_error(exc):
+            raise
+        logger.warning("VK событие не обработано: статус %s", exc.status_code)
         return None
     message_payload = event.get("message") if isinstance(event.get("message"), dict) else {}
     await execute_and_report_actions(
@@ -482,18 +506,28 @@ async def long_poll_one(
                         ts = poll_data.get("ts", ts)
                         continue
                     break
-                ts = poll_data.get("ts", ts)
-                for update in poll_data.get("updates", []):
-                    if not isinstance(update, dict):
-                        continue
-                    await dispatch_update(
-                        update,
-                        group_id=group_id,
-                        org_id=int(org_id) if org_id is not None else None,
-                        client=client,
-                        executor=executor,
-                        ensured=ensured,
-                    )
+                next_ts = poll_data.get("ts", ts)
+                try:
+                    for update in poll_data.get("updates", []):
+                        if not isinstance(update, dict):
+                            continue
+                        await dispatch_update(
+                            update,
+                            group_id=group_id,
+                            org_id=int(org_id) if org_id is not None else None,
+                            client=client,
+                            executor=executor,
+                            ensured=ensured,
+                        )
+                except EngineError as exc:
+                    if not is_retryable_engine_error(exc):
+                        raise
+                    # Не подтверждаем батч новым ts: следующий poll повторит его с прежнего ts,
+                    # сохраняя порядок (ранее доставленные события отсеет ingress dedup).
+                    logger.warning("VK батч не подтверждён (503), повтор с прежнего ts")
+                    await asyncio.sleep(5)
+                    continue
+                ts = next_ts
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             logger.info("VK polling ошибка: %s", type(exc).__name__)
             await asyncio.sleep(5)

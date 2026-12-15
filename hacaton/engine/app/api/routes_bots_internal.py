@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -23,6 +24,13 @@ from app.models.entities import (
     Organization,
     Ticket,
     User,
+)
+from app.services.action_outbox import (
+    OutboxConflictError,
+    OutboxNotFoundError,
+    claim_actions,
+    complete_action_result,
+    queue_item,
 )
 from app.services.audience_service import run_maintenance
 from app.services.auth_service import (
@@ -613,6 +621,7 @@ async def record_action_results(
             if incident is None or incident.chat_id != chat.id:
                 await session.rollback()
                 raise HTTPException(status_code=404, detail="Инцидент не найден")
+        now = datetime.now(UTC)
         row = ActionExecution(
             org_id=chat.org_id,
             chat_id=chat.id,
@@ -625,6 +634,13 @@ async def record_action_results(
             attempt=item.attempt,
             result=item.result,
             ok=bool(item.result.get("ok")),
+            status="completed",
+            attempts=1,
+            max_attempts=1,
+            next_attempt_at=now,
+            completed_at=now,
+            last_attempt_at=now,
+            diagnostics={"recorded_inline": True},
         )
         session.add(row)
         await session.flush()
@@ -638,6 +654,10 @@ class ActionQueueResult(BaseModel):
     detail: str = ""
     error_type: str = ""
     error_code: int | None = None
+    idempotency_key: str | None = None
+    retry_after_seconds: float | None = None
+    http_status: int | None = None
+    claim_generation: int | None = None
 
 
 @router.get("/action-queue")
@@ -646,33 +666,9 @@ async def action_queue(
     limit: int = Query(default=50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    stmt = (
-        select(ActionExecution, Chat)
-        .join(Chat, Chat.id == ActionExecution.chat_id)
-        .where(
-            ActionExecution.platform == platform,
-            text("(action_executions.result ->> 'pending') = 'true'"),
-        )
-        .order_by(ActionExecution.id.asc())
-        .limit(limit)
-    )
-    rows = list((await session.execute(stmt)).all())
-    return {
-        "items": [
-            {
-                "id": execution.id,
-                "org_id": execution.org_id,
-                "chat_id": chat.external_id,
-                "chat_db_id": chat.id,
-                "platform": execution.platform,
-                "action": (execution.attempt or {}).get("payload"),
-                "attempt": execution.attempt,
-                "verdict": execution.verdict,
-                "created_at": execution.created_at.isoformat(),
-            }
-            for execution, chat in rows
-        ]
-    }
+    claimed = await claim_actions(session, platform=platform, limit=limit)
+    await session.commit()
+    return {"items": [queue_item(execution) for execution in claimed]}
 
 
 @router.post("/action-queue/{execution_id}/result")
@@ -681,23 +677,23 @@ async def action_queue_result(
     payload: ActionQueueResult,
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    stmt = select(ActionExecution).where(ActionExecution.id == execution_id).with_for_update()
-    execution = (await session.execute(stmt)).scalar_one_or_none()
-    if execution is None:
-        raise HTTPException(status_code=404, detail="Действие не найдено")
-    result = dict(execution.result or {})
-    result.update(
-        {
-            "pending": False,
-            "ok": bool(payload.ok),
-            "detail": payload.detail,
-            "error_type": payload.error_type,
-            "error_code": payload.error_code,
-        }
-    )
-    execution.result = result
-    execution.ok = bool(payload.ok)
-    await session.flush()
+    try:
+        execution = await complete_action_result(
+            session,
+            execution_id,
+            ok=payload.ok,
+            detail=payload.detail,
+            error_type=payload.error_type,
+            error_code=payload.error_code,
+            idempotency_key=payload.idempotency_key,
+            retry_after_seconds=payload.retry_after_seconds,
+            http_status=payload.http_status,
+            claim_generation=payload.claim_generation,
+        )
+    except OutboxNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except OutboxConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     await session.commit()
     return {"ok": True, "id": execution.id}
 

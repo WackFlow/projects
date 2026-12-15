@@ -55,6 +55,7 @@ from app.models.entities import (
     WebhookDelivery,
 )
 from app.services import analytics_service
+from app.services.action_outbox import outbox_summary
 from app.services.analytics_service import (
     analytics_export_rows,
     events_export_rows,
@@ -3006,7 +3007,9 @@ async def superadmin_overview(
         .all()
     )
     platform_llm = await _effective_llm_dict(session, None)
+    outbox = await outbox_summary(session)
     return {
+        "outbox": outbox,
         "organizations": {
             "total": total_orgs,
             "by_status": orgs_by_status,

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from app.config import get_settings
+from app.config import get_settings, verification_mode
 from app.db import sync_db_url
 from app.models.entities import Base
 
@@ -19,9 +20,11 @@ target_metadata = Base.metadata
 
 
 def _sync_url() -> str:
-    import os
-
-    url = os.getenv("DATABASE_URL") or get_settings().database_url
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        if verification_mode():
+            raise RuntimeError("DATABASE_URL must be set explicitly during verification")
+        url = get_settings().database_url
     return sync_db_url(url)
 
 

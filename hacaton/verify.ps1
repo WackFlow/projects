@@ -25,10 +25,36 @@ $cycleDb = "chat_shield_verify_cycle"
 $verifyDbUrl = "postgresql+asyncpg://${pgUser}@${pgHost}:${pgPort}/${verifyDb}"
 $pgBaseArgs = @("-h", $pgHost, "-p", "$pgPort", "-U", $pgUser, "-d", "postgres")
 
+# Verification isolation: never inherit application env/credentials or read real .env files.
+$verificationEnvNames = @(
+    "BRAND_NAME", "ENGINE_HOST", "ENGINE_PORT", "ENGINE_BASE_URL",
+    "INTERNAL_SERVICE_TOKEN", "DATABASE_URL", "TEST_DATABASE_URL", "REDIS_URL",
+    "CORS_ORIGINS", "SPACE_ALLOWED_ORIGINS", "ALLOWED_WEBHOOK_HOSTS",
+    "PUBLIC_BASE_URL", "PUBLIC_URL", "SECRET_KEY", "JWT_SECRET",
+    "LLM_PROVIDER", "LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY",
+    "LLM_MAX_TOKENS", "LLM_TIMEOUT_SECONDS", "SUPERADMIN_TELEGRAM_IDS",
+    "TELEGRAM_MODERATOR_BOT_TOKEN", "TELEGRAM_CONFIG_BOT_TOKEN",
+    "TELEGRAM_SUPPORT_BOT_TOKEN", "TELEGRAM_MODERATOR_BOT_USERNAME",
+    "TELEGRAM_CONFIG_BOT_USERNAME", "TELEGRAM_SUPPORT_BOT_USERNAME",
+    "BOTS_DRY_RUN", "VK_GROUP_TOKEN", "VK_GROUP_ID", "MAX_BOT_TOKEN",
+    "MAX_API_BASE", "ENABLE_RDAP", "RATE_LIMIT_ANONYMOUS_PER_MINUTE",
+    "RATE_LIMIT_API_KEY_PER_MINUTE", "DAILY_LLM_LIMIT_PER_ORG",
+    "SUSPENSION_TTL_SECONDS", "DOMAIN", "ACME_EMAIL", "POSTGRES_DB",
+    "POSTGRES_USER", "POSTGRES_PASSWORD", "PGPASSWORD",
+    "VITE_API_BASE_URL", "VITE_API_URL", "HACATON_VERIFICATION"
+)
+foreach ($name in $verificationEnvNames) {
+    Remove-Item -Path ("Env:" + $name) -ErrorAction SilentlyContinue
+}
+
+$env:HACATON_VERIFICATION = "1"
 $env:PYTHONPATH = $hacaton
 $env:DATABASE_URL = $verifyDbUrl
 $env:TEST_DATABASE_URL = $verifyDbUrl
 $env:INTERNAL_SERVICE_TOKEN = "dev-internal-token-change-me"
+$env:SECRET_KEY = "dev-secret-key-change-me-please-32b=="
+$env:JWT_SECRET = ""
+$env:REDIS_URL = ""
 $env:LLM_API_KEY = ""
 $env:LLM_BASE_URL = "http://127.0.0.1:9"
 $env:LLM_PROVIDER = "disabled"
@@ -37,6 +63,10 @@ $env:BOTS_DRY_RUN = "true"
 $env:TELEGRAM_MODERATOR_BOT_TOKEN = ""
 $env:TELEGRAM_CONFIG_BOT_TOKEN = ""
 $env:TELEGRAM_SUPPORT_BOT_TOKEN = ""
+$env:SUPERADMIN_TELEGRAM_IDS = ""
+$env:VK_GROUP_TOKEN = ""
+$env:VK_GROUP_ID = ""
+$env:MAX_BOT_TOKEN = ""
 
 $failures = [System.Collections.Generic.List[string]]::new()
 $skipped = [System.Collections.Generic.List[string]]::new()

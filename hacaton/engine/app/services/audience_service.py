@@ -22,6 +22,7 @@ from app.models.entities import (
     ChatSettings,
     Incident,
     JoinRequest,
+    new_idempotency_key,
 )
 from app.services.face_control import RiskAssessment
 from app.services.policy_service import bump_policy_version
@@ -131,6 +132,7 @@ async def enqueue_action(
     }
     if attempt_extra:
         attempt.update(attempt_extra)
+    moment = _utc()
     row = ActionExecution(
         org_id=org_id,
         chat_id=chat.id,
@@ -143,6 +145,12 @@ async def enqueue_action(
         attempt=attempt,
         result=dict(PENDING_RESULT),
         ok=False,
+        idempotency_key=new_idempotency_key(),
+        status="pending",
+        attempts=0,
+        max_attempts=5,
+        next_attempt_at=moment,
+        diagnostics={},
     )
     session.add(row)
     await session.flush()

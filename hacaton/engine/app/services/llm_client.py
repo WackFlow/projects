@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -14,6 +15,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from app.cache.base import Cache
+from app.core.circuit_breaker import get_circuit_breaker
 from app.pipeline.base import Category
 from app.pipeline.links import UnsafeUrlError, assert_safe_outbound_url
 from app.pipeline.normalize import mask_pii, normalize_text
@@ -24,6 +26,17 @@ logger = logging.getLogger(__name__)
 CATEGORY_CODES = {c.value for c in Category}
 CACHE_TTL_SECONDS = 3600
 COUNTER_TTL_SECONDS = 90000
+LLM_BREAKER_FAILURE_THRESHOLD = 5
+LLM_BREAKER_RECOVERY_SECONDS = 30.0
+
+
+def llm_breaker_key(config: LLMConfig) -> str:
+    """Имя breaker'а для провайдера/эндпоинта LLM."""
+    provider = str(config.provider or "default").strip().lower()
+    target = hashlib.sha256(
+        f"{provider}|{str(config.base_url or '').rstrip('/')}".encode()
+    ).hexdigest()[:16]
+    return f"llm:{provider}:{target}"
 
 
 class JudgeDecision(BaseModel):
@@ -211,6 +224,19 @@ async def judge_message_detailed(
     except UnsafeUrlError as exc:
         return JudgeAttempt(status="unsafe_url", error=str(exc), latency_ms=elapsed())
 
+    breaker = get_circuit_breaker(
+        llm_breaker_key(config),
+        failure_threshold=LLM_BREAKER_FAILURE_THRESHOLD,
+        recovery_timeout=LLM_BREAKER_RECOVERY_SECONDS,
+    )
+    if not breaker.allow_request():
+        return JudgeAttempt(
+            status="circuit_open",
+            called=False,
+            error="circuit breaker open",
+            latency_ms=elapsed(),
+        )
+
     user_content = _build_user_content(text, rules_text, context or [])
     payload = {
         "model": config.model,
@@ -232,8 +258,10 @@ async def judge_message_detailed(
             response.raise_for_status()
             data = response.json()
     except httpx.TimeoutException:
+        breaker.record_failure()
         return JudgeAttempt(status="timeout", called=True, error="timeout", latency_ms=elapsed())
     except httpx.HTTPStatusError as exc:
+        breaker.record_failure()
         status_code = exc.response.status_code if exc.response is not None else "error"
         return JudgeAttempt(
             status="http_error",
@@ -242,6 +270,7 @@ async def judge_message_detailed(
             latency_ms=elapsed(),
         )
     except httpx.HTTPError as exc:
+        breaker.record_failure()
         return JudgeAttempt(
             status="http_error",
             called=True,
@@ -249,13 +278,18 @@ async def judge_message_detailed(
             latency_ms=elapsed(),
         )
     except (ValueError, TypeError):
+        breaker.record_failure()
         return JudgeAttempt(
             status="invalid_json",
             called=True,
             error="invalid response json",
             latency_ms=elapsed(),
         )
+    except asyncio.CancelledError:
+        breaker.record_failure()
+        raise
     except Exception as exc:
+        breaker.record_failure()
         return JudgeAttempt(
             status="error",
             called=True,
@@ -270,6 +304,7 @@ async def judge_message_detailed(
             content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
         content_str = str(content)
     except (KeyError, IndexError, TypeError):
+        breaker.record_failure()
         return JudgeAttempt(
             status="invalid_json",
             called=True,
@@ -280,6 +315,7 @@ async def judge_message_detailed(
     try:
         parsed = json.loads(content_str)
     except (ValueError, TypeError):
+        breaker.record_failure()
         return JudgeAttempt(
             status="invalid_json",
             called=True,
@@ -290,6 +326,7 @@ async def judge_message_detailed(
     try:
         decision = JudgeDecision.model_validate(parsed)
     except ValidationError:
+        breaker.record_failure()
         return JudgeAttempt(
             status="validation_error",
             called=True,
@@ -298,6 +335,7 @@ async def judge_message_detailed(
         )
     if decision.category not in CATEGORY_CODES:
         decision.category = "RULES"
+    breaker.record_success()
 
     prompt_tokens, completion_tokens = _parse_usage(data, SYSTEM_PROMPT + user_content, content_str)
     cost_micros = round(

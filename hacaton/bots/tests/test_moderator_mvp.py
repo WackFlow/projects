@@ -932,7 +932,10 @@ async def test_edit_dedup_end_to_end_through_real_fastapi_engine(
     os.environ.setdefault("INTERNAL_SERVICE_TOKEN", "dev-internal-token-change-me")
     default_db = "postgresql+asyncpg://postgres@localhost:5432/chat_shield_test"
     test_url = os.environ.get("TEST_DATABASE_URL") or default_db
-    os.environ.setdefault("DATABASE_URL", test_url)
+    test_db_name = test_url.rsplit("/", 1)[-1].split("?", 1)[0]
+    if not (test_db_name.endswith("_test") or "_verify" in test_db_name):
+        raise RuntimeError(f"Unsafe test database name for verification: {test_db_name!r}")
+    os.environ["DATABASE_URL"] = test_url
 
     from app.cache.base import MemoryCache, set_cache
     from app.config import get_settings

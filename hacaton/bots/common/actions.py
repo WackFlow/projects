@@ -17,6 +17,7 @@ class ActionResult:
     detail: str = ""
     error_type: str = ""
     error_code: int | None = None
+    retry_after_seconds: float | None = None
 
 
 METHODS: dict[str, str] = {
@@ -52,6 +53,7 @@ async def execute_actions(
     *,
     chat_id: str | int | None = None,
     callback_id: str | None = None,
+    idempotency_key: str | None = None,
 ) -> list[ActionResult]:
     results: list[ActionResult] = []
     for raw in actions or []:
@@ -61,6 +63,8 @@ async def execute_actions(
         params = dict(action.get("params") or {})
         if callback_id and action_type == "answer_callback":
             params["callback_id"] = callback_id
+        if idempotency_key and "idempotency_key" not in params:
+            params["idempotency_key"] = idempotency_key
         if not method_name:
             results.append(ActionResult(action_type, False, "неизвестное действие"))
             continue
@@ -122,6 +126,7 @@ async def execute_actions(
             if isinstance(outcome, ActionResult):
                 results.append(outcome)
             elif outcome is False or (isinstance(outcome, dict) and outcome.get("ok") is False):
+                retry_after: float | None = None
                 if isinstance(outcome, dict):
                     detail = str(outcome.get("detail", "") or "не выполнено")
                     error_type = str(outcome.get("error_type", "") or "")
@@ -131,6 +136,11 @@ async def execute_actions(
                         error_code = int(raw_code) if raw_code is not None else None
                     except (TypeError, ValueError):
                         error_code = None
+                    raw_retry = outcome.get("retry_after_seconds", outcome.get("retry_after"))
+                    try:
+                        retry_after = float(raw_retry) if raw_retry is not None else None
+                    except (TypeError, ValueError):
+                        retry_after = None
                 else:
                     detail = "не выполнено"
                     error_type = ""
@@ -142,6 +152,7 @@ async def execute_actions(
                         detail,
                         error_type=error_type,
                         error_code=error_code,
+                        retry_after_seconds=retry_after,
                     )
                 )
             elif isinstance(outcome, dict) and outcome.get("ok") is True:
@@ -156,5 +167,17 @@ async def execute_actions(
                 results.append(ActionResult(action_type, True))
         except Exception as exc:
             logger.warning("Ошибка исполнения действия %s: %s", action_type, exc)
-            results.append(ActionResult(action_type, False, str(exc)))
+            raw_retry = getattr(exc, "retry_after", None)
+            try:
+                retry_after = float(raw_retry) if raw_retry is not None else None
+            except (TypeError, ValueError):
+                retry_after = None
+            results.append(
+                ActionResult(
+                    action_type,
+                    False,
+                    str(exc),
+                    retry_after_seconds=retry_after,
+                )
+            )
     return results

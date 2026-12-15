@@ -10,21 +10,44 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-os.environ.setdefault(
-    "DATABASE_URL", "postgresql+asyncpg://postgres@localhost:5432/chat_shield_test"
-)
+# Verification isolation: set before importing app.* so no .env/credentials are loaded.
+os.environ["HACATON_VERIFICATION"] = "1"
+for _secret_env in (
+    "LLM_API_KEY",
+    "TELEGRAM_MODERATOR_BOT_TOKEN",
+    "TELEGRAM_CONFIG_BOT_TOKEN",
+    "TELEGRAM_SUPPORT_BOT_TOKEN",
+    "VK_GROUP_TOKEN",
+    "MAX_BOT_TOKEN",
+    "JWT_SECRET",
+):
+    os.environ[_secret_env] = ""
+
 os.environ.setdefault("INTERNAL_SERVICE_TOKEN", "dev-internal-token-change-me")
-os.environ["TELEGRAM_CONFIG_BOT_TOKEN"] = ""
+_DEFAULT_TEST_DB = "postgresql+asyncpg://postgres@localhost:5432/chat_shield_test"
+_TEST_DB_RAW = os.environ.get("TEST_DATABASE_URL") or _DEFAULT_TEST_DB
+os.environ["TEST_DATABASE_URL"] = _TEST_DB_RAW
+os.environ["DATABASE_URL"] = _TEST_DB_RAW
 
-from app.cache.base import MemoryCache, set_cache
-from app.config import get_settings
-from app.db import get_session_factory, normalize_db_url, set_engine_for_tests
-from app.main import create_app
-from app.models.entities import Base, Organization
+from app.cache.base import MemoryCache, set_cache  # noqa: E402
+from app.config import get_settings  # noqa: E402
+from app.db import get_session_factory, normalize_db_url, set_engine_for_tests  # noqa: E402
+from app.main import create_app  # noqa: E402
+from app.models.entities import Base, Organization  # noqa: E402
 
-TEST_DB = normalize_db_url(
-    os.getenv("TEST_DATABASE_URL", "postgresql+asyncpg://postgres@localhost:5432/chat_shield_test")
-)
+
+def _assert_disposable_test_db(url: str) -> str:
+    normalized = normalize_db_url(url)
+    db_name = normalized.rsplit("/", 1)[-1].split("?", 1)[0]
+    if not (db_name.endswith("_test") or "_verify" in db_name):
+        raise RuntimeError(
+            f"Unsafe test database name for verification: {db_name!r}; "
+            "expected a *_test or *_verify database"
+        )
+    return normalized
+
+
+TEST_DB = _assert_disposable_test_db(_TEST_DB_RAW)
 INTERNAL_HEADERS = {
     "X-Internal-Token": os.getenv("INTERNAL_SERVICE_TOKEN", "dev-internal-token-change-me")
 }

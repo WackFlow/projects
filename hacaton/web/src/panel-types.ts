@@ -538,7 +538,64 @@ export interface SuperadminTicket {
   answered_at: string | null;
 }
 
+export interface OutboxPlatformSummary {
+  pending: number;
+  in_progress: number;
+  completed: number;
+  dead: number;
+  queue_depth: number;
+  oldest_age_seconds: number | null;
+  oldest_created_at: string | null;
+}
+
+export interface OutboxSummary {
+  now: string;
+  org_id: number | null;
+  pending: number;
+  in_progress: number;
+  completed: number;
+  dead: number;
+  queue_depth: number;
+  oldest_age_seconds: number | null;
+  oldest_created_at: string | null;
+  platforms: Record<string, OutboxPlatformSummary>;
+}
+
+export interface OutboxDeadItem {
+  id: number;
+  org_id: number;
+  chat_id: string;
+  chat_db_id: number;
+  platform: string;
+  message_id: string | null;
+  action_type: string;
+  attempts: number;
+  max_attempts: number;
+  idempotency_key: string;
+  verdict: Record<string, unknown>;
+  attempt: Record<string, unknown>;
+  result: Record<string, unknown>;
+  diagnostics: {
+    dead_reason?: string;
+    last_failure?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  ok: boolean;
+  created_at: string | null;
+  last_attempt_at: string | null;
+  completed_at: string | null;
+  dead_at: string | null;
+  next_attempt_at: string | null;
+}
+
+export interface SuperadminOutboxResponse {
+  summary: OutboxSummary;
+  dead: OutboxDeadItem[];
+  dead_total: number;
+}
+
 export interface SuperadminOverview {
+  outbox?: OutboxSummary;
   organizations: { total: number; by_status: Record<string, number>; demo: number };
   users_total: number;
   chats: { total: number; by_platform: Record<string, number> };

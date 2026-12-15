@@ -9,8 +9,15 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(ROOT.parent / ".env")
-load_dotenv(ROOT / ".env")
+
+
+def _verification_mode() -> bool:
+    return os.getenv("HACATON_VERIFICATION", "").strip().lower() in {"1", "true", "yes"}
+
+
+if not _verification_mode():
+    load_dotenv(ROOT.parent / ".env")
+    load_dotenv(ROOT / ".env")
 
 
 def _env(name: str, default: str = "") -> str:

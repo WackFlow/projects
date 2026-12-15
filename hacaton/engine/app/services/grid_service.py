@@ -410,6 +410,8 @@ async def apply_grid_policy(
             attempt={"fields": sorted(clean), "chat_id": chat.external_id},
             result={"ok": True, "applied": True, "policy_version": chat.policy_version},
             ok=True,
+            status="completed",
+            max_attempts=1,
         )
         session.add(execution)
         await session.flush()

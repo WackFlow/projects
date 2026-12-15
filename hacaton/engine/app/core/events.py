@@ -45,6 +45,8 @@ class CallbackInfo(BaseModel):
 
 
 class Event(BaseModel):
+    update_id: str | int | None = None
+    bot_id: str | int | None = None
     type: Literal[
         "message",
         "edit",
