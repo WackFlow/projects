@@ -38,6 +38,24 @@ async def _unique_slug(session: AsyncSession, base: str) -> str:
     return candidate
 
 
+def is_superadmin_telegram(telegram_id: int | None) -> bool:
+    if telegram_id is None:
+        return False
+    return int(telegram_id) in get_settings().superadmin_ids
+
+
+def profile_payload(user: User) -> dict[str, Any]:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "name": user.name,
+        "telegram_id": user.telegram_id,
+        "telegram_username": user.telegram_username,
+        "telegram_verified": user.telegram_id is not None,
+        "is_superadmin": bool(user.is_superadmin),
+    }
+
+
 async def create_session(session: AsyncSession, user_id: int, days: int = 30) -> str:
     token = new_token("sess_")
     session.add(
@@ -96,6 +114,7 @@ async def create_demo_session(
     await session.flush()
     session.add(Membership(org_id=org.id, user_id=user.id, role="owner"))
     await session.flush()
+    user.active_org_id = org.id
     token = await create_session(session, user.id)
     return user, org, token
 
@@ -118,6 +137,7 @@ async def register_email(
     session.add(user)
     await session.flush()
     org = await create_organization(session, user, org_name)
+    user.active_org_id = org.id
     token = await create_session(session, user.id)
     return user, org, token
 
@@ -127,6 +147,8 @@ async def login_email(session: AsyncSession, email: str, password: str) -> tuple
     user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if user is None or not user.password_hash or not verify_password(password, user.password_hash):
         return None
+    if user.telegram_id is not None and is_superadmin_telegram(user.telegram_id):
+        user.is_superadmin = True
     token = await create_session(session, user.id)
     return user, token
 
@@ -165,9 +187,13 @@ async def issue_token(
 
 
 async def consume_token(session: AsyncSession, raw: str, kind: str) -> AuthToken | None:
-    stmt = select(AuthToken).where(
-        AuthToken.token_hash == hash_token(raw.strip()),
-        AuthToken.kind == kind,
+    stmt = (
+        select(AuthToken)
+        .where(
+            AuthToken.token_hash == hash_token(raw.strip()),
+            AuthToken.kind == kind,
+        )
+        .with_for_update()
     )
     row = (await session.execute(stmt)).scalar_one_or_none()
     if row is None or row.used_at is not None or row.expires_at <= datetime.now(UTC):
@@ -188,19 +214,22 @@ async def ensure_telegram_user(
     user = (
         await session.execute(select(User).where(User.telegram_id == telegram_id))
     ).scalar_one_or_none()
+    normalized_username = username.lstrip("@") if username else None
     if user is None:
         user = User(
             telegram_id=telegram_id,
-            telegram_username=username,
-            name=name or username or f"Telegram {telegram_id}",
+            telegram_username=normalized_username,
+            name=name or normalized_username or f"Telegram {telegram_id}",
         )
         session.add(user)
         await session.flush()
     else:
-        if username:
-            user.telegram_username = username
+        if normalized_username:
+            user.telegram_username = normalized_username
         if name:
             user.name = name
+    if is_superadmin_telegram(telegram_id):
+        user.is_superadmin = True
     membership = (
         (await session.execute(select(Membership).where(Membership.user_id == user.id)))
         .scalars()
@@ -210,6 +239,7 @@ async def ensure_telegram_user(
         org = await create_organization(
             session, user, org_name or f"Организация {name or username or telegram_id}"
         )
+        user.active_org_id = org.id
         membership = (
             await session.execute(
                 select(Membership).where(Membership.user_id == user.id, Membership.org_id == org.id)
@@ -218,10 +248,25 @@ async def ensure_telegram_user(
     else:
         org = await session.get(Organization, membership.org_id)
         assert org is not None
+        if user.active_org_id is None:
+            user.active_org_id = org.id
     return user, org, membership
 
 
 async def user_primary_org(session: AsyncSession, user: User) -> tuple[Organization | None, str]:
+    if user.active_org_id is not None:
+        active = (
+            await session.execute(
+                select(Membership).where(
+                    Membership.user_id == user.id,
+                    Membership.org_id == user.active_org_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if active is not None:
+            org = await session.get(Organization, active.org_id)
+            if org is not None:
+                return org, active.role
     stmt = select(Membership).where(Membership.user_id == user.id).order_by(Membership.id.asc())
     membership = (await session.execute(stmt)).scalars().first()
     if membership is None:

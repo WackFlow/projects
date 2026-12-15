@@ -1,266 +1,131 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Link } from "react-router-dom";
-import { fetchPublicConfig, type PublicConfig } from "../api";
+import { BrandMark } from "../components/BrandMark";
+import { Shell } from "../components/Shell";
+import { useBrandLinks } from "../useBrand";
 
 const PIPELINE = [
   {
     code: "L0",
-    title: "Pre-flight",
-    desc: "Белый список, иммунитет, dedup, rate/flood, чёрные списки и детектор рейда. Большинство сообщений закрывается без вызовов LLM.",
+    title: "Тихий pre-flight",
+    desc: "Нормализация, дедупликация, белые списки и анти-рейд. Простые случаи закрываются сразу, без обращения к модели.",
   },
   {
     code: "L1",
-    title: "Правила и морфология",
-    desc: "Нормализация обфускации, правила YAML на леммах pymorphy3, анализ ссылок: двойники брендов, сокращатели, punycode, инвайты, RDAP.",
+    title: "Правила, морфология и ссылки",
+    desc: "Обфускация, defang, гомоглифы, правила YAML на леммах, домены-двойники, punycode и сокращатели. Ссылки проверяются по метаданным, без перехода из внутренней сети.",
   },
   {
     code: "L2",
-    title: "LLM-судья",
-    desc: "Только пограничная зона или текстовые правила чата. Строгий JSON, маскирование ПДн, кеш и откат на L1 при недоступности.",
+    title: "LLM-судья в пограничной зоне",
+    desc: "Подключается только там, где правил недостаточно, или для текстовых правил чата. Персональные данные маскируются, ответ строгий JSON, при сбое — ручная проверка.",
   },
   {
     code: "DECIDE",
-    title: "Решение и действия",
-    desc: "Пороги чата, режимы off/review/auto, матрица варн → мут → бан, инцидент с трассировкой, вебхук с HMAC-SHA256.",
+    title: "Вердикт и бережное действие",
+    desc: "Пороги чата и режим off / review / auto. В Playground решение не исполняет санкции, а в ботах — передаёт действие Модератору и фиксирует журнал исполнения.",
   },
 ];
 
 const CATEGORIES = [
   {
     title: "Фишинг и опасные ссылки",
-    desc: "Двойники Госуслуг и банков, сокращатели, punycode, кража Telegram-аккаунта, «проголосуй за меня».",
+    desc: "Двойники Госуслуг и банков, defang, punycode, кража кода из СМС, «проголосуй за меня».",
   },
   {
     title: "Вербовка",
-    desc: "Диверсии, поджоги, закладки, оружие, силовые акции и призывы писать в личку за «лёгкие деньги».",
+    desc: "Тайники, кураторы, закладки, «лёгкая подработка» и требования секретности.",
   },
   {
-    title: "Дропы и мошенничество",
-    desc: "Карты за деньги, обнал, iCloud-лок, инвестиционные схемы, фейковые вакансии и займы.",
+    title: "Мошенничество и дропы",
+    desc: "Карты за вознаграждение, обнал, iCloud-лок, фейковые вакансии и инвестиционные схемы.",
   },
   {
-    title: "Рейды, спам, накрутка",
-    desc: "Всплеск вступлений, одинаковые сообщения с разных аккаунтов, казино, накрутка подписчиков.",
-  },
-  {
-    title: "Правила чата",
-    desc: "Владелец пишет правила обычным текстом — LLM-судья и стоп-слова применяют их к сообщениям.",
+    title: "Спам и рейды",
+    desc: "Всплеск вступлений, одинаковые сообщения, накрутка, казино и реклама без меры.",
   },
   {
     title: "Токсичность и доксинг",
-    desc: "Оскорбления, угрозы, травля, доксинг и публикация личных данных.",
+    desc: "Оскорбления, угрозы, травля, публикация личных данных и координация давления.",
   },
 ];
 
 const COMMANDS = [
-  {
-    title: "Наказания",
-    items:
-      "warn, unwarn, mute, dmute, mute_media/inline/invite/polls, ban, pban, unban, kick, warnlist, banlist",
-  },
-  {
-    title: "Анти-рейд и чистка",
-    items:
-      "kickall, kickalloff, kickallnew, ro, rooff, unmuteall, unbanall, purge, purge_user, автокик",
-  },
-  {
-    title: "Списки и права",
-    items: "addwl, delwl, un, botaddadmin, botdeladmin, reload_admins, filter_stop_word",
-  },
-  {
-    title: "Чат и журнал",
-    items:
-      "rules, welcome, pin, unpin, msg, on/off, report, setlog, testlog, status, stats, topmsg",
-  },
-  {
-    title: "Сетка чатов",
-    items: "gban, gunban, gmute, gunmute, gkick, gmsg, gpin",
-  },
-  {
-    title: "Служебные",
-    items: "ping, id, chat, help, check, mode, threshold",
-  },
+  ["/link", "привязать чат по одноразовому коду"],
+  ["/check", "проверить текст без санкций"],
+  ["/mode", "переключить режим off / review / auto"],
+  ["/threshold", "задать пороги review и block"],
+  ["/warn", "предупредить участника"],
+  ["/mute", "ограничить отправку сообщений"],
+  ["/ban", "заблокировать участника"],
+  ["/kick", "исключить участника из чата"],
+  ["/stats", "посмотреть статистику чата"],
+  ["/rules", "показать или изменить правила"],
 ];
 
 export function Landing() {
-  const [config, setConfig] = useState<PublicConfig | null>(null);
+  const links = useBrandLinks();
 
   useEffect(() => {
-    fetchPublicConfig().then(setConfig);
-  }, []);
-
-  useEffect(() => {
-    if (config?.brand_name) {
-      document.title = `${config.brand_name} — защита чатов`;
-    }
-  }, [config]);
-
-  const brand = config?.brand_name ?? "ChatShield";
-  const moderator = config?.moderator_bot_username;
-  const configBot = config?.config_bot_username;
-  const support = config?.support_bot_username;
+    document.title = `${links.brandName} — модерация чатов и защита от мошенничества`;
+  }, [links.brandName]);
 
   return (
-    <>
-      <header className="container topbar">
-        <Link to="/" className="brand">
-          <span className="brand-mark" />
-          {brand}
-        </Link>
-        <nav className="nav">
-          <a href="#how">Как работает</a>
-          <a href="#commands">Команды</a>
-          <a href="#api">API</a>
-          <Link to="/playground">Playground</Link>
-          <Link to="/panel" className="btn btn-ghost btn-small">
-            Панель
-          </Link>
-        </nav>
-      </header>
-
+    <Shell>
       <main>
         <section className="hero">
           <div className="cloud cloud-1" />
           <div className="cloud cloud-2" />
           <div className="cloud cloud-3" />
-          <div className="container">
-            <span className="eyebrow">ИИ-модерация чатов · Калининград 2026</span>
-            <h1>
-              Спокойствие чата. <em>Под защитой.</em>
-            </h1>
-            <p className="hero-lead">
-              {brand} подключает ваш чат в Telegram, VK или Max за пару минут и берёт на себя
-              фишинг, вербовку, дропов, рейды, спам, токсичность и ваши собственные правила —
-              обычным текстом.
-            </p>
-            <div className="hero-actions">
-              <Link to="/playground" className="btn btn-primary">
-                Проверить сообщение
-              </Link>
-              {configBot ? (
+          <div className="container hero-grid">
+            <div>
+              <span className="eyebrow">Модерация чатов · L0–L2 · прозрачно</span>
+              <h1>
+                Спокойный контур для <em>живых</em> сообществ
+              </h1>
+              <p className="hero-lead">
+                {links.brandName} отделяет шум от реальных угроз: фишинг, вербовку, мошенничество,
+                рейды и токсичность. Правила работают быстро, LLM-судья включается только там, где
+                действительно нужен, а каждое решение объяснимо.
+              </p>
+              <div className="hero-actions">
+                <Link to="/playground" className="btn btn-accent">
+                  Открыть Playground
+                </Link>
+                <Link to="/panel" className="btn btn-ghost">
+                  Войти в панель
+                </Link>
                 <a
-                  href={`https://t.me/${configBot}`}
-                  className="btn btn-accent"
+                  href={links.moderatorBot.url}
                   target="_blank"
                   rel="noreferrer"
+                  className="btn btn-quiet"
                 >
-                  Подключить чат в Telegram
+                  Подключить @{links.moderatorBot.username}
                 </a>
-              ) : (
-                <Link to="/panel" className="btn btn-accent">
-                  Открыть панель
-                </Link>
-              )}
-              <a href="#api" className="btn btn-ghost">
-                REST API для своих ботов
-              </a>
-            </div>
-
-            <div className="hero-stage">
-              <div className="glass-card">
-                <div className="trace-list">
-                  <span className="trace-pill">новые и отредактированные сообщения</span>
-                  <span className="trace-pill">кеш 48 ч</span>
-                  <span className="trace-pill">ПДн маскируются</span>
-                </div>
-                <div className="pipeline-steps">
-                  {PIPELINE.map((step) => (
-                    <div className="pipeline-step" key={step.code}>
-                      <div className="step-code">{step.code}</div>
-                      <div>
-                        <div className="step-title">{step.title}</div>
-                        <div className="step-desc">{step.desc}</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
               </div>
-              <div className="glass-card">
-                <div className="muted" style={{ fontSize: 13 }}>
-                  Пример вердикта L1
-                </div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    margin: "16px 0",
-                  }}
-                >
-                  <span className="verdict-badge verdict-block">block</span>
-                  <span className="score-ring">92</span>
-                </div>
-                <div style={{ fontWeight: 600 }}>Домен-двойник бренда «gosuslugi»</div>
-                <p className="muted" style={{ fontSize: 13 }}>
-                  «Ваш аккаунт Госуслуг заблокирован, подтвердите данные на gosuslugi-pay.ru» —
-                  ссылка на неофициальный домен, фишинг.
-                </p>
-                <div className="trace-list">
-                  <span className="trace-pill">L1 · правила</span>
-                  <span className="trace-pill">L1 · ссылки</span>
-                  <span className="trace-pill">LLM не вызывался</span>
-                </div>
-                <p className="muted" style={{ fontSize: 13, marginBottom: 0 }}>
-                  Слои L0 и L1 закрывают большинство сообщений и экономят токены LLM.
-                </p>
-              </div>
-            </div>
-
-            <div className="stat-strip">
-              <div className="stat-mini">
-                <strong>3</strong>
-                <span>layers: L0, L1, L2</span>
-              </div>
-              <div className="stat-mini">
-                <strong>6</strong>
-                <span>категорий нарушений</span>
-              </div>
-              <div className="stat-mini">
-                <strong>60+</strong>
-                <span>команд модерации</span>
-              </div>
-              <div className="stat-mini">
-                <strong>48 ч</strong>
-                <span>TTL кеша сообщений</span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section className="section" id="features">
-          <div className="container">
-            <div className="section-head">
-              <h2>Один продукт — три задачи кейса</h2>
-              <p>
-                ИИ-модератор, детектор угроз с анализатором ссылок и портал с фильтрами в одном
-                ядре.
+              <p className="hero-note">
+                Telegram-вход через @{links.configBot.username}, без встроенного Login Widget.
+                Демо-режим изолирован и не трогает реальные чаты.
               </p>
             </div>
-            <div className="grid-3">
-              <article className="feature-card">
-                <span className="chip">Анти-вербовщик</span>
-                <h3>ИИ-модератор</h3>
-                <p>
-                  Читает сообщения и правки, понимает перефразировки через морфологию и LLM-судью,
-                  удаляет нарушения в auto-режиме или отправляет на ревью с кнопками.
-                </p>
-              </article>
-              <article className="feature-card">
-                <span className="chip">Ссылки и угрозы</span>
-                <h3>Детектор угроз</h3>
-                <p>
-                  Чёрные и белые списки, двойники брендов по расстоянию, сокращатели с раскрытием
-                  редиректов, punycode, омоглифы, инвайты и возраст домена по RDAP.
-                </p>
-              </article>
-              <article className="feature-card">
-                <span className="chip">Портал</span>
-                <h3>Панель и API</h3>
-                <p>
-                  Инциденты с трассировкой, статистика и экономия токенов, API-ключи, вебхуки с
-                  HMAC, настройка LLM, аудит, апелляции и суперадминка платформы.
-                </p>
-              </article>
+
+            <div className="hero-card">
+              <div className="hero-card-head">
+                <span className="hero-card-title">Путь одного сообщения</span>
+                <BrandMark size="lg" decorative />
+              </div>
+              <div className="hero-pipeline">
+                {PIPELINE.map((item) => (
+                  <div className="hero-step" key={item.code}>
+                    <span className="hero-step-code">{item.code}</span>
+                    <div>
+                      <strong>{item.title}</strong>
+                      <span>{item.desc}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         </section>
@@ -268,17 +133,48 @@ export function Landing() {
         <section className="section" id="how">
           <div className="container">
             <div className="section-head">
-              <h2>Что ловим</h2>
+              <div>
+                <span className="eyebrow">Как это устроено</span>
+                <h2>Четыре такта вместо чёрного ящика</h2>
+              </div>
               <p>
-                Проверяются новые сообщения и отредактированные. Каждое решение сохраняется с
-                трассировкой слоёв.
+                Playground показывает каждый такт: что сработало, что было пропущено и почему. Точно
+                так же решения принимает Модератор в чатах.
+              </p>
+            </div>
+            <div className="editorial-list">
+              {PIPELINE.map((item, index) => (
+                <div className="editorial-item" key={item.code}>
+                  <span className="editorial-index">{String(index + 1).padStart(2, "0")}</span>
+                  <div>
+                    <h3>
+                      {item.code} · {item.title}
+                    </h3>
+                    <p>{item.desc}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="section" id="categories">
+          <div className="container">
+            <div className="section-head">
+              <div>
+                <span className="eyebrow">Фокус контура</span>
+                <h2>Пять категорий угроз</h2>
+              </div>
+              <p>
+                Дополнительно владелец может описать правила чата обычным текстом — они применяются
+                вместе с основными категориями.
               </p>
             </div>
             <div className="category-grid">
-              {CATEGORIES.map((cat) => (
-                <div className="category-card" key={cat.title}>
-                  <strong>{cat.title}</strong>
-                  <span>{cat.desc}</span>
+              {CATEGORIES.map((category) => (
+                <div className="category-card" key={category.title}>
+                  <strong>{category.title}</strong>
+                  <span>{category.desc}</span>
                 </div>
               ))}
             </div>
@@ -286,131 +182,126 @@ export function Landing() {
         </section>
 
         <section className="section" id="commands">
-          <div className="container">
-            <div className="section-head">
-              <h2>Команды Модератора</h2>
-              <p>
-                Префиксы <code>/</code>, <code>!</code>, <code>.</code> и русские синонимы: «мут»,
-                «бан», «пред». Время — «1h», «2 дня»; цель — ответом, @username или id; «тихо» — без
-                сообщения в чат.
+          <div className="container split-two">
+            <div>
+              <span className="eyebrow">Модератор в Telegram</span>
+              <h2>Ровно 10 команд — без лишнего шума</h2>
+              <p className="muted">
+                Модератор работает как тонкий адаптер: права проверяются в самом Telegram, логика и
+                журнал живут в контуре. Опасные команды доступны только администраторам чата.
               </p>
+              <div className="commands-list">
+                {COMMANDS.map(([command, description]) => (
+                  <div className="command-row" key={command}>
+                    <span className="command-code">{command}</span>
+                    <span>{description}</span>
+                  </div>
+                ))}
+              </div>
             </div>
-            <div className="grid-3">
-              {COMMANDS.map((group) => (
-                <div className="category-card" key={group.title}>
-                  <strong>{group.title}</strong>
-                  <span>{group.items}</span>
+            <div id="privacy">
+              <span className="eyebrow">Приватность по умолчанию</span>
+              <h2>Меньше данных — меньше риска</h2>
+              <div className="privacy-list">
+                <div className="privacy-item">
+                  <span className="mark">01</span>
+                  <div>
+                    <strong>Чистые тексты не попадают в базу</strong>
+                    <p>
+                      Сообщения без нарушений увеличивают только агрегированные счётчики. Архив
+                      переписки не создаётся.
+                    </p>
+                  </div>
                 </div>
-              ))}
+                <div className="privacy-item">
+                  <span className="mark">02</span>
+                  <div>
+                    <strong>Персональные данные маскируются</strong>
+                    <p>
+                      Перед внешней LLM телефоны, карты, почта и другие чувствительные фрагменты
+                      заменяются масками; в промпт уходит минимум контекста.
+                    </p>
+                  </div>
+                </div>
+                <div className="privacy-item">
+                  <span className="mark">03</span>
+                  <div>
+                    <strong>Ссылки не открываются из внутренней сети</strong>
+                    <p>
+                      Контур разбирает домены, punycode, сокращатели и списки по метаданным, не
+                      переходя по опасным адресам.
+                    </p>
+                  </div>
+                </div>
+                <div className="privacy-item">
+                  <span className="mark">04</span>
+                  <div>
+                    <strong>Демо изолировано</strong>
+                    <p>
+                      Демо-организация не подключает реальные чаты, не хранит ключи провайдера и не
+                      расходует платные вызовы без ограничений.
+                    </p>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
 
-        <section className="section" id="bots">
+        <section className="section">
           <div className="container">
-            <div className="section-head">
-              <h2>Подключение в Telegram</h2>
+            <div className="cta-band">
+              <span className="eyebrow">Подключение</span>
+              <h2>Начните с Playground, подключите ботов, когда будете готовы</h2>
               <p>
-                Три бота платформы: Модератор сидит в чатах, Конфигуратор регистрирует организацию и
-                подключает чаты, Поддержка принимает вопросы и апелляции на бан.
+                Проверьте любой текст на реальном движке без санкций. Затем добавьте Модератора в
+                чат, а Конфигуратор поможет связать чат с организацией и войти в панель.
               </p>
-            </div>
-            <div className="glass-card">
               <div className="bot-links">
-                {configBot ? (
-                  <a
-                    className="btn btn-accent"
-                    href={`https://t.me/${configBot}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Конфигуратор
-                  </a>
-                ) : (
-                  <span className="muted">Конфигуратор: укажите TELEGRAM_CONFIG_BOT_USERNAME</span>
-                )}
-                {moderator ? (
-                  <a
-                    className="btn btn-primary"
-                    href={`https://t.me/${moderator}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
+                <a
+                  href={links.moderatorBot.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="bot-card"
+                >
+                  <span className="bot-dot" />
+                  <span>
                     Модератор
-                  </a>
-                ) : (
-                  <span className="muted">Модератор: укажите TELEGRAM_MODERATOR_BOT_USERNAME</span>
-                )}
-                {support ? (
-                  <a
-                    className="btn btn-ghost"
-                    href={`https://t.me/${support}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
+                    <small>@{links.moderatorBot.username}</small>
+                  </span>
+                </a>
+                <a href={links.configBot.url} target="_blank" rel="noreferrer" className="bot-card">
+                  <span className="bot-dot sage" />
+                  <span>
+                    Конфигуратор
+                    <small>@{links.configBot.username}</small>
+                  </span>
+                </a>
+                <a
+                  href={links.supportBot.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="bot-card"
+                >
+                  <span className="bot-dot sage" />
+                  <span>
                     Поддержка
-                  </a>
-                ) : (
-                  <span className="muted">Поддержка: укажите TELEGRAM_SUPPORT_BOT_USERNAME</span>
-                )}
+                    <small>@{links.supportBot.username}</small>
+                  </span>
+                </a>
               </div>
-              <p className="muted" style={{ fontSize: 14, marginBottom: 0 }}>
-                Для Модератора отключите Privacy Mode в @BotFather (/setprivacy → Disable) и выдайте
-                права администратора: удаление сообщений и ограничение участников. Чат подключается
-                deep-link
-                <code> startgroup</code> или командой <code>/link &lt;код&gt;</code>. VK и Max
-                подключаются токеном сообщества/бота в панели — доступные на площадке действия
-                показаны честно.
-              </p>
-            </div>
-          </div>
-        </section>
-
-        <section className="section" id="api">
-          <div className="container">
-            <div className="section-head">
-              <h2>REST API</h2>
-              <p>
-                Публичный API, чтобы подключить что угодно: сайт, форму, собственного бота или
-                ингест.
-              </p>
-            </div>
-            <div className="split-2" style={{ display: "grid", gap: 16 }}>
-              <div className="glass-card">
-                <strong>Проверка текста</strong>
-                <pre className="json">{`curl -X POST /api/v1/check \\
-  -H "Content-Type: application/json" \\
-  -d '{"text": "Ваш аккаунт Госуслуг заблокирован, подтвердите на gosuslugi-pay.ru"}'`}</pre>
-                <p className="muted" style={{ fontSize: 13 }}>
-                  Ответ: verdict, action, score, category, findings, trace слоёв, llm_used,
-                  tokens_saved, latency_ms.
-                </p>
-              </div>
-              <div className="glass-card">
-                <strong>Ингест событий</strong>
-                <pre className="json">{`curl -X POST /api/v1/ingest \\
-  -H "X-API-Key: cs_..." \\
-  -H "Content-Type: application/json" \\
-  -d '{"type":"message","platform":"telegram",
-       "chat":{"external_id":"-1001"},
-       "user":{"id":"42"},
-       "message":{"id":"100","text":"..."}}'`}</pre>
-                <p className="muted" style={{ fontSize: 13 }}>
-                  Подпись вебхуков: <code>X-Signature: sha256=HMAC_SHA256(secret, body)</code>.
-                  API-ключи и вебхуки создаются в панели.
-                </p>
+              <div className="hero-actions">
+                <Link to="/playground" className="btn btn-primary">
+                  Попробовать в Playground
+                </Link>
+                <Link to="/login" className="btn btn-ghost">
+                  Войти или открыть демо
+                </Link>
               </div>
             </div>
           </div>
         </section>
       </main>
-
-      <footer className="container footer">
-        <span>
-          {brand} · ИИ-модерация и защита чатов · {new Date().getFullYear()}
-        </span>
-        <span>Текст всех сообщений не хранится · только инциденты, агрегаты и кеш 48 ч</span>
-      </footer>
-    </>
+    </Shell>
   );
 }

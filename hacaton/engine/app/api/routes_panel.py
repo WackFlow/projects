@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +15,7 @@ from sqlalchemy.orm import selectinload
 from app.api.deps import (
     AuthContext,
     get_auth_context,
+    optional_auth_context,
     require_editor,
     require_org,
     require_superadmin,
@@ -60,6 +61,11 @@ from app.services.settings import (
     set_setting,
 )
 from app.services.stats import audit
+from app.services.telegram_auth import (
+    start_tg_deeplink,
+    tg_deeplink_status,
+    verify_tg_code,
+)
 
 router = APIRouter(prefix="/api/panel")
 
@@ -189,6 +195,108 @@ async def auth_telegram(
     }
 
 
+class TelegramDeeplinkStartRequest(BaseModel):
+    purpose: str = "login"
+
+
+class TelegramDeeplinkStatusRequest(BaseModel):
+    token: str
+
+
+class TelegramCodeVerifyRequest(BaseModel):
+    code: str
+
+
+@router.post("/auth/telegram/deeplink/start")
+async def auth_telegram_deeplink_start(
+    payload: TelegramDeeplinkStartRequest,
+    ctx: AuthContext | None = Depends(optional_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if payload.purpose not in {"login", "link"}:
+        raise HTTPException(status_code=400, detail="purpose: login или link")
+    if payload.purpose == "link" and ctx is None:
+        raise HTTPException(status_code=401, detail="Нужна авторизация")
+    try:
+        raw_token, deep_link, expires_in = await start_tg_deeplink(
+            session,
+            purpose=cast(Any, payload.purpose),
+            target_user_id=ctx.user.id if payload.purpose == "link" and ctx is not None else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await session.commit()
+    return {
+        "token": raw_token,
+        "deep_link": deep_link,
+        "expires_in": expires_in,
+        "status": "pending",
+    }
+
+
+@router.post("/auth/telegram/deeplink/status")
+async def auth_telegram_deeplink_status(
+    payload: TelegramDeeplinkStatusRequest,
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    result = await tg_deeplink_status(session, payload.token)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Токен не найден")
+    if result.get("status") == "confirmed":
+        await session.commit()
+    return result
+
+
+@router.post("/auth/telegram/code")
+async def auth_telegram_code(
+    request: Request,
+    payload: TelegramCodeVerifyRequest,
+    ctx: AuthContext | None = Depends(optional_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    cache = get_cache()
+    client = request.client.host if request.client and request.client.host else "unknown"
+    fail_key = f"tgcode:fail:{client}"
+    attempts_raw = await cache.get(fail_key)
+    try:
+        attempts = int(attempts_raw or 0)
+    except (TypeError, ValueError):
+        attempts = 0
+    if attempts >= 5:
+        raise HTTPException(status_code=429, detail="Слишком много попыток, попробуйте позже")
+    try:
+        result = await verify_tg_code(
+            session,
+            code=payload.code,
+            link_user_id=ctx.user.id if ctx is not None else None,
+        )
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            await cache.incr(fail_key, 600)
+        raise
+    await cache.delete(fail_key)
+    if result["mode"] == "login":
+        org = result.get("org") or {}
+        await audit(
+            session,
+            org_id=org.get("id"),
+            actor_user_id=result["user"]["id"],
+            action="auth.tg_code_login",
+            details={"mode": "login"},
+        )
+        await session.commit()
+        return {"token": result["token"], "user": result["user"], "org": result["org"]}
+    await audit(
+        session,
+        org_id=ctx.org.id if ctx is not None and ctx.org is not None else None,
+        actor_user_id=result["user"]["id"],
+        action="auth.tg_code_link",
+        details={"mode": "link"},
+    )
+    await session.commit()
+    return {"linked": True, "user": result["user"]}
+
+
 @router.post("/auth/panel-link")
 async def auth_panel_link(
     ctx: AuthContext = Depends(get_auth_context), session: AsyncSession = Depends(get_db)
@@ -200,10 +308,10 @@ async def auth_panel_link(
         kind="magic_login",
         user_id=ctx.user.id,
         org_id=ctx.org.id if ctx.org else None,
-        ttl_seconds=900,
+        ttl_seconds=300,
     )
     await session.commit()
-    return {"panel_link": panel_magic_link(get_settings().public_url, token), "expires_in": 900}
+    return {"panel_link": panel_magic_link(get_settings().public_url, token), "expires_in": 300}
 
 
 @router.get("/me")
@@ -225,6 +333,8 @@ async def me(
             "email": ctx.user.email,
             "name": ctx.user.name,
             "telegram_id": ctx.user.telegram_id,
+            "telegram_username": ctx.user.telegram_username,
+            "telegram_verified": ctx.user.telegram_id is not None,
             "is_superadmin": ctx.user.is_superadmin,
         },
         "org": (

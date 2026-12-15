@@ -17,7 +17,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    brand_name: str = "ChatShield"
+    brand_name: str = "EasyContur"
     engine_host: str = "127.0.0.1"
     engine_port: int = 8000
     engine_base_url: str = "http://127.0.0.1:8000"
@@ -38,9 +38,9 @@ class Settings(BaseSettings):
     telegram_moderator_bot_token: str = ""
     telegram_config_bot_token: str = ""
     telegram_support_bot_token: str = ""
-    telegram_moderator_bot_username: str = ""
-    telegram_config_bot_username: str = ""
-    telegram_support_bot_username: str = ""
+    telegram_moderator_bot_username: str = "EasyConturMod_bot"
+    telegram_config_bot_username: str = "EasyContur_app"
+    telegram_support_bot_username: str = "EasyConturHelp_bot"
     bots_dry_run: bool = False
     vk_group_token: str = ""
     vk_group_id: str = ""

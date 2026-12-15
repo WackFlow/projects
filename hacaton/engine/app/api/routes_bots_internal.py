@@ -18,11 +18,13 @@ from app.models.entities import (
     Chat,
     ChatDailyStat,
     Incident,
+    Membership,
     Organization,
     Ticket,
     User,
 )
 from app.services.auth_service import (
+    create_organization,
     ensure_telegram_user,
     issue_token,
     panel_magic_link,
@@ -32,6 +34,11 @@ from app.services.event_service import ensure_settings, load_chat
 from app.services.policy_service import bump_policy_version
 from app.services.settings import get_brand_name, is_approval_required
 from app.services.stats import audit, today_str
+from app.services.telegram_auth import (
+    confirm_tg_deeplink,
+    issue_tg_code,
+    org_public_payload,
+)
 
 router = APIRouter(prefix="/internal", dependencies=[Depends(require_internal)])
 
@@ -54,29 +61,81 @@ class ChatSettingsUpdate(BaseModel):
     response_language: str | None = None
 
 
+async def _organizations_payload(session: AsyncSession, user: User) -> dict[str, Any]:
+    rows = list(
+        (
+            await session.execute(
+                select(Membership, Organization)
+                .join(Organization, Organization.id == Membership.org_id)
+                .where(Membership.user_id == user.id)
+                .order_by(Membership.id.asc())
+            )
+        ).all()
+    )
+    primary_org, _role = await user_primary_org(session, user)
+    active_org_id = primary_org.id if primary_org is not None else None
+    organizations = []
+    for membership, org in rows:
+        organizations.append(
+            {
+                "id": org.id,
+                "name": org.name,
+                "slug": org.slug,
+                "status": org.status,
+                "role": membership.role,
+                "is_demo": bool(org.is_demo),
+                "is_active": org.id == active_org_id,
+            }
+        )
+    return {"active_org_id": active_org_id, "organizations": organizations}
+
+
+async def _find_tg_user(session: AsyncSession, telegram_id: int) -> User:
+    user = (
+        await session.execute(select(User).where(User.telegram_id == telegram_id))
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="Пользователь не зарегистрирован")
+    return user
+
+
 @router.post("/config/start")
 async def config_start(
     payload: TgUserRequest, session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
-    user, org, membership = await ensure_telegram_user(
+    user, org, _membership = await ensure_telegram_user(
         session,
         telegram_id=payload.telegram_id,
         username=payload.username,
         name=payload.name,
     )
+    primary_org, role = await user_primary_org(session, user)
+    if primary_org is not None:
+        org = primary_org
     token = await issue_token(
-        session, kind="magic_login", user_id=user.id, org_id=org.id, ttl_seconds=900
+        session, kind="magic_login", user_id=user.id, org_id=org.id, ttl_seconds=300
     )
     settings = get_settings()
+    orgs_payload = await _organizations_payload(session, user)
     await session.commit()
     return {
         "user_id": user.id,
-        "org": {"id": org.id, "name": org.name, "status": org.status},
-        "role": membership.role,
+        "org": {
+            "id": org.id,
+            "name": org.name,
+            "slug": org.slug,
+            "status": org.status,
+            "is_demo": bool(org.is_demo),
+        },
+        "role": role,
         "brand": await get_brand_name(session),
         "approval_required": await is_approval_required(session),
+        "is_superadmin": bool(user.is_superadmin),
+        "organizations": orgs_payload["organizations"],
+        "active_org_id": orgs_payload["active_org_id"],
         "panel_link": panel_magic_link(settings.public_url, token),
         "panel_url": settings.public_url,
+        "expires_in": 300,
     }
 
 
@@ -106,6 +165,7 @@ async def config_me(
         "chats_count": chats_count,
         "brand": await get_brand_name(session),
         "approval_required": await is_approval_required(session),
+        "is_superadmin": bool(user.is_superadmin),
     }
 
 
@@ -124,10 +184,136 @@ async def config_magic_link(
         kind="magic_login",
         user_id=user.id,
         org_id=org.id if org else None,
-        ttl_seconds=900,
+        ttl_seconds=300,
     )
     await session.commit()
-    return {"panel_link": panel_magic_link(get_settings().public_url, token), "expires_in": 900}
+    return {"panel_link": panel_magic_link(get_settings().public_url, token), "expires_in": 300}
+
+
+class ConfirmDeeplinkRequest(BaseModel):
+    auth_token: str
+    telegram_id: int
+    username: str | None = None
+    name: str | None = None
+
+
+@router.post("/auth/deeplink/confirm")
+async def auth_conf_deeplink(
+    payload: ConfirmDeeplinkRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    result = await confirm_tg_deeplink(
+        session,
+        auth_token=payload.auth_token,
+        telegram_id=payload.telegram_id,
+        username=payload.username,
+        name=payload.name,
+    )
+    user_id = result["user"]["id"]
+    user = await session.get(User, user_id)
+    org, _role = await user_primary_org(session, user) if user is not None else (None, "viewer")
+    await audit(
+        session,
+        org_id=org.id if org is not None else None,
+        actor_user_id=user_id,
+        actor_type="telegram_config_bot",
+        action="auth.tg_deeplink_confirm",
+        details={"purpose": result["purpose"]},
+    )
+    await session.commit()
+    return result
+
+
+@router.post("/auth/code/issue")
+async def auth_code_issue(
+    payload: TgUserRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    code, expires_in = await issue_tg_code(
+        session,
+        telegram_id=payload.telegram_id,
+        username=payload.username,
+        name=payload.name,
+    )
+    await session.commit()
+    return {"code": code, "expires_in": expires_in}
+
+
+class OrgTelegramRequest(BaseModel):
+    telegram_id: int
+
+
+class OrgCreateRequest(BaseModel):
+    telegram_id: int
+    name: str
+
+
+class OrgSelectRequest(BaseModel):
+    telegram_id: int
+    org_id: int
+
+
+@router.post("/config/organizations")
+async def config_organizations(
+    payload: OrgTelegramRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    user = await _find_tg_user(session, payload.telegram_id)
+    return await _organizations_payload(session, user)
+
+
+@router.post("/config/organizations/create")
+async def config_organizations_create(
+    payload: OrgCreateRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    name = payload.name.strip()
+    if not 1 <= len(name) <= 100:
+        raise HTTPException(status_code=400, detail="Название организации: 1..100 символов")
+    user = await _find_tg_user(session, payload.telegram_id)
+    org = await create_organization(session, user, name)
+    user.active_org_id = org.id
+    await session.flush()
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=user.id,
+        actor_type="telegram_config_bot",
+        action="config.org_create",
+        details={"org_id": org.id},
+    )
+    result = await _organizations_payload(session, user)
+    await session.commit()
+    return {**result, "org": org_public_payload(org)}
+
+
+@router.post("/config/organizations/select")
+async def config_organizations_select(
+    payload: OrgSelectRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    user = await _find_tg_user(session, payload.telegram_id)
+    membership = (
+        await session.execute(
+            select(Membership).where(
+                Membership.user_id == user.id,
+                Membership.org_id == payload.org_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if membership is None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    org = await session.get(Organization, payload.org_id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    user.active_org_id = org.id
+    await session.flush()
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=user.id,
+        actor_type="telegram_config_bot",
+        action="config.org_select",
+        details={"org_id": org.id},
+    )
+    result = await _organizations_payload(session, user)
+    await session.commit()
+    return {**result, "org": org_public_payload(org)}
 
 
 class ChatLinkCodeRequest(BaseModel):

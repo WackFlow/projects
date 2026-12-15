@@ -108,6 +108,27 @@ async def get_auth_context(
     return AuthContext(user=user, org=org, role=role)
 
 
+async def optional_auth_context(
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+) -> AuthContext | None:
+    header = request.headers.get("Authorization")
+    if not header:
+        return None
+    if not header.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Сессия недействительна"
+        )
+    token = header[7:].strip()
+    user = await get_user_by_session(session, token)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Сессия недействительна"
+        )
+    org, role = await user_primary_org(session, user)
+    return AuthContext(user=user, org=org, role=role)
+
+
 async def require_editor(ctx: AuthContext = Depends(get_auth_context)) -> AuthContext:
     if ctx.role == "viewer" and not ctx.user.is_superadmin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")

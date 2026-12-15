@@ -17,6 +17,24 @@ def _env(name: str, default: str = "") -> str:
     return os.getenv(name, default).strip()
 
 
+def parse_superadmin_ids(raw: str | None) -> tuple[int, ...]:
+    """Парсит SUPERADMIN_TELEGRAM_IDS (id через запятую) в кортеж целых."""
+    if not raw:
+        return ()
+    result: list[int] = []
+    for chunk in raw.split(","):
+        value = chunk.strip()
+        if not value:
+            continue
+        try:
+            parsed = int(value)
+        except ValueError:
+            continue
+        if parsed not in result:
+            result.append(parsed)
+    return tuple(result)
+
+
 @dataclass(frozen=True, slots=True)
 class BotSettings:
     brand_name: str
@@ -33,6 +51,7 @@ class BotSettings:
     vk_group_token: str
     vk_group_id: str
     max_bot_token: str
+    superadmin_ids: tuple[int, ...] = ()
 
     @property
     def internal_headers(self) -> dict[str, str]:
@@ -41,18 +60,21 @@ class BotSettings:
 
 def get_bot_settings() -> BotSettings:
     return BotSettings(
-        brand_name=_env("BRAND_NAME", "ChatShield"),
+        brand_name=_env("BRAND_NAME", "EasyContur"),
         engine_base_url=_env("ENGINE_BASE_URL", "http://127.0.0.1:8000").rstrip("/"),
         internal_token=_env("INTERNAL_SERVICE_TOKEN", "dev-internal-token-change-me"),
         public_url=_env("PUBLIC_URL", "http://localhost:5173").rstrip("/"),
         telegram_moderator_bot_token=_env("TELEGRAM_MODERATOR_BOT_TOKEN"),
         telegram_config_bot_token=_env("TELEGRAM_CONFIG_BOT_TOKEN"),
         telegram_support_bot_token=_env("TELEGRAM_SUPPORT_BOT_TOKEN"),
-        telegram_moderator_bot_username=_env("TELEGRAM_MODERATOR_BOT_USERNAME"),
-        telegram_config_bot_username=_env("TELEGRAM_CONFIG_BOT_USERNAME"),
-        telegram_support_bot_username=_env("TELEGRAM_SUPPORT_BOT_USERNAME"),
+        telegram_moderator_bot_username=_env(
+            "TELEGRAM_MODERATOR_BOT_USERNAME", "EasyConturMod_bot"
+        ),
+        telegram_config_bot_username=_env("TELEGRAM_CONFIG_BOT_USERNAME", "EasyContur_app"),
+        telegram_support_bot_username=_env("TELEGRAM_SUPPORT_BOT_USERNAME", "EasyConturHelp_bot"),
         bots_dry_run=_env("BOTS_DRY_RUN", "false").lower() in {"1", "true", "yes"},
         vk_group_token=_env("VK_GROUP_TOKEN"),
         vk_group_id=_env("VK_GROUP_ID"),
         max_bot_token=_env("MAX_BOT_TOKEN"),
+        superadmin_ids=parse_superadmin_ids(_env("SUPERADMIN_TELEGRAM_IDS")),
     )

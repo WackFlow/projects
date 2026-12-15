@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { api, clearToken, getToken } from "../api";
+import { BRAND_NAME } from "../brand";
+import { Shell } from "../components/Shell";
 
 interface MeResponse {
   user: { is_superadmin: boolean; name: string };
@@ -235,30 +237,12 @@ export function Superadmin() {
   ];
 
   return (
-    <>
-      <header className="container topbar">
-        <Link to="/" className="brand">
-          <span className="brand-mark" />
-          {me?.brand ?? "ChatShield"} · суперадминка
-        </Link>
-        <nav className="nav">
-          <Link to="/panel">Панель</Link>
-          <button
-            type="button"
-            className="link"
-            onClick={() => {
-              clearToken();
-              navigate("/login");
-            }}
-          >
-            Выйти
-          </button>
-        </nav>
-      </header>
+    <Shell>
       <div className="container panel-shell">
         <aside className="sidebar">
           <div className="sidebar-head">
             <div className="sidebar-org">Платформа</div>
+            <div className="badge badge-clay mt-12">{me?.brand ?? BRAND_NAME} · суперадминка</div>
             <div className="muted" style={{ fontSize: 12 }}>
               {me?.user.name}
             </div>
@@ -440,7 +424,9 @@ export function Superadmin() {
                     />
                   </div>
                   <div>
-                    <label className="field-label">API-ключ (пусто — не менять)</label>
+                    <label className="field-label">
+                      API-ключ (только запись, пусто — не менять)
+                    </label>
                     <input
                       type="password"
                       value={llmForm.api_key}
@@ -580,6 +566,6 @@ export function Superadmin() {
         </main>
       </div>
       {toast && <div className="toast">{toast}</div>}
-    </>
+    </Shell>
   );
 }

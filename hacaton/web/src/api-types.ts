@@ -85,8 +85,51 @@ export interface CheckResponse {
   trace?: Record<string, unknown>;
   layers?: string[];
   llm_used?: boolean;
+  llm_status?: string | null;
+  llm_called?: boolean;
+  llm_cached?: boolean;
+  llm_skipped?: boolean;
+  llm_failed?: boolean;
+  llm_failure_reason?: string | null;
+  requires_manual_review?: boolean;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  cost_micros?: number;
   tokens_saved?: number;
   latency_ms?: number;
+}
+
+export interface TelegramDeeplinkStartRequest {
+  purpose: "login" | "link";
+}
+
+export interface TelegramDeeplinkStartResponse {
+  token: string;
+  deep_link: string;
+  expires_in?: number;
+  status?: string;
+}
+
+export interface TelegramDeeplinkStatusRequest {
+  token: string;
+}
+
+export interface TelegramDeeplinkStatusResponse {
+  status: string;
+  token?: string | null;
+  linked?: boolean | null;
+  expires_in?: number;
+}
+
+export interface TelegramCodeRequest {
+  code: string;
+}
+
+export interface AuthTokenResponse {
+  token: string;
+  user?: Record<string, unknown>;
+  org?: Record<string, unknown>;
+  linked?: boolean;
 }
 
 export interface CommandRequest {

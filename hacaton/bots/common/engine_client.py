@@ -114,6 +114,49 @@ class EngineClient:
             {"telegram_id": telegram_id, "username": username, "name": name},
         )
 
+    async def confirm_auth_deeplink(
+        self,
+        auth_token: str,
+        telegram_id: int,
+        username: str | None = None,
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        return await self._post(
+            "/internal/auth/deeplink/confirm",
+            {
+                "auth_token": auth_token,
+                "telegram_id": telegram_id,
+                "username": username,
+                "name": name,
+            },
+        )
+
+    async def issue_auth_code(
+        self,
+        telegram_id: int,
+        username: str | None = None,
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        return await self._post(
+            "/internal/auth/code/issue",
+            {"telegram_id": telegram_id, "username": username, "name": name},
+        )
+
+    async def config_organizations(self, telegram_id: int) -> dict[str, Any]:
+        return await self._post("/internal/config/organizations", {"telegram_id": telegram_id})
+
+    async def config_create_organization(self, telegram_id: int, name: str) -> dict[str, Any]:
+        return await self._post(
+            "/internal/config/organizations/create",
+            {"telegram_id": telegram_id, "name": name},
+        )
+
+    async def config_select_organization(self, telegram_id: int, org_id: int) -> dict[str, Any]:
+        return await self._post(
+            "/internal/config/organizations/select",
+            {"telegram_id": telegram_id, "org_id": org_id},
+        )
+
     async def config_me(self, telegram_id: int) -> dict[str, Any]:
         return await self._post("/internal/config/me", {"telegram_id": telegram_id})
 
