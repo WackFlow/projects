@@ -1,9 +1,0 @@
-FROM python:3.12-slim
-
-WORKDIR /app
-RUN pip install --no-cache-dir aiogram httpx python-dotenv
-
-COPY bots /app/bots
-ENV PYTHONUNBUFFERED=1
-ENV PYTHONPATH=/app
-CMD ["python", "-m", "bots.telegram_moderator.main"]

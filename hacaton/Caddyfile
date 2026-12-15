@@ -1,0 +1,44 @@
+{
+	email {$ACME_EMAIL:admin@easycontur.cloud-ip.cc}
+}
+
+{$DOMAIN:easycontur.cloud-ip.cc} {
+	encode zstd gzip
+	root * /srv
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	handle /internal {
+		respond 404
+	}
+
+	handle /internal/* {
+		respond 404
+	}
+
+	handle /api/* {
+		reverse_proxy engine:8000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle /health {
+		reverse_proxy engine:8000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle {
+		try_files {path} /index.html
+		file_server
+	}
+}

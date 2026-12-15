@@ -63,7 +63,9 @@ def get_bot_settings() -> BotSettings:
         brand_name=_env("BRAND_NAME", "EasyContur"),
         engine_base_url=_env("ENGINE_BASE_URL", "http://127.0.0.1:8000").rstrip("/"),
         internal_token=_env("INTERNAL_SERVICE_TOKEN", "dev-internal-token-change-me"),
-        public_url=_env("PUBLIC_URL", "http://localhost:5173").rstrip("/"),
+        public_url=(_env("PUBLIC_BASE_URL") or _env("PUBLIC_URL", "http://localhost:5173")).rstrip(
+            "/"
+        ),
         telegram_moderator_bot_token=_env("TELEGRAM_MODERATOR_BOT_TOKEN"),
         telegram_config_bot_token=_env("TELEGRAM_CONFIG_BOT_TOKEN"),
         telegram_support_bot_token=_env("TELEGRAM_SUPPORT_BOT_TOKEN"),

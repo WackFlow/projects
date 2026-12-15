@@ -1,0 +1,144 @@
+name: easycontur
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-chat_shield}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - backend
+    logging: *default-logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - backend
+    logging: *default-logging
+
+  engine:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: easycontur-backend:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      ENGINE_HOST: 0.0.0.0
+      ENGINE_PORT: 8000
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-chat_shield}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://easycontur.cloud-ip.cc}
+      PUBLIC_URL: ${PUBLIC_BASE_URL:-https://easycontur.cloud-ip.cc}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://easycontur.cloud-ip.cc}
+    expose:
+      - "8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - edge
+      - backend
+    logging: *default-logging
+
+  telegram_moderator:
+    image: easycontur-backend:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      ENGINE_BASE_URL: http://engine:8000
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://easycontur.cloud-ip.cc}
+      BOTS_DRY_RUN: "false"
+    command: ["python", "-m", "bots.telegram_moderator.main"]
+    depends_on:
+      engine:
+        condition: service_healthy
+    networks:
+      - backend
+    logging: *default-logging
+
+  telegram_config:
+    image: easycontur-backend:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      ENGINE_BASE_URL: http://engine:8000
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://easycontur.cloud-ip.cc}
+      BOTS_DRY_RUN: "false"
+    command: ["python", "-m", "bots.telegram_config.main"]
+    depends_on:
+      engine:
+        condition: service_healthy
+    networks:
+      - backend
+    logging: *default-logging
+
+  caddy:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    image: easycontur-caddy:latest
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:-easycontur.cloud-ip.cc}
+      ACME_EMAIL: ${ACME_EMAIL:-admin@easycontur.cloud-ip.cc}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      engine:
+        condition: service_healthy
+    networks:
+      - edge
+    logging: *default-logging
+
+volumes:
+  postgres_data:
+  redis_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  edge:
+    driver: bridge
+  backend:
+    driver: bridge

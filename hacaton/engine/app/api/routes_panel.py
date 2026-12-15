@@ -311,7 +311,10 @@ async def auth_panel_link(
         ttl_seconds=300,
     )
     await session.commit()
-    return {"panel_link": panel_magic_link(get_settings().public_url, token), "expires_in": 300}
+    return {
+        "panel_link": panel_magic_link(get_settings().public_link_base, token),
+        "expires_in": 300,
+    }
 
 
 @router.get("/me")
@@ -351,7 +354,7 @@ async def me(
         "role": ctx.role,
         "brand": await get_brand_name(session),
         "chats_count": chats_count,
-        "public_url": get_settings().public_url,
+        "public_url": get_settings().public_link_base,
     }
 
 

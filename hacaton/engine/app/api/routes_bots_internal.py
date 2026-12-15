@@ -133,8 +133,8 @@ async def config_start(
         "is_superadmin": bool(user.is_superadmin),
         "organizations": orgs_payload["organizations"],
         "active_org_id": orgs_payload["active_org_id"],
-        "panel_link": panel_magic_link(settings.public_url, token),
-        "panel_url": settings.public_url,
+        "panel_link": panel_magic_link(settings.public_link_base, token),
+        "panel_url": settings.public_link_base,
         "expires_in": 300,
     }
 
@@ -187,7 +187,10 @@ async def config_magic_link(
         ttl_seconds=300,
     )
     await session.commit()
-    return {"panel_link": panel_magic_link(get_settings().public_url, token), "expires_in": 300}
+    return {
+        "panel_link": panel_magic_link(get_settings().public_link_base, token),
+        "expires_in": 300,
+    }
 
 
 class ConfirmDeeplinkRequest(BaseModel):
