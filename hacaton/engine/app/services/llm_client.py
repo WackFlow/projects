@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 import httpx
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.cache.base import Cache
 from app.core.circuit_breaker import get_circuit_breaker
@@ -41,6 +41,8 @@ def llm_breaker_key(config: LLMConfig) -> str:
 
 
 class JudgeDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     verdict: Literal["allow", "review", "block"]
     risk_score: int = Field(ge=0, le=100)
     category: str = "RULES"
@@ -65,6 +67,10 @@ class JudgeAttempt:
     cost_micros: int = 0
     error: str | None = None
     latency_ms: int = 0
+    provider: str = ""
+    model: str = ""
+    tier: str = "fast"
+    prompt_version: str = "judge-v1"
 
 
 SYSTEM_PROMPT = (
@@ -104,7 +110,9 @@ def _cache_key(
             "policy_version": policy_version,
             "context": normalized_context,
             "model": config.model,
+            "provider": config.provider,
             "base_url": config.base_url,
+            "prompt_version": getattr(config, "prompt_version", "judge-v1"),
             "text": normalize_text(text),
             "rules": normalize_text(rules_text),
         },
@@ -114,10 +122,17 @@ def _cache_key(
     return "judge:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _neutralize_delimiters(value: str) -> str:
+    cleaned = value.replace("\u200b", "").replace("\ufeff", "")
+    return cleaned.replace("<<<", "‹‹‹").replace(">>>", "›››")
+
+
 def _build_user_content(text: str, rules_text: str, context: list[str]) -> str:
-    safe_text = mask_pii(text)[:4000]
-    safe_rules = mask_pii(rules_text)[:2000]
-    safe_context = "\n".join(f"- {mask_pii(line)[:300]}" for line in context[-3:])
+    safe_text = _neutralize_delimiters(mask_pii(text)[:4000])
+    safe_rules = _neutralize_delimiters(mask_pii(rules_text)[:2000])
+    safe_context = "\n".join(
+        f"- {_neutralize_delimiters(mask_pii(line)[:300])}" for line in context[-3:]
+    )
     return (
         "<<<ПРАВИЛА ЧАТА>>>\n"
         + (safe_rules or "нет дополнительных правил")
@@ -157,8 +172,17 @@ async def judge_message_detailed(
     policy_version: int | None = None,
     used_calls: int | None = None,
     used_tokens: int | None = None,
+    tier: str = "fast",
 ) -> JudgeAttempt:
     started = time.perf_counter()
+
+    def meta_kwargs() -> dict[str, Any]:
+        return {
+            "provider": config.provider,
+            "model": config.model,
+            "tier": tier,
+            "prompt_version": config.prompt_version,
+        }
 
     def elapsed() -> int:
         return int((time.perf_counter() - started) * 1000)
@@ -195,6 +219,7 @@ async def judge_message_detailed(
                 called=False,
                 cached=True,
                 latency_ms=elapsed(),
+                **meta_kwargs(),
             )
 
     counter_key = f"llm:daily:{org_id or 'platform'}:{today}"
@@ -371,6 +396,7 @@ async def judge_message_detailed(
         completion_tokens=completion_tokens,
         cost_micros=cost_micros,
         latency_ms=elapsed(),
+        **meta_kwargs(),
     )
 
 
@@ -403,6 +429,6 @@ async def judge_message(
             cached=True,
             latency_ms=attempt.latency_ms,
         )
-    if attempt.status not in {"disabled", "limit_calls", "limit_tokens"}:
+    if attempt.status not in {"disabled", "limit_calls", "limit_tokens", "budget", "deadline"}:
         logger.warning("LLM judge недоступен: статус %s", attempt.status)
     return None

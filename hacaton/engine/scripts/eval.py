@@ -563,6 +563,15 @@ def main() -> int:
         )
         print(f"Отчёт записан: {report_path}")
 
+    from app.services.llm_gate import run_builtin_gate
+
+    l2_gate = run_builtin_gate()
+    print(
+        "Deterministic mock L2 gate: "
+        + ("PASS" if l2_gate["passed"] else "FAIL " + ",".join(l2_gate["failed"]))
+    )
+    if not l2_gate["passed"]:
+        return 1
     if args.enforce and not gates["passed"]:
         return 1
     return 0

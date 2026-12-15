@@ -104,6 +104,8 @@ async def bump_daily_stat(
     llm_prompt_tokens: int = 0,
     llm_completion_tokens: int = 0,
     llm_cost_micros: int = 0,
+    llm_deflected_calls: int = 0,
+    clusters: int = 0,
 ) -> ChatDailyStat:
     day = today_str()
     stmt = select(ChatDailyStat).where(
@@ -127,6 +129,8 @@ async def bump_daily_stat(
             llm_prompt_tokens=0,
             llm_completion_tokens=0,
             llm_cost_micros=0,
+            llm_deflected_calls=0,
+            clusters_total=0,
             categories={},
         )
         session.add(stat)
@@ -142,6 +146,8 @@ async def bump_daily_stat(
     stat.llm_prompt_tokens += llm_prompt_tokens
     stat.llm_completion_tokens += llm_completion_tokens
     stat.llm_cost_micros += llm_cost_micros
+    stat.llm_deflected_calls += llm_deflected_calls
+    stat.clusters_total += clusters
     if category:
         cats = dict(stat.categories or {})
         cats[category] = int(cats.get(category, 0)) + 1

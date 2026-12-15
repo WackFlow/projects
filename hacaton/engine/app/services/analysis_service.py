@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache.base import Cache, get_cache
+from app.config import get_settings
 from app.core.events import CheckRequest, CheckResponse
 from app.pipeline.analyzer import analyze_l1
 from app.pipeline.base import (
@@ -23,7 +24,15 @@ from app.pipeline.base import (
 )
 from app.pipeline.lists import LinkLists, load_link_lists
 from app.pipeline.normalize import normalize_text
-from app.services.llm_client import JudgeDecision, judge_message_detailed
+from app.pipeline.tfidf_calibrated import score_text as tfidf_score_text
+from app.services.llm_budget import (
+    get_budget_state,
+    get_ledger_entry,
+    ledger_key,
+    record_ledger_entry,
+    record_llm_spend,
+)
+from app.services.llm_client import JudgeAttempt, JudgeDecision, judge_message_detailed
 from app.services.llm_usage import get_daily_usage, record_llm_usage
 from app.services.settings import get_blacklist_values, get_llm_config
 
@@ -50,6 +59,12 @@ class AnalysisOutcome:
     completion_tokens: int = 0
     cost_micros: int = 0
     llm_attempted: bool = False
+    reason_code: str | None = None
+    llm_provider: str | None = None
+    llm_model: str | None = None
+    llm_tier: str | None = None
+    llm_prompt_version: str | None = None
+    llm_deflected: bool = False
 
     @property
     def action(self) -> str:
@@ -110,8 +125,15 @@ async def analyze_text(
     context: list[str] | None = None,
     chat_id: int | None = None,
     policy_version: int | None = None,
+    metadata_findings: list[Finding] | None = None,
+    metadata_summary: dict[str, Any] | None = None,
+    dedup_id: str | None = None,
+    deadline_at: float | None = None,
 ) -> AnalysisOutcome:
     started = time.perf_counter()
+    settings = get_settings()
+    if deadline_at is None:
+        deadline_at = started + max(0.05, float(settings.check_deadline_seconds))
     cache = cache or get_cache()
     trace: dict[str, Any] = {"L0": {"normalized_empty": not bool(normalize_text(text))}}
     if not text.strip():
@@ -152,15 +174,37 @@ async def analyze_text(
         link_policy=link_policy,
     )
     assert l1.verdict is not None
-    base_verdict = l1.verdict
+    l1_findings = list(l1.findings)
+    if metadata_findings:
+        l1_findings.extend(metadata_findings)
+        l1_verdict = aggregate(
+            l1_findings,
+            review_threshold=review_threshold,
+            block_threshold=block_threshold,
+        )
+    else:
+        l1_verdict = l1.verdict
+    base_verdict = l1_verdict
+    try:
+        tfidf_probability = round(float(tfidf_score_text(text)), 4)
+    except Exception:
+        tfidf_probability = 0.5
     trace["L1"] = {
-        "findings": [as_dict(f) for f in l1.findings],
+        "findings": [as_dict(f) for f in l1_findings],
         "score": base_verdict.score,
         "action": base_verdict.action.value,
+        "tfidf": tfidf_probability,
     }
+    if metadata_summary:
+        trace["L1"]["metadata"] = metadata_summary
 
-    findings = list(l1.findings)
+    findings = list(l1_findings)
     final_verdict = base_verdict
+    llm_deflected = False
+    chosen_provider: str | None = None
+    chosen_model: str | None = None
+    chosen_tier: str | None = None
+    chosen_prompt_version: str | None = None
     llm_used = False
     tokens_saved = 0
     explanation = ""
@@ -209,116 +253,95 @@ async def analyze_text(
     else:
         llm_attempted = True
         config = await get_llm_config(session, org_id)
-        usage = await get_daily_usage(session, org_id) if org_id is not None else None
-        attempt = await judge_message_detailed(
-            text=text,
-            rules_text=combined_rules,
-            context=context or [],
-            config=config,
-            cache=cache,
-            org_id=org_id,
-            chat_id=chat_id,
-            policy_version=policy_version,
-            used_calls=usage.used_calls if usage is not None else None,
-            used_tokens=usage.used_tokens if usage is not None else None,
+        ambiguous_band = bool(
+            base_verdict.action is VerdictAction.REVIEW
+            or review_threshold <= base_verdict.score < block_threshold
         )
-        status = attempt.status
-        judge_trace = {"called": attempt.called, "used": False, "status": status}
-        if attempt.cached:
-            judge_trace["cached"] = True
-        if attempt.error:
-            judge_trace["error"] = attempt.error
-        if status in {"ok", "cached"} and attempt.decision is not None:
-            decision: JudgeDecision = attempt.decision
-            llm_used = True
-            llm_status = status
-            llm_called = status == "ok"
-            llm_cached = status == "cached"
-            prompt_tokens = attempt.prompt_tokens
-            completion_tokens = attempt.completion_tokens
-            cost_micros = attempt.cost_micros
-            judge_trace.update(
-                {
-                    "used": True,
-                    "verdict": decision.verdict,
-                    "risk_score": decision.risk_score,
-                    "category": decision.category,
-                    "explanation": decision.explanation,
-                }
-            )
-            tokens_saved = _estimate_cached_saved(text) if status == "cached" else 0
-            if decision.verdict == "allow":
-                if base_verdict.action is not VerdictAction.BLOCK:
-                    final_verdict = Verdict(
-                        score=min(base_verdict.score, max(0, review_threshold - 1)),
-                        action=VerdictAction.ALLOW,
-                        findings=base_verdict.findings,
-                        categories=(),
-                        top=base_verdict.top,
-                    )
-                    explanation = decision.explanation or explanation
-            else:
-                try:
-                    cat = Category(decision.category)
-                except ValueError:
-                    cat = base_verdict.top.category if base_verdict.top else Category.RULES
-                if decision.verdict == "block":
-                    score = max(decision.risk_score, block_threshold)
-                else:
-                    score = max(decision.risk_score, review_threshold)
-                score = min(100, score)
-                judge_finding = Finding(
-                    rule_id="llm_judge",
-                    title="Вердикт LLM-судьи",
-                    category=cat,
-                    severity=score_to_severity(score),
-                    score=score,
-                    detector="llm",
-                    explain=decision.explanation or "LLM-судья обнаружил нарушение",
-                )
-                findings.append(judge_finding)
-                final_verdict = aggregate(
-                    findings,
-                    review_threshold=review_threshold,
-                    block_threshold=block_threshold,
-                )
-                explanation = judge_finding.explain or explanation
-            layers = ["L1", "L2"]
-            layer = "L2"
-            if status == "ok":
-                await _record_usage(
-                    session,
-                    org_id,
-                    llm_calls=1,
-                    llm_prompt_tokens=prompt_tokens,
-                    llm_completion_tokens=completion_tokens,
-                    llm_cost_micros=cost_micros,
-                )
-            else:
-                await _record_usage(
-                    session,
-                    org_id,
-                    llm_cached_calls=1,
-                    tokens_saved=tokens_saved,
-                )
-        elif status == "disabled":
-            llm_status = "disabled"
+        tier = "strong" if ambiguous_band else "fast"
+        routed_config = config.for_tier(tier)
+        chosen_provider = routed_config.provider
+        chosen_model = routed_config.model
+        chosen_tier = tier
+        chosen_prompt_version = routed_config.prompt_version
+        judge_trace = {
+            "called": False,
+            "used": False,
+            "status": "not_needed",
+            "tier": tier,
+            "provider": routed_config.provider,
+            "model": routed_config.model,
+            "prompt_version": routed_config.prompt_version,
+            "tfidf": tfidf_probability,
+        }
+        deflect = (
+            not combined_rules.strip()
+            and base_verdict.action is VerdictAction.ALLOW
+            and tfidf_probability < float(settings.tfidf_deflect_threshold)
+        )
+        if deflect:
+            llm_status = "deflected"
+            llm_deflected = True
             llm_skipped = True
             tokens_saved = _estimate_skipped_saved(text)
+            judge_trace.update({"status": "deflected", "reason": "tfidf_safe"})
             await _record_usage(
                 session,
                 org_id,
                 llm_skipped_calls=1,
+                llm_deflected_calls=1,
                 tokens_saved=tokens_saved,
             )
         else:
-            llm_status = status
-            llm_failure_reason = attempt.error or status
-            is_limit = status in {"limit_calls", "limit_tokens"}
-            if is_limit:
+            budget_state = await get_budget_state(
+                session,
+                org_id,
+                org_limit_micros=routed_config.daily_usd_limit_micros,
+            )
+            need_ledger = bool(dedup_id and org_id is not None)
+            idempotency_key = ledger_key(org_id, dedup_id) if need_ledger and dedup_id else None
+            existing_ledger = (
+                await get_ledger_entry(session, idempotency_key) if idempotency_key else None
+            )
+            remaining = deadline_at - time.perf_counter()
+            if (
+                existing_ledger is not None
+                and existing_ledger.status in {"ok", "cached"}
+                and isinstance(existing_ledger.decision, dict)
+            ):
+                try:
+                    ledger_decision = JudgeDecision.model_validate(existing_ledger.decision)
+                except ValueError:
+                    ledger_decision = None
+                if ledger_decision is not None:
+                    attempt = JudgeAttempt(
+                        status="cached",
+                        decision=ledger_decision,
+                        called=False,
+                        cached=True,
+                        provider=routed_config.provider,
+                        model=routed_config.model,
+                        tier=tier,
+                        prompt_version=routed_config.prompt_version,
+                    )
+                    judge_trace["dedup_ledger"] = True
+                    judge_trace["called"] = False
+                    judge_trace["status"] = "cached"
+                    judge_trace["cached"] = True
+                else:
+                    attempt = JudgeAttempt(status="error", error="dedup ledger invalid")
+            elif budget_state.exceeded:
+                llm_status = "budget"
+                llm_failure_reason = budget_state.reason or "budget_exceeded"
                 llm_skipped = True
-                llm_failed = False
                 tokens_saved = _estimate_skipped_saved(text)
+                judge_trace.update(
+                    {
+                        "status": "budget",
+                        "reason": llm_failure_reason,
+                        "called": False,
+                        "used": False,
+                    }
+                )
                 await _record_usage(
                     session,
                     org_id,
@@ -326,34 +349,253 @@ async def analyze_text(
                     llm_limit_skips=1,
                     tokens_saved=tokens_saved,
                 )
+                requires_manual_review = base_verdict.action is not VerdictAction.BLOCK
+                if base_verdict.action is VerdictAction.BLOCK:
+                    final_verdict = base_verdict
+                else:
+                    low = max(0, min(100, review_threshold))
+                    high = max(low, min(100, block_threshold - 1))
+                    score = min(max(base_verdict.score, low), high)
+                    final_verdict = Verdict(
+                        score=score,
+                        action=VerdictAction.REVIEW,
+                        findings=tuple(base_verdict.findings),
+                        categories=base_verdict.categories,
+                        no_punish=base_verdict.no_punish,
+                        forced=False,
+                        top=base_verdict.top,
+                    )
+                    findings = list(base_verdict.findings)
+                explanation = (
+                    f"LLM-бюджет исчерпан ({llm_failure_reason}): "
+                    "сообщение обработано L1 и оставлено для безопасной проверки"
+                )
+                attempt = None
+            elif remaining <= float(settings.llm_min_deadline_seconds):
+                llm_status = "deadline"
+                llm_failure_reason = "deadline_exceeded"
+                llm_skipped = True
+                tokens_saved = _estimate_skipped_saved(text)
+                judge_trace.update(
+                    {"status": "deadline", "reason": "deadline_exceeded", "called": False}
+                )
+                await _record_usage(
+                    session,
+                    org_id,
+                    llm_skipped_calls=1,
+                    tokens_saved=tokens_saved,
+                )
+                requires_manual_review = base_verdict.action is VerdictAction.REVIEW
+                final_verdict = base_verdict
+                explanation = (
+                    f"{explanation} (LLM пропущен: deadline_exceeded)".strip()
+                    if explanation
+                    else "LLM пропущен: deadline_exceeded"
+                )
+                attempt = None
             else:
-                llm_skipped = False
-                llm_failed = True
-                tokens_saved = 0
-                await _record_usage(session, org_id, llm_failed_calls=1)
-            requires_manual_review = True
-            low = max(0, min(100, review_threshold))
-            high = max(low, min(100, block_threshold - 1))
-            score = min(max(base_verdict.score, low), high)
-            final_verdict = Verdict(
-                score=score,
-                action=VerdictAction.REVIEW,
-                findings=tuple(base_verdict.findings),
-                categories=base_verdict.categories,
-                no_punish=base_verdict.no_punish,
-                forced=False,
-                top=base_verdict.top,
-            )
-            findings = list(base_verdict.findings)
-            explanation = (
-                f"LLM-судья недоступен ({status}): сообщение оставлено для ручной проверки"
-            )
+                timeout_cap = max(0.05, min(routed_config.timeout_seconds, remaining))
+                call_config = replace(routed_config, timeout_seconds=timeout_cap)
+                usage = await get_daily_usage(session, org_id) if org_id is not None else None
+                attempt = await judge_message_detailed(
+                    text=text,
+                    rules_text=combined_rules,
+                    context=context or [],
+                    config=call_config,
+                    cache=cache,
+                    org_id=org_id,
+                    chat_id=chat_id,
+                    policy_version=policy_version,
+                    used_calls=usage.used_calls if usage is not None else None,
+                    used_tokens=usage.used_tokens if usage is not None else None,
+                    tier=tier,
+                )
+            if attempt is not None:
+                status = attempt.status
+                judge_trace.update(
+                    {
+                        "called": attempt.called,
+                        "used": False,
+                        "status": status,
+                    }
+                )
+                if attempt.cached:
+                    judge_trace["cached"] = True
+                if attempt.error:
+                    judge_trace["error"] = attempt.error
+                if status in {"ok", "cached"} and attempt.decision is not None:
+                    decision: JudgeDecision = attempt.decision
+                    llm_used = True
+                    llm_status = status
+                    llm_called = status == "ok"
+                    llm_cached = status == "cached"
+                    prompt_tokens = attempt.prompt_tokens
+                    completion_tokens = attempt.completion_tokens
+                    cost_micros = attempt.cost_micros
+                    judge_trace.update(
+                        {
+                            "used": True,
+                            "verdict": decision.verdict,
+                            "risk_score": decision.risk_score,
+                            "category": decision.category,
+                            "explanation": decision.explanation,
+                        }
+                    )
+                    tokens_saved = _estimate_cached_saved(text) if status == "cached" else 0
+                    if decision.verdict == "allow":
+                        if base_verdict.action is not VerdictAction.BLOCK:
+                            final_verdict = Verdict(
+                                score=min(base_verdict.score, max(0, review_threshold - 1)),
+                                action=VerdictAction.ALLOW,
+                                findings=base_verdict.findings,
+                                categories=(),
+                                top=base_verdict.top,
+                            )
+                            explanation = decision.explanation or explanation
+                    else:
+                        try:
+                            cat = Category(decision.category)
+                        except ValueError:
+                            cat = base_verdict.top.category if base_verdict.top else Category.RULES
+                        if decision.verdict == "block":
+                            score = max(decision.risk_score, block_threshold)
+                        else:
+                            score = max(decision.risk_score, review_threshold)
+                        score = min(100, score)
+                        judge_finding = Finding(
+                            rule_id="llm_judge",
+                            title="Вердикт LLM-судьи",
+                            category=cat,
+                            severity=score_to_severity(score),
+                            score=score,
+                            detector="llm",
+                            explain=decision.explanation or "LLM-судья обнаружил нарушение",
+                        )
+                        findings.append(judge_finding)
+                        final_verdict = aggregate(
+                            findings,
+                            review_threshold=review_threshold,
+                            block_threshold=block_threshold,
+                        )
+                        explanation = judge_finding.explain or explanation
+                    layers = ["L1", "L2"]
+                    layer = "L2"
+                    if status == "ok":
+                        await _record_usage(
+                            session,
+                            org_id,
+                            llm_calls=1,
+                            llm_prompt_tokens=prompt_tokens,
+                            llm_completion_tokens=completion_tokens,
+                            llm_cost_micros=cost_micros,
+                        )
+                        await record_llm_spend(
+                            session,
+                            org_id,
+                            cost_micros=cost_micros,
+                            is_byok=routed_config.is_byok,
+                            prompt_tokens=prompt_tokens,
+                            completion_tokens=completion_tokens,
+                        )
+                        if idempotency_key:
+                            await record_ledger_entry(
+                                session,
+                                idempotency_key=idempotency_key,
+                                org_id=org_id,
+                                chat_id=chat_id,
+                                provider=routed_config.provider,
+                                model=routed_config.model,
+                                tier=tier,
+                                prompt_version=routed_config.prompt_version,
+                                status="ok",
+                                prompt_tokens=prompt_tokens,
+                                completion_tokens=completion_tokens,
+                                cost_micros=cost_micros,
+                                is_byok=routed_config.is_byok,
+                                decision=decision.model_dump(),
+                            )
+                    else:
+                        await _record_usage(
+                            session,
+                            org_id,
+                            llm_cached_calls=1,
+                            tokens_saved=tokens_saved,
+                        )
+                        if idempotency_key and not judge_trace.get("dedup_ledger"):
+                            await record_ledger_entry(
+                                session,
+                                idempotency_key=idempotency_key,
+                                org_id=org_id,
+                                chat_id=chat_id,
+                                provider=routed_config.provider,
+                                model=routed_config.model,
+                                tier=tier,
+                                prompt_version=routed_config.prompt_version,
+                                status="cached",
+                                prompt_tokens=0,
+                                completion_tokens=0,
+                                cost_micros=0,
+                                is_byok=routed_config.is_byok,
+                                decision=decision.model_dump(),
+                            )
+                elif status == "disabled":
+                    llm_status = "disabled"
+                    llm_skipped = True
+                    tokens_saved = _estimate_skipped_saved(text)
+                    await _record_usage(
+                        session,
+                        org_id,
+                        llm_skipped_calls=1,
+                        tokens_saved=tokens_saved,
+                    )
+                else:
+                    llm_status = status
+                    llm_failure_reason = attempt.error or status
+                    is_limit = status in {"limit_calls", "limit_tokens"}
+                    if is_limit:
+                        llm_skipped = True
+                        llm_failed = False
+                        tokens_saved = _estimate_skipped_saved(text)
+                        await _record_usage(
+                            session,
+                            org_id,
+                            llm_skipped_calls=1,
+                            llm_limit_skips=1,
+                            tokens_saved=tokens_saved,
+                        )
+                    else:
+                        llm_skipped = False
+                        llm_failed = True
+                        tokens_saved = 0
+                        await _record_usage(session, org_id, llm_failed_calls=1)
+                    requires_manual_review = True
+                    low = max(0, min(100, review_threshold))
+                    high = max(low, min(100, block_threshold - 1))
+                    score = min(max(base_verdict.score, low), high)
+                    final_verdict = Verdict(
+                        score=score,
+                        action=VerdictAction.REVIEW,
+                        findings=tuple(base_verdict.findings),
+                        categories=base_verdict.categories,
+                        no_punish=base_verdict.no_punish,
+                        forced=False,
+                        top=base_verdict.top,
+                    )
+                    findings = list(base_verdict.findings)
+                    explanation = (
+                        f"LLM-судья недоступен ({status}): сообщение оставлено для ручной проверки"
+                    )
     trace["L2"] = judge_trace
     trace["decision"] = {
         "verdict": final_verdict.action.value,
         "score": final_verdict.score,
         "categories": [c.value for c in final_verdict.categories],
+        "reason_code": None,
     }
+    reason_code = (
+        final_verdict.top.rule_id if final_verdict.top is not None else f"layer.{layer.lower()}"
+    )
+    trace["decision"]["reason_code"] = reason_code
 
     latency_ms = int((time.perf_counter() - started) * 1000)
     return AnalysisOutcome(
@@ -377,6 +619,12 @@ async def analyze_text(
         completion_tokens=completion_tokens,
         cost_micros=cost_micros,
         llm_attempted=llm_attempted,
+        reason_code=reason_code,
+        llm_provider=chosen_provider,
+        llm_model=chosen_model,
+        llm_tier=chosen_tier,
+        llm_prompt_version=chosen_prompt_version,
+        llm_deflected=llm_deflected,
     )
 
 
@@ -395,7 +643,14 @@ async def check_request(
     policy_version: int | None = None,
     context: list[str] | None = None,
     cache: Cache | None = None,
+    metadata_findings: list[Finding] | None = None,
+    metadata_summary: dict[str, Any] | None = None,
 ) -> CheckResponse:
+    deadline_at = (
+        time.perf_counter() + max(0.001, req.deadline_ms / 1000.0)
+        if req.deadline_ms is not None
+        else None
+    )
     outcome = await analyze_text(
         session,
         text=req.text,
@@ -412,6 +667,10 @@ async def check_request(
         policy_version=policy_version,
         link_policy=link_policy,
         context=context,
+        metadata_findings=metadata_findings,
+        metadata_summary=metadata_summary,
+        dedup_id=req.dedup_id,
+        deadline_at=deadline_at,
     )
     return CheckResponse(
         verdict=outcome.action,
@@ -435,4 +694,10 @@ async def check_request(
         prompt_tokens=outcome.prompt_tokens,
         completion_tokens=outcome.completion_tokens,
         cost_micros=outcome.cost_micros,
+        reason_code=outcome.reason_code,
+        llm_tier=outcome.llm_tier,
+        llm_provider=outcome.llm_provider,
+        llm_model=outcome.llm_model,
+        llm_prompt_version=outcome.llm_prompt_version,
+        llm_deflected=outcome.llm_deflected,
     )

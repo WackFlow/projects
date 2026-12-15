@@ -27,6 +27,7 @@ class DailyUsage:
     llm_prompt_tokens: int = 0
     llm_completion_tokens: int = 0
     llm_cost_micros: int = 0
+    llm_deflected_calls: int = 0
     tokens_saved: int = 0
 
     @property
@@ -63,6 +64,7 @@ async def get_daily_usage(
         llm_prompt_tokens=int(row.llm_prompt_tokens or 0),
         llm_completion_tokens=int(row.llm_completion_tokens or 0),
         llm_cost_micros=int(row.llm_cost_micros or 0),
+        llm_deflected_calls=int(row.llm_deflected_calls or 0),
         tokens_saved=int(row.tokens_saved or 0),
     )
 
@@ -80,6 +82,7 @@ async def record_llm_usage(
     llm_prompt_tokens: int = 0,
     llm_completion_tokens: int = 0,
     llm_cost_micros: int = 0,
+    llm_deflected_calls: int = 0,
     tokens_saved: int = 0,
 ) -> LlmUsageDaily | None:
     _ = chat_id
@@ -106,6 +109,7 @@ async def record_llm_usage(
                     llm_prompt_tokens=0,
                     llm_completion_tokens=0,
                     llm_cost_micros=0,
+                    llm_deflected_calls=0,
                     tokens_saved=0,
                 )
                 session.add(row)
@@ -120,6 +124,7 @@ async def record_llm_usage(
     row.llm_prompt_tokens += int(llm_prompt_tokens)
     row.llm_completion_tokens += int(llm_completion_tokens)
     row.llm_cost_micros += int(llm_cost_micros)
+    row.llm_deflected_calls += int(llm_deflected_calls)
     row.tokens_saved += int(tokens_saved)
     await session.flush()
     return row

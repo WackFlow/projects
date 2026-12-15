@@ -118,6 +118,23 @@ class Settings(BaseSettings):
     require_superadmin_totp: bool = False
     encrypt_sensitive_data: bool = False
     api_key_default_expiry_days: int = 0
+    ai_budget_usd: float = 5.0
+    llm_input_usd_per_mtok: float = 0.0
+    llm_output_usd_per_mtok: float = 0.0
+    llm_strong_provider: str = ""
+    llm_strong_base_url: str = ""
+    llm_strong_model: str = ""
+    llm_strong_api_key: str = ""
+    llm_strong_input_usd_per_mtok: float = 0.0
+    llm_strong_output_usd_per_mtok: float = 0.0
+    llm_prompt_version: str = "judge-v1"
+    check_deadline_seconds: float = 8.0
+    llm_min_deadline_seconds: float = 0.5
+    simhash_hamming_radius: int = 12
+    simhash_window_seconds: int = 3600
+    simhash_shingle_size: int = 3
+    tfidf_deflect_threshold: float = 0.35
+    appeal_sla_hours: int = 24
 
     @property
     def secret_key_ring_list(self) -> list[str]:

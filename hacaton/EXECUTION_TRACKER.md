@@ -2,10 +2,10 @@
 
 ## CURRENT_STATE
 
-- Current phase: 4, starting LLM economics. Phase 3 complete and verified: Caddy CSP/Permissions-Policy, HttpOnly/Secure/SameSite=Lax cookie sessions with Origin/Referer + double-submit CSRF, SHA-256-only sessions with IP/UA/sliding TTL/list/single+all revoke, password blocklist+complexity, login IP/account throttles, optional owner/superadmin TOTP, legacy Telegram widget disabled (410), MultiFernet keyring + scripts/rotate_secrets.py, custom LLM URL SSRF (scheme/DNS/CIDR/no-redirect/env-only local allowlist), anonymous check deterministic + daily caps, demo IP caps, API key scopes/expiry/per-key limits/rotation/revocation audit, masked ephemeral context cache TTL 1800 + separate volatile redis_context, optional Fernet encryption for incident/audit excerpts, DSR export/purge endpoints + scripts/dsr_tool.py, cross-tenant authorization matrix.
-- Last green commit: Phase 3 checkpoint commit (see `git log -n 1 --oneline`), full synchronous `verify.ps1` exit 0 (engine 299 passed/1 skipped, vertical slice 34 passed, bots 137 passed, moderator 24 passed, web build + Space build, smoke, secret scan); Alembic `base -> head -> base -> head` cycle verified on disposable DB.
-- Current Alembic source head: `0012_security_phase3`; committed head `0012_security_phase3`.
-- Remaining: Phase 4-8 unchecked items below.
+- Current phase: 5, starting product governance. Phase 4 complete and verified: UTC daily org/global USD budget with platform/BYOK split + pre-I/O hard stop + idempotent request ledger + deadline propagation, FAST/STRONG two-tier routing with secondary provider, offline-trained TF-IDF deflection artifact + metrics, prompt/model/token/USD incident metadata + config/prompt audit, Ollama/vLLM presets, 64-bit SimHash rolling cluster IDs in incidents/stats, attachment/sender/topic/forward metadata inspection, policy simulator + appeal/feedback reason codes + SLA, deterministic mock L2 gate integrated into eval/verify.
+- Last green commit: Phase 4 checkpoint commit (see `git log -n 1 --oneline`), full synchronous `verify.ps1` exit 0 (engine 308 passed/1 skipped, vertical slice 34 passed, bots 137 passed, moderator 24 passed, web build + Space build, smoke, secret scan, eval gates + mock L2 gate PASS); Alembic `base -> head -> base -> head` cycle verified on disposable DB.
+- Current Alembic source head: `0013_llm_economics`; committed head `0013_llm_economics`.
+- Remaining: Phase 5-8 unchecked items below.
 - On resumption: read this file and `git log -n 5 --oneline` first. Continue at the first unchecked item. Update after each sub-deliverable and before each commit. Do not advance without a synchronous, full `verify.ps1` exit 0 and the named phase commit. Exercise every migration both ways on a disposable DB. Never inspect `.env` or credentials, spend on live providers, or deploy remotely.
 - Preserve approval/onboarding, Playground, Demo, all three Telegram bots, VK, networks/gban, signed webhooks, BYOK analytics, and the Space build.
 
@@ -53,25 +53,25 @@
 - [x] 3.3 Volatile no-save context cache separate from persistent Redis in Compose and DEPLOY.
 - [x] 3.3 Optional Fernet encryption for sensitive incident/audit excerpts.
 - [x] 3.3 Authorized platform-user/org DSR export/purge endpoints and `scripts/dsr_tool.py`.
-- [ ] Checkpoint: `tests/test_security_hardening.py` covers headers, CSRF/Origin, hashed/revoked sessions, brute force, 2FA, disabled widget, rotation, SSRF, anonymous guard, masked TTL, purge and cross-tenant org/chat/incident/webhook/policy/key authorization matrix.
-- [ ] Rebuild web and dist-space, update tracker, full synchronous verification; commit `security: panel CSRF/CSP/hashed sessions/2FA, MultiFernet, SSRF/IDOR guards, and 152-FZ minimization`.
+- [x] Checkpoint: `tests/test_security_hardening.py` covers headers, CSRF/Origin, hashed/revoked sessions, brute force, 2FA, disabled widget, rotation, SSRF, anonymous guard, masked TTL, purge and cross-tenant org/chat/incident/webhook/policy/key authorization matrix.
+- [x] Rebuild web and dist-space, update tracker, full synchronous verification; commit `security: panel CSRF/CSP/hashed sessions/2FA, MultiFernet, SSRF/IDOR guards, and 152-FZ minimization`.
 
 ## Phase 4: moderation and LLM governance
 
-- [ ] 4.1 UTC daily org/global USD tracking (`AI_BUDGET_USD`, input/output per-MTok prices), separate platform/BYOK accounting.
-- [ ] 4.1 Pre-I/O hard stop, safe L1/review with budget reason.
-- [ ] 4.1 Idempotent request/dedup-ID token and USD ledger.
-- [ ] 4.1 Overall deadline propagation, skip network below safety threshold with degraded/deadline reason.
-- [ ] 4.2 Ambiguous-band FAST to STRONG routing, secondary provider; preserve org/chat/policy/context cache isolation.
-- [ ] 4.2 Offline-trained calibrated TF-IDF/n-gram artifact, low-overhead scoring and L1 vs L2 deflection measurement.
-- [ ] 4.2 Every L2 verdict/incident records prompt version, model, input/output tokens and USD; audit config/prompt changes.
-- [ ] 4.2 Ollama/vLLM-compatible on-prem presets.
-- [ ] 4.3 64-bit normalized-shingle SimHash, configurable Hamming radius, rolling org/network window, cluster ID in incident/metrics.
-- [ ] 4.3 Inspect attachment names/MIME/archive/executable/captions, sender_chat, topics and forward origins.
-- [ ] 4.3 Historical policy simulator endpoint/Playground, FP appeal feedback, verdict reason codes and SLA tracking.
-- [ ] 4.3 Deterministic mock L2 gate in eval/verify: strict schema, untrusted prompt handling, budget/deadline fallback.
-- [ ] Checkpoint: hard stop/UTC reset/idempotency/deadline/routing/clustering/metadata/simulator/offline eval tests.
-- [ ] Update tracker, full synchronous verification; commit `feat(ai): USD budget hard-stop, deadline propagation, two-tier routing, SimHash campaigns, and L2 gate`.
+- [x] 4.1 UTC daily org/global USD tracking (`AI_BUDGET_USD`, input/output per-MTok prices), separate platform/BYOK accounting.
+- [x] 4.1 Pre-I/O hard stop, safe L1/review with budget reason.
+- [x] 4.1 Idempotent request/dedup-ID token and USD ledger.
+- [x] 4.1 Overall deadline propagation, skip network below safety threshold with degraded/deadline reason.
+- [x] 4.2 Ambiguous-band FAST to STRONG routing, secondary provider; preserve org/chat/policy/context cache isolation.
+- [x] 4.2 Offline-trained calibrated TF-IDF/n-gram artifact, low-overhead scoring and L1 vs L2 deflection measurement.
+- [x] 4.2 Every L2 verdict/incident records prompt version, model, input/output tokens and USD; audit config/prompt changes.
+- [x] 4.2 Ollama/vLLM-compatible on-prem presets.
+- [x] 4.3 64-bit normalized-shingle SimHash, configurable Hamming radius, rolling org/network window, cluster ID in incident/metrics.
+- [x] 4.3 Inspect attachment names/MIME/archive/executable/captions, sender_chat, topics and forward origins.
+- [x] 4.3 Historical policy simulator endpoint/Playground, FP appeal feedback, verdict reason codes and SLA tracking.
+- [x] 4.3 Deterministic mock L2 gate in eval/verify: strict schema, untrusted prompt handling, budget/deadline fallback.
+- [x] Checkpoint: hard stop/UTC reset/idempotency/deadline/routing/clustering/metadata/simulator/offline eval tests.
+- [x] Update tracker, full synchronous verification; commit `feat(ai): USD budget hard-stop, deadline propagation, two-tier routing, SimHash campaigns, and L2 gate`.
 
 ## Phase 5: product governance
 

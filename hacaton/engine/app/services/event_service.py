@@ -34,6 +34,7 @@ from app.models.entities import (
     UserActivity,
 )
 from app.pipeline.base import Category, as_dict
+from app.pipeline.metadata import inspect_message_metadata
 from app.pipeline.normalize import mask_pii, normalize_text
 from app.services import ingress
 from app.services.analysis_service import AnalysisOutcome, analyze_text
@@ -49,6 +50,7 @@ from app.services.face_control import (
 )
 from app.services.policy_service import create_initial_policy_version
 from app.services.quota_service import enforce_chat_quota, enforce_event_rate_quota
+from app.services.simhash import assign_simhash_cluster
 from app.services.stats import audit, bump_daily_stat, create_incident, dispatch_webhooks
 
 CONNECT_HINT = (
@@ -289,6 +291,12 @@ def _llm_response_kwargs(outcome: AnalysisOutcome) -> dict[str, Any]:
         "cost_micros": outcome.cost_micros,
         "llm_used": outcome.llm_used,
         "tokens_saved": outcome.tokens_saved,
+        "reason_code": outcome.reason_code,
+        "llm_tier": outcome.llm_tier,
+        "llm_provider": outcome.llm_provider,
+        "llm_model": outcome.llm_model,
+        "llm_prompt_version": outcome.llm_prompt_version,
+        "llm_deflected": outcome.llm_deflected,
     }
 
 
@@ -302,7 +310,21 @@ def _stat_kwargs(outcome: AnalysisOutcome) -> dict[str, Any]:
         "llm_prompt_tokens": outcome.prompt_tokens,
         "llm_completion_tokens": outcome.completion_tokens,
         "llm_cost_micros": outcome.cost_micros,
+        "llm_deflected_calls": 1 if outcome.llm_deflected else 0,
         "tokens_saved": outcome.tokens_saved,
+    }
+
+
+def _llm_incident_kwargs(outcome: AnalysisOutcome) -> dict[str, Any]:
+    return {
+        "reason_code": outcome.reason_code,
+        "llm_provider": outcome.llm_provider,
+        "llm_model": outcome.llm_model,
+        "llm_tier": outcome.llm_tier,
+        "llm_prompt_version": outcome.llm_prompt_version,
+        "llm_prompt_tokens": outcome.prompt_tokens,
+        "llm_completion_tokens": outcome.completion_tokens,
+        "llm_cost_micros": outcome.cost_micros,
     }
 
 
@@ -919,6 +941,13 @@ async def _process_event(
             ttl_seconds=ctx_ttl,
         )
 
+    metadata = inspect_message_metadata(event)
+    simhash_result = await assign_simhash_cluster(
+        cache,
+        text=message.text,
+        org_id=chat.org_id,
+        network_id=chat.network_id,
+    )
     outcome = await analyze_text(
         session,
         text=message.text,
@@ -936,13 +965,26 @@ async def _process_event(
         context=context,
         chat_id=chat.id,
         policy_version=chat.policy_version,
+        metadata_findings=metadata.findings,
+        metadata_summary=metadata.summary,
+        dedup_id=(
+            f"event:{event.platform}:{event.update_id}" if event.update_id is not None else None
+        ),
     )
     trace = dict(outcome.trace or {})
     l0_trace = dict(trace.get("L0") or {})
     l0_trace["normal"] = True
     if rate_count is not None:
         l0_trace["rate"] = rate_count
+    if simhash_result is not None:
+        trace["simhash"] = simhash_result.simhash
+        trace["cluster_id"] = simhash_result.cluster_id
+        l0_trace["simhash_matched"] = simhash_result.matched
+        l0_trace["cluster_size"] = simhash_result.cluster_size
+    if metadata.summary:
+        l0_trace["metadata"] = metadata.summary
     trace["L0"] = l0_trace
+    cluster_new = 1 if simhash_result is not None and not simhash_result.matched else 0
 
     if outcome.requires_manual_review:
         actions: list[Action] = []
@@ -967,6 +1009,10 @@ async def _process_event(
             actions=[],
             source=event.type,
             status="review",
+            simhash=simhash_result.simhash if simhash_result is not None else None,
+            cluster_id=simhash_result.cluster_id if simhash_result is not None else None,
+            meta_json={"metadata": metadata.summary} if metadata.summary else {},
+            **_llm_incident_kwargs(outcome),
         )
         if duplicate:
             return _duplicate_from_incident(incident, started)
@@ -990,6 +1036,7 @@ async def _process_event(
             messages=1 if event.type == "message" else 0,
             incidents=1,
             category=outcome.category,
+            clusters=cluster_new,
             **_stat_kwargs(outcome),
         )
         await dispatch_webhooks(
@@ -1023,6 +1070,8 @@ async def _process_event(
             explanation=outcome.explanation,
             trace=trace,
             latency_ms=int((time.perf_counter() - started) * 1000),
+            cluster_id=simhash_result.cluster_id if simhash_result is not None else None,
+            simhash=simhash_result.simhash if simhash_result is not None else None,
             **_llm_response_kwargs(outcome),
         )
         return response
@@ -1033,6 +1082,7 @@ async def _process_event(
                 session,
                 chat=chat,
                 messages=1,
+                clusters=cluster_new,
                 **_stat_kwargs(outcome),
             )
         response = EventResponse(
@@ -1045,6 +1095,8 @@ async def _process_event(
             explanation=outcome.explanation,
             trace=trace,
             latency_ms=int((time.perf_counter() - started) * 1000),
+            cluster_id=simhash_result.cluster_id if simhash_result is not None else None,
+            simhash=simhash_result.simhash if simhash_result is not None else None,
             **_llm_response_kwargs(outcome),
         )
         return response
@@ -1080,6 +1132,10 @@ async def _process_event(
             actions=[],
             source=event.type,
             status="review",
+            simhash=simhash_result.simhash if simhash_result is not None else None,
+            cluster_id=simhash_result.cluster_id if simhash_result is not None else None,
+            meta_json={"metadata": metadata.summary} if metadata.summary else {},
+            **_llm_incident_kwargs(outcome),
         )
         if duplicate:
             return _duplicate_from_incident(incident, started)
@@ -1176,6 +1232,10 @@ async def _process_event(
             actions=[],
             source=event.type,
             status="auto",
+            simhash=simhash_result.simhash if simhash_result is not None else None,
+            cluster_id=simhash_result.cluster_id if simhash_result is not None else None,
+            meta_json={"metadata": metadata.summary} if metadata.summary else {},
+            **_llm_incident_kwargs(outcome),
         )
         if duplicate:
             return _duplicate_from_incident(incident, started)
@@ -1223,6 +1283,7 @@ async def _process_event(
         messages=1 if event.type == "message" else 0,
         incidents=1,
         category=outcome.category,
+        clusters=cluster_new,
         **_stat_kwargs(outcome),
     )
     await dispatch_webhooks(
@@ -1256,6 +1317,8 @@ async def _process_event(
         explanation=outcome.explanation,
         trace=trace,
         latency_ms=int((time.perf_counter() - started) * 1000),
+        cluster_id=simhash_result.cluster_id if simhash_result is not None else None,
+        simhash=simhash_result.simhash if simhash_result is not None else None,
         **_llm_response_kwargs(outcome),
     )
     return response

@@ -124,6 +124,20 @@ class Organization(Base):
         Integer, default=30, server_default=text("30")
     )
     llm_daily_token_limit: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_daily_usd_limit_micros: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0")
+    )
+    llm_prompt_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    llm_strong_provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    llm_strong_base_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    llm_strong_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    llm_strong_api_key_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    llm_strong_input_cost_per_million_micros: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0")
+    )
+    llm_strong_output_cost_per_million_micros: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0")
+    )
     max_chats: Mapped[int] = mapped_column(Integer, default=100, server_default=text("100"))
     max_events_per_minute: Mapped[int] = mapped_column(
         Integer, default=600, server_default=text("600")
@@ -340,6 +354,21 @@ class Incident(Base):
     actions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     source: Mapped[str] = mapped_column(String(20), default="new")
     status: Mapped[str] = mapped_column(String(20), default="auto")
+    reason_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    simhash: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    cluster_id: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    llm_provider: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    llm_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    llm_tier: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    llm_prompt_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    llm_prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=sa_text("0"))
+    llm_completion_tokens: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=sa_text("0")
+    )
+    llm_cost_micros: Mapped[int] = mapped_column(Integer, default=0, server_default=sa_text("0"))
+    meta_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=sa_text("'{}'::json")
+    )
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True
@@ -630,6 +659,8 @@ class ChatDailyStat(Base):
     llm_prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     llm_completion_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     llm_cost_micros: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_deflected_calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    clusters_total: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     categories: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)
 
 
@@ -650,7 +681,73 @@ class LlmUsageDaily(Base):
     llm_prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     llm_completion_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     llm_cost_micros: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_deflected_calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     tokens_saved: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class LlmSpendDaily(Base):
+    __tablename__ = "llm_spend_daily"
+    __table_args__ = (
+        UniqueConstraint("scope_type", "scope_id", "day", name="uq_llm_spend_scope_day"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scope_type: Mapped[str] = mapped_column(String(20), default="org")
+    scope_id: Mapped[int] = mapped_column(Integer, default=0)
+    day: Mapped[str] = mapped_column(String(10), index=True)
+    platform_cost_micros: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    byok_cost_micros: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    total_cost_micros: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    requests: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class LlmRequestLedger(Base):
+    __tablename__ = "llm_request_ledger"
+    __table_args__ = (UniqueConstraint("idempotency_key", name="uq_llm_request_ledger_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(220), nullable=True)
+    org_id: Mapped[int | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    chat_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    provider: Mapped[str] = mapped_column(String(60), default="")
+    model: Mapped[str] = mapped_column(String(120), default="")
+    tier: Mapped[str] = mapped_column(String(20), default="fast")
+    prompt_version: Mapped[str] = mapped_column(String(80), default="")
+    status: Mapped[str] = mapped_column(String(30), default="ok")
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost_micros: Mapped[int] = mapped_column(Integer, default=0)
+    is_byok: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    decision: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class IncidentAppeal(Base):
+    __tablename__ = "incident_appeals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    incident_id: Mapped[int] = mapped_column(Integer, index=True)
+    kind: Mapped[str] = mapped_column(String(20), default="appeal")
+    label: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default="open")
+    sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )

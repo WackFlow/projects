@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -72,6 +73,12 @@ def _outcome_to_response(outcome: AnalysisOutcome) -> CheckResponse:
         prompt_tokens=outcome.prompt_tokens,
         completion_tokens=outcome.completion_tokens,
         cost_micros=outcome.cost_micros,
+        reason_code=outcome.reason_code,
+        llm_tier=outcome.llm_tier,
+        llm_provider=outcome.llm_provider,
+        llm_model=outcome.llm_model,
+        llm_prompt_version=outcome.llm_prompt_version,
+        llm_deflected=outcome.llm_deflected,
     )
 
 
@@ -108,6 +115,11 @@ async def run_policy_check(
             context=context,
             cache=cache,
         )
+    deadline_at = (
+        time.perf_counter() + max(0.001, req.deadline_ms / 1000.0)
+        if req.deadline_ms is not None
+        else None
+    )
     outcome = await analyze_text(
         session,
         text=req.text,
@@ -125,6 +137,8 @@ async def run_policy_check(
         chat_id=chat_id,
         policy_version=policy_version,
         context=context,
+        dedup_id=req.dedup_id,
+        deadline_at=deadline_at,
     )
     return _outcome_to_response(outcome)
 

@@ -87,6 +87,46 @@ def extract_urls(message: Any) -> list[str]:
     return urls
 
 
+def extract_attachments(message: Any) -> list[dict[str, Any]]:
+    attachments: list[dict[str, Any]] = []
+    document = getattr(message, "document", None)
+    if document is not None:
+        attachments.append(
+            {
+                "file_name": getattr(document, "file_name", None) or "",
+                "mime_type": getattr(document, "mime_type", None) or "",
+                "file_size": getattr(document, "file_size", None),
+                "caption": getattr(message, "caption", None) or "",
+                "kind": "document",
+            }
+        )
+    for kind in ("video", "audio", "voice", "animation", "video_note"):
+        media = getattr(message, kind, None)
+        if media is not None:
+            attachments.append(
+                {
+                    "file_name": getattr(media, "file_name", None) or "",
+                    "mime_type": getattr(media, "mime_type", None) or "",
+                    "file_size": getattr(media, "file_size", None),
+                    "caption": getattr(message, "caption", None) or "",
+                    "kind": kind,
+                }
+            )
+    photos = getattr(message, "photo", None)
+    if photos:
+        last = photos[-1] if isinstance(photos, (list, tuple)) else photos
+        attachments.append(
+            {
+                "file_name": "",
+                "mime_type": "image/jpeg",
+                "file_size": getattr(last, "file_size", None),
+                "caption": getattr(message, "caption", None) or "",
+                "kind": "photo",
+            }
+        )
+    return attachments
+
+
 def _forwarded_from(message: Any) -> str | None:
     origin = getattr(message, "forward_origin", None)
     if origin is not None:
@@ -157,6 +197,24 @@ def message_to_event(
     sender_chat_type = str(getattr(sender_chat, "type", "") or "") if sender_chat else ""
     sticker = getattr(message, "sticker", None)
     sticker_pack = getattr(sticker, "set_name", None) if sticker is not None else None
+    forward_origin = getattr(message, "forward_origin", None)
+    forward_origin_kind = (
+        str(getattr(forward_origin, "type", None) or "forward")
+        if forward_origin is not None
+        else ("legacy_forward" if _forwarded_from(message) else None)
+    )
+    topic_id = getattr(message, "message_thread_id", None)
+    forum_topic = getattr(message, "forum_topic_created", None)
+    topic_name = getattr(forum_topic, "name", None) if forum_topic is not None else None
+    sender_chat_name = (
+        str(
+            getattr(sender_chat, "username", None)
+            or getattr(sender_chat, "title", None)
+            or sender_chat_type
+        )
+        if sender_chat is not None
+        else None
+    )
     return attach_delivery_ids(
         {
             "type": event_type,
@@ -175,6 +233,16 @@ def message_to_event(
                 "is_automatic_forward": is_automatic_forward,
                 "sticker_pack": sticker_pack,
                 "has_link": bool(urls) or bool(_TEXT_LINK_RE.search(text)),
+                "caption": getattr(message, "caption", None) or "",
+                "attachments": extract_attachments(message),
+                "sender_chat": sender_chat_name,
+                "topic_id": str(topic_id) if topic_id is not None else None,
+                "topic_name": topic_name,
+                "forward_origin": (
+                    f"{forward_origin_kind}:{_forwarded_from(message)}"
+                    if forward_origin_kind and _forwarded_from(message)
+                    else forward_origin_kind
+                ),
             },
         },
         bot_id=bot_id,

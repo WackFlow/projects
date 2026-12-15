@@ -37,6 +37,12 @@ class MessageInfo(BaseModel):
     sticker_pack: str | None = None
     is_automatic_forward: bool = False
     has_link: bool = False
+    caption: str = ""
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+    sender_chat: str | None = None
+    topic_id: str | None = None
+    topic_name: str | None = None
+    forward_origin: str | None = None
 
 
 class CallbackInfo(BaseModel):
@@ -104,6 +110,14 @@ class EventResponse(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cost_micros: int = 0
+    reason_code: str | None = None
+    llm_tier: str | None = None
+    llm_provider: str | None = None
+    llm_model: str | None = None
+    llm_prompt_version: str | None = None
+    llm_deflected: bool = False
+    cluster_id: str | None = None
+    simhash: str | None = None
 
 
 class CheckRequest(BaseModel):
@@ -117,6 +131,8 @@ class CheckRequest(BaseModel):
     block_threshold: int = Field(default=70, ge=0, le=100)
     use_llm: bool = True
     org_id: int | None = None
+    dedup_id: str | None = Field(default=None, max_length=180)
+    deadline_ms: int | None = Field(default=None, ge=1, le=120000)
 
 
 class CheckResponse(BaseModel):
@@ -141,6 +157,14 @@ class CheckResponse(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cost_micros: int = 0
+    reason_code: str | None = None
+    llm_tier: str | None = None
+    llm_provider: str | None = None
+    llm_model: str | None = None
+    llm_prompt_version: str | None = None
+    llm_deflected: bool = False
+    cluster_id: str | None = None
+    simhash: str | None = None
 
 
 class CommandTarget(BaseModel):

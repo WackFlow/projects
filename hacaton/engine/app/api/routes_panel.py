@@ -59,10 +59,12 @@ from app.models.entities import (
     ChatDailyStat,
     ChatSettings,
     Incident,
+    IncidentAppeal,
     JoinRequest,
     Membership,
     Network,
     Organization,
+    PolicyVersion,
     Strike,
     Ticket,
     User,
@@ -70,9 +72,11 @@ from app.models.entities import (
     Webhook,
     WebhookDelivery,
 )
+from app.pipeline.base import as_dict
 from app.pipeline.links import UnsafeUrlError
 from app.services import analytics_service
 from app.services.action_outbox import outbox_summary
+from app.services.analysis_service import analyze_text
 from app.services.analytics_service import (
     analytics_export_rows,
     events_export_rows,
@@ -124,6 +128,9 @@ from app.services.event_service import (
     get_or_create_chat,
     load_chat,
 )
+from app.services.llm_budget import get_budget_state, utc_day
+from app.services.llm_budget import get_spend as get_spend_row
+from app.services.llm_presets import llm_presets
 from app.services.policy_service import (
     bump_policy_version,
     create_initial_policy_version,
@@ -1895,6 +1902,17 @@ async def list_incidents_panel(
             "actions": row.actions,
             "source": row.source,
             "status": row.status,
+            "reason_code": row.reason_code,
+            "simhash": row.simhash,
+            "cluster_id": row.cluster_id,
+            "llm_provider": row.llm_provider,
+            "llm_model": row.llm_model,
+            "llm_tier": row.llm_tier,
+            "llm_prompt_version": row.llm_prompt_version,
+            "llm_prompt_tokens": int(row.llm_prompt_tokens or 0),
+            "llm_completion_tokens": int(row.llm_completion_tokens or 0),
+            "llm_cost_micros": int(row.llm_cost_micros or 0),
+            "meta_json": row.meta_json or {},
             "message_revision": row.message_revision,
             "expires_at": row.expires_at.isoformat() if row.expires_at else None,
             "created_at": row.created_at.isoformat(),
@@ -2049,6 +2067,7 @@ async def panel_stats(
     messages = incidents = llm_calls = tokens_saved = 0
     llm_cached_calls = llm_skipped_calls = llm_limit_skips = llm_failed_calls = 0
     llm_prompt_tokens = llm_completion_tokens = llm_cost_micros = 0
+    llm_deflected_calls = clusters_total = 0
     for row in rows:
         messages += row.messages_total
         incidents += row.incidents_total
@@ -2061,6 +2080,8 @@ async def panel_stats(
         llm_prompt_tokens += row.llm_prompt_tokens
         llm_completion_tokens += row.llm_completion_tokens
         llm_cost_micros += row.llm_cost_micros
+        llm_deflected_calls += int(row.llm_deflected_calls or 0)
+        clusters_total += int(row.clusters_total or 0)
         for cat, value in (row.categories or {}).items():
             categories[cat] = categories.get(cat, 0) + int(value)
         day = by_day.setdefault(
@@ -2077,6 +2098,8 @@ async def panel_stats(
                 "llm_prompt_tokens": 0,
                 "llm_completion_tokens": 0,
                 "llm_cost_micros": 0,
+                "llm_deflected_calls": 0,
+                "clusters": 0,
             },
         )
         day["messages"] += row.messages_total
@@ -2090,6 +2113,8 @@ async def panel_stats(
         day["llm_prompt_tokens"] += row.llm_prompt_tokens
         day["llm_completion_tokens"] += row.llm_completion_tokens
         day["llm_cost_micros"] += row.llm_cost_micros
+        day["llm_deflected_calls"] += int(row.llm_deflected_calls or 0)
+        day["clusters"] += int(row.clusters_total or 0)
     total_incidents = int(
         (
             await session.execute(
@@ -2157,6 +2182,8 @@ async def panel_stats(
         "llm_prompt_tokens": llm_prompt_tokens,
         "llm_completion_tokens": llm_completion_tokens,
         "llm_cost_micros": llm_cost_micros,
+        "llm_deflected_calls": llm_deflected_calls,
+        "clusters_total": clusters_total,
         "tokens_saved": tokens_saved,
         "categories": categories,
         "by_day": by_day,
@@ -2377,26 +2404,57 @@ class LLMSettingsPayload(BaseModel):
     enabled: bool | None = None
     daily_limit: int | None = Field(default=None, ge=0, le=1000000)
     daily_token_limit: int | None = Field(default=None, ge=0, le=1000000000)
+    daily_usd_limit_micros: int | None = Field(default=None, ge=0)
     input_cost_per_million_micros: int | None = Field(default=None, ge=0)
     output_cost_per_million_micros: int | None = Field(default=None, ge=0)
+    prompt_version: str | None = Field(default=None, max_length=80)
+    strong_provider: str | None = None
+    strong_base_url: str | None = None
+    strong_model: str | None = None
+    strong_api_key: str | None = None
+    strong_input_cost_per_million_micros: int | None = Field(default=None, ge=0)
+    strong_output_cost_per_million_micros: int | None = Field(default=None, ge=0)
     reset: bool = False
 
 
 async def _effective_llm_dict(session: AsyncSession, org_id: int | None) -> dict[str, Any]:
     cfg = await get_llm_config(session, org_id)
+    budget = await get_budget_state(
+        session,
+        org_id,
+        org_limit_micros=cfg.daily_usd_limit_micros,
+    )
     return {
         "provider": cfg.provider,
         "base_url": cfg.base_url,
         "model": cfg.model,
         "api_key_configured": bool(cfg.api_key),
         "api_key_masked": "••••••••" if cfg.api_key else "",
+        "is_byok": cfg.is_byok,
         "max_tokens": cfg.max_tokens,
         "timeout_seconds": cfg.timeout_seconds,
         "enabled": cfg.enabled,
         "daily_limit": cfg.daily_limit,
         "daily_token_limit": cfg.daily_token_limit,
+        "daily_usd_limit_micros": cfg.daily_usd_limit_micros,
         "input_cost_per_million_micros": cfg.input_cost_per_million_micros,
         "output_cost_per_million_micros": cfg.output_cost_per_million_micros,
+        "prompt_version": cfg.prompt_version,
+        "strong_provider": cfg.strong_provider,
+        "strong_base_url": cfg.strong_base_url,
+        "strong_model": cfg.strong_model,
+        "strong_api_key_configured": bool(cfg.strong_api_key),
+        "strong_input_cost_per_million_micros": cfg.strong_input_cost_per_million_micros,
+        "strong_output_cost_per_million_micros": cfg.strong_output_cost_per_million_micros,
+        "budget": {
+            "day": budget.day,
+            "org_spend_usd": budget.org_usd,
+            "global_spend_usd": budget.global_usd,
+            "org_limit_micros": budget.org_limit_micros,
+            "global_limit_micros": budget.global_limit_micros,
+            "exceeded": budget.exceeded,
+            "reason": budget.reason,
+        },
     }
 
 
@@ -2437,13 +2495,40 @@ async def put_llm_panel(
         raise HTTPException(
             status_code=403, detail="Демо-организация не может изменять настройки LLM"
         )
+    before = await _effective_llm_dict(session, org.id)
+    before_public = {
+        key: before.get(key)
+        for key in (
+            "provider",
+            "base_url",
+            "model",
+            "prompt_version",
+            "strong_provider",
+            "strong_model",
+            "strong_base_url",
+            "daily_limit",
+            "daily_token_limit",
+            "daily_usd_limit_micros",
+            "input_cost_per_million_micros",
+            "output_cost_per_million_micros",
+            "enabled",
+        )
+    }
     if payload.reset:
         org.llm_provider = None
         org.llm_base_url = None
         org.llm_model = None
         org.llm_api_key_enc = None
+        org.llm_strong_provider = None
+        org.llm_strong_base_url = None
+        org.llm_strong_model = None
+        org.llm_strong_api_key_enc = None
+        org.llm_strong_input_cost_per_million_micros = 0
+        org.llm_strong_output_cost_per_million_micros = 0
+        org.llm_prompt_version = None
         org.llm_daily_limit = None
         org.llm_daily_token_limit = 0
+        org.llm_daily_usd_limit_micros = 0
         org.llm_max_tokens = None
         org.llm_timeout_seconds = None
         org.llm_enabled = True
@@ -2462,25 +2547,120 @@ async def put_llm_panel(
             org.llm_model = payload.model.strip() or None
         if payload.api_key and payload.api_key.strip():
             org.llm_api_key_enc = encrypt_secret(payload.api_key.strip())
+        if payload.strong_provider is not None:
+            org.llm_strong_provider = payload.strong_provider.strip() or None
+        if payload.strong_base_url is not None:
+            strong_url = payload.strong_base_url.strip()
+            if strong_url:
+                try:
+                    validate_llm_base_url(strong_url, resolve_dns=True)
+                except UnsafeUrlError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            org.llm_strong_base_url = strong_url or None
+        if payload.strong_model is not None:
+            org.llm_strong_model = payload.strong_model.strip() or None
+        if payload.strong_api_key and payload.strong_api_key.strip():
+            org.llm_strong_api_key_enc = encrypt_secret(payload.strong_api_key.strip())
+        if payload.strong_input_cost_per_million_micros is not None:
+            org.llm_strong_input_cost_per_million_micros = (
+                payload.strong_input_cost_per_million_micros
+            )
+        if payload.strong_output_cost_per_million_micros is not None:
+            org.llm_strong_output_cost_per_million_micros = (
+                payload.strong_output_cost_per_million_micros
+            )
+        if payload.prompt_version is not None:
+            org.llm_prompt_version = payload.prompt_version.strip() or None
         if payload.daily_limit is not None:
             org.llm_daily_limit = payload.daily_limit
         if payload.daily_token_limit is not None:
             org.llm_daily_token_limit = payload.daily_token_limit
+        if payload.daily_usd_limit_micros is not None:
+            org.llm_daily_usd_limit_micros = payload.daily_usd_limit_micros
         if payload.max_tokens is not None:
             org.llm_max_tokens = payload.max_tokens
         if payload.timeout_seconds is not None:
             org.llm_timeout_seconds = payload.timeout_seconds
         if payload.enabled is not None:
             org.llm_enabled = payload.enabled
+    after = await _effective_llm_dict(session, org.id)
+    after_public = {key: after.get(key) for key in before_public}
+    changed = {
+        key: after_public[key]
+        for key in after_public
+        if after_public[key] != before_public.get(key)
+    }
     await audit(
         session,
         org_id=org.id,
         actor_user_id=ctx.user.id,
         action="llm.update",
-        details={"reset": payload.reset, "model": payload.model},
+        details={
+            "reset": payload.reset,
+            "model": payload.model,
+            "prompt_version": after_public.get("prompt_version"),
+            "changed": sorted(changed.keys()),
+            "before": before_public,
+            "after": after_public,
+        },
     )
     await session.commit()
     return {"effective": await _effective_llm_dict(session, org.id)}
+
+
+def _spend_dict(row: Any) -> dict[str, Any]:
+    if row is None:
+        return {
+            "platform_cost_micros": 0,
+            "byok_cost_micros": 0,
+            "total_cost_micros": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "requests": 0,
+        }
+    return {
+        "platform_cost_micros": int(row.platform_cost_micros or 0),
+        "byok_cost_micros": int(row.byok_cost_micros or 0),
+        "total_cost_micros": int(row.total_cost_micros or 0),
+        "prompt_tokens": int(row.prompt_tokens or 0),
+        "completion_tokens": int(row.completion_tokens or 0),
+        "requests": int(row.requests or 0),
+    }
+
+
+@router.get("/llm/presets")
+async def get_llm_presets(
+    ctx: AuthContext = Depends(require_org),
+) -> dict[str, Any]:
+    _ = ctx
+    return {"items": llm_presets()}
+
+
+@router.get("/llm/spend")
+async def get_llm_spend(
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    cfg = await get_llm_config(session, ctx.org.id)
+    budget = await get_budget_state(
+        session, ctx.org.id, org_limit_micros=cfg.daily_usd_limit_micros
+    )
+    org_row = await get_spend_row(session, scope_type="org", scope_id=ctx.org.id)
+    global_row = await get_spend_row(session, scope_type="global", scope_id=0)
+    return {
+        "day": utc_day(),
+        "budget": {
+            "org_spend_micros": budget.org_spend_micros,
+            "global_spend_micros": budget.global_spend_micros,
+            "org_limit_micros": budget.org_limit_micros,
+            "global_limit_micros": budget.global_limit_micros,
+            "exceeded": budget.exceeded,
+            "reason": budget.reason,
+        },
+        "org": _spend_dict(org_row),
+        "global": _spend_dict(global_row),
+    }
 
 
 # ---------------- Playground ----------------
@@ -2496,6 +2676,8 @@ class PlaygroundCheckRequest(BaseModel):
     block_threshold: int | None = Field(default=None, ge=0, le=100)
     rules_text: str = Field(default="", max_length=4000)
     stop_words: list[str] = Field(default_factory=list, max_length=100)
+    dedup_id: str | None = Field(default=None, max_length=180)
+    deadline_ms: int | None = Field(default=None, ge=1, le=120000)
 
 
 async def _find_org_chat(
@@ -2552,6 +2734,8 @@ async def playground_check(
         review_threshold=review_threshold,
         block_threshold=block_threshold,
         use_llm=payload.use_llm,
+        dedup_id=payload.dedup_id,
+        deadline_ms=payload.deadline_ms,
     )
     cache = get_cache()
     if chat is not None:
@@ -2575,6 +2759,289 @@ async def playground_check(
         response = await run_policy_check(session, req, org_id=ctx.org.id, cache=cache)
     await session.commit()
     return response
+
+
+class PolicySimulationRequest(BaseModel):
+    texts: list[str] = Field(min_length=1, max_length=200)
+    chat_id: str | int | None = None
+    platform: str = "telegram"
+    policy_version_id: int | None = None
+    review_threshold: int | None = Field(default=None, ge=0, le=100)
+    block_threshold: int | None = Field(default=None, ge=0, le=100)
+    rules_text: str = Field(default="", max_length=4000)
+    stop_words: list[str] = Field(default_factory=list, max_length=100)
+
+
+@router.post("/playground/simulate")
+async def playground_simulate(
+    payload: PolicySimulationRequest,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    review_threshold = payload.review_threshold if payload.review_threshold is not None else 40
+    block_threshold = payload.block_threshold if payload.block_threshold is not None else 70
+    custom_rules_text = ""
+    rules_text = payload.rules_text
+    stop_words = list(payload.stop_words)
+    chat: Chat | None = None
+    policy_version_id = payload.policy_version_id
+    if payload.chat_id is not None:
+        chat = await _find_org_chat(session, ctx.org.id, payload.chat_id, payload.platform)
+        if chat is None:
+            raise HTTPException(status_code=404, detail="Чат не найден")
+        st = chat.settings or ensure_settings(chat)
+        review_threshold = (
+            payload.review_threshold
+            if payload.review_threshold is not None
+            else st.review_threshold
+        )
+        block_threshold = (
+            payload.block_threshold if payload.block_threshold is not None else st.block_threshold
+        )
+        custom_rules_text = st.custom_rules_text or ""
+        rules_text = rules_text or (st.rules_text or "")
+        stop_words = stop_words or list(st.stop_words or [])
+    if policy_version_id is not None:
+        version = await session.get(PolicyVersion, policy_version_id)
+        if version is None or version.org_id != ctx.org.id:
+            raise HTTPException(status_code=404, detail="Версия политики не найдена")
+        if payload.chat_id is not None and chat is not None and version.chat_id != chat.id:
+            raise HTTPException(status_code=400, detail="Версия политики относится к другому чату")
+        cfg = dict(version.config or {})
+        review_threshold = int(cfg.get("review_threshold", review_threshold))
+        block_threshold = int(cfg.get("block_threshold", block_threshold))
+        if "custom_rules_text" in cfg:
+            custom_rules_text = str(cfg.get("custom_rules_text") or "")
+        if "rules_text" in cfg:
+            rules_text = str(cfg.get("rules_text") or "")
+        if isinstance(cfg.get("stop_words"), list):
+            stop_words = [str(item) for item in cfg.get("stop_words") or []]
+    if review_threshold > block_threshold:
+        raise HTTPException(
+            status_code=400, detail="review_threshold не может быть больше block_threshold"
+        )
+    results: list[dict[str, Any]] = []
+    for text in payload.texts:
+        outcome = await analyze_text(
+            session,
+            text=text,
+            review_threshold=review_threshold,
+            block_threshold=block_threshold,
+            custom_rules_text=custom_rules_text,
+            rules_text=rules_text,
+            stop_words=stop_words,
+            org_id=ctx.org.id,
+            use_llm=False,
+            cache=get_cache(),
+            chat_id=chat.id if chat else None,
+            policy_version=policy_version_id
+            if policy_version_id is not None
+            else (chat.policy_version if chat else None),
+        )
+        results.append(
+            {
+                "action": outcome.action,
+                "verdict": outcome.action,
+                "score": outcome.score,
+                "category": outcome.category,
+                "categories": outcome.categories,
+                "reason_code": outcome.reason_code,
+                "explanation": outcome.explanation,
+                "findings": [as_dict(f) for f in outcome.findings],
+                "layer": outcome.layer,
+            }
+        )
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="playground.policy_simulate",
+        details={
+            "samples": len(payload.texts),
+            "policy_version_id": policy_version_id,
+            "review_threshold": review_threshold,
+            "block_threshold": block_threshold,
+        },
+    )
+    await session.commit()
+    return {
+        "policy_version_id": policy_version_id,
+        "review_threshold": review_threshold,
+        "block_threshold": block_threshold,
+        "results": results,
+    }
+
+
+class AppealCreate(BaseModel):
+    reason: str = Field(default="", max_length=2000)
+
+
+class AppealFeedback(BaseModel):
+    label: str = Field(pattern="^(false_positive|true_positive|needs_review)$")
+    reason: str = Field(default="", max_length=2000)
+
+
+class AppealUpdate(BaseModel):
+    status: str = Field(pattern="^(open|resolved|rejected)$")
+
+
+@router.post("/incidents/{incident_id}/appeal")
+async def create_incident_appeal(
+    incident_id: int,
+    payload: AppealCreate,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    incident = await session.get(Incident, incident_id)
+    if incident is None or incident.org_id != ctx.org.id:
+        raise HTTPException(status_code=404, detail="Инцидент не найден")
+    now = datetime.now(UTC)
+    sla_hours = max(1, int(get_settings().appeal_sla_hours))
+    appeal = IncidentAppeal(
+        org_id=ctx.org.id,
+        incident_id=incident.id,
+        kind="appeal",
+        reason=payload.reason.strip(),
+        status="open",
+        sla_due_at=now + timedelta(hours=sla_hours),
+        created_by_user_id=ctx.user.id,
+    )
+    session.add(appeal)
+    incident.status = "appealed"
+    await session.flush()
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="incident.appeal",
+        details={"incident_id": incident.id, "appeal_id": appeal.id},
+    )
+    await session.commit()
+    return {
+        "id": appeal.id,
+        "incident_id": incident.id,
+        "status": appeal.status,
+        "sla_due_at": appeal.sla_due_at.isoformat() if appeal.sla_due_at else None,
+        "overdue": False,
+    }
+
+
+@router.post("/incidents/{incident_id}/feedback")
+async def incident_feedback(
+    incident_id: int,
+    payload: AppealFeedback,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    incident = await session.get(Incident, incident_id)
+    if incident is None or incident.org_id != ctx.org.id:
+        raise HTTPException(status_code=404, detail="Инцидент не найден")
+    appeal = IncidentAppeal(
+        org_id=ctx.org.id,
+        incident_id=incident.id,
+        kind="feedback",
+        label=payload.label,
+        reason=payload.reason.strip(),
+        status="resolved" if payload.label != "needs_review" else "open",
+        resolved_at=datetime.now(UTC) if payload.label != "needs_review" else None,
+        created_by_user_id=ctx.user.id,
+    )
+    session.add(appeal)
+    await session.flush()
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="incident.feedback",
+        details={"incident_id": incident.id, "label": payload.label, "feedback_id": appeal.id},
+    )
+    await session.commit()
+    return {
+        "id": appeal.id,
+        "incident_id": incident.id,
+        "label": appeal.label,
+        "status": appeal.status,
+    }
+
+
+@router.get("/appeals")
+async def list_appeals(
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    rows = list(
+        (
+            await session.execute(
+                select(IncidentAppeal)
+                .where(IncidentAppeal.org_id == ctx.org.id)
+                .order_by(IncidentAppeal.id.desc())
+                .limit(200)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    now = datetime.now(UTC)
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "incident_id": row.incident_id,
+                "kind": row.kind,
+                "label": row.label,
+                "reason": row.reason,
+                "status": row.status,
+                "sla_due_at": row.sla_due_at.isoformat() if row.sla_due_at else None,
+                "resolved_at": row.resolved_at.isoformat() if row.resolved_at else None,
+                "overdue": bool(
+                    row.status == "open" and row.sla_due_at is not None and row.sla_due_at <= now
+                ),
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.patch("/appeals/{appeal_id}")
+async def update_appeal(
+    appeal_id: int,
+    payload: AppealUpdate,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    row = await session.get(IncidentAppeal, appeal_id)
+    if row is None or row.org_id != ctx.org.id:
+        raise HTTPException(status_code=404, detail="Обращение не найдено")
+    row.status = payload.status
+    row.resolved_at = datetime.now(UTC) if payload.status in {"resolved", "rejected"} else None
+    if row.kind == "appeal":
+        incident = await session.get(Incident, row.incident_id)
+        if incident is not None and incident.org_id == ctx.org.id:
+            if payload.status == "resolved":
+                incident.status = "approved"
+            elif payload.status == "rejected":
+                incident.status = "rejected"
+    await session.flush()
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="appeal.update",
+        details={"appeal_id": row.id, "status": row.status},
+    )
+    await session.commit()
+    return {
+        "id": row.id,
+        "status": row.status,
+        "resolved_at": row.resolved_at.isoformat() if row.resolved_at else None,
+    }
 
 
 # ---------------- Webhooks, audit, tickets, privacy ----------------
@@ -3862,6 +4329,7 @@ async def put_superadmin_llm(
     ctx: AuthContext = Depends(require_superadmin),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    before = await _effective_llm_dict(session, None)
     if payload.reset:
         data: dict[str, Any] = {}
     else:
@@ -3894,13 +4362,61 @@ async def put_superadmin_llm(
             data["input_cost_per_million_micros"] = payload.input_cost_per_million_micros
         if payload.output_cost_per_million_micros is not None:
             data["output_cost_per_million_micros"] = payload.output_cost_per_million_micros
+        if payload.daily_usd_limit_micros is not None:
+            data["daily_usd_limit_micros"] = payload.daily_usd_limit_micros
+        if payload.prompt_version is not None:
+            data["prompt_version"] = payload.prompt_version.strip()
+        if payload.strong_provider is not None:
+            data["strong_provider"] = payload.strong_provider
+        if payload.strong_base_url is not None:
+            strong_url = payload.strong_base_url.strip()
+            if strong_url:
+                try:
+                    validate_llm_base_url(strong_url, resolve_dns=True)
+                except UnsafeUrlError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            data["strong_base_url"] = strong_url
+        if payload.strong_model is not None:
+            data["strong_model"] = payload.strong_model
+        if payload.strong_api_key and payload.strong_api_key.strip():
+            data["strong_api_key_enc"] = encrypt_secret(payload.strong_api_key.strip())
+        if payload.strong_input_cost_per_million_micros is not None:
+            data["strong_input_cost_per_million_micros"] = (
+                payload.strong_input_cost_per_million_micros
+            )
+        if payload.strong_output_cost_per_million_micros is not None:
+            data["strong_output_cost_per_million_micros"] = (
+                payload.strong_output_cost_per_million_micros
+            )
     await set_setting(session, "llm", data)
+    after = await _effective_llm_dict(session, None)
+    audit_fields = (
+        "provider",
+        "base_url",
+        "model",
+        "prompt_version",
+        "strong_provider",
+        "strong_model",
+        "strong_base_url",
+        "daily_limit",
+        "daily_token_limit",
+        "daily_usd_limit_micros",
+        "input_cost_per_million_micros",
+        "output_cost_per_million_micros",
+        "enabled",
+    )
     await audit(
         session,
         org_id=None,
         actor_user_id=ctx.user.id,
         action="superadmin.llm_update",
-        details={"model": payload.model, "reset": payload.reset},
+        details={
+            "model": payload.model,
+            "reset": payload.reset,
+            "prompt_version": after.get("prompt_version"),
+            "before": {key: before.get(key) for key in audit_fields},
+            "after": {key: after.get(key) for key in audit_fields},
+        },
     )
     await session.commit()
     return {"effective": await _effective_llm_dict(session, None)}
