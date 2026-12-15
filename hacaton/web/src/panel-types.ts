@@ -410,3 +410,157 @@ export interface DownloadedFile {
   blob: Blob;
   filename: string;
 }
+
+// ---------------- Stage 7: VK, аналитика BYOK, поддержка ----------------
+
+export interface VkIntegrationInfo {
+  group_id: string | null;
+  token_configured: boolean;
+  callback_secret_configured: boolean;
+  confirmation_code_configured: boolean;
+  callback_url: string;
+  connected_chat_id: number | null;
+  webhook_connected: boolean;
+}
+
+export interface IntegrationsResponse {
+  vk: VkIntegrationInfo;
+  max: { token_configured: boolean };
+  notes?: Record<string, string>;
+}
+
+export interface IntegrationsPayload {
+  vk_group_id?: string | null;
+  vk_group_title?: string | null;
+  vk_group_token?: string | null;
+  clear_vk_token?: boolean;
+  vk_callback_secret?: string | null;
+  clear_vk_callback_secret?: boolean;
+  vk_confirmation_code?: string | null;
+  clear_vk_confirmation_code?: boolean;
+  max_bot_token?: string | null;
+}
+
+export interface AnalyticsConfigResponse {
+  tgstat: {
+    key_configured: boolean;
+    key_masked: string;
+    channel: string | null;
+    enabled: boolean;
+  };
+  vk_stats: {
+    group_id: string | null;
+    token_configured: boolean;
+    enabled: boolean;
+    available: boolean;
+  };
+  manual_fallback: boolean;
+  allowed_hosts: string[];
+  timeout_seconds: number;
+  cache_ttl_seconds: number;
+}
+
+export interface AnalyticsOverviewRow {
+  day: string;
+  messages: number;
+  incidents: number;
+  llm_calls: number;
+  llm_cost_micros: number;
+  joins: number;
+  leaves: number;
+  join_requests: number;
+  blocked: number;
+  raids: number;
+  views: number | null;
+  reach: number | null;
+  subscribers: number | null;
+  mentions: number | null;
+  source: string;
+}
+
+export interface AnalyticsOverviewResponse {
+  days: number;
+  rows: AnalyticsOverviewRow[];
+  sources: {
+    tgstat: {
+      configured: boolean;
+      key_configured: boolean;
+      channel: string | null;
+      enabled: boolean;
+      status: string;
+      cached: boolean;
+      mentions_total?: number | null;
+    };
+    vk: {
+      configured: boolean;
+      group_id: string | null;
+      token_configured: boolean;
+      enabled: boolean;
+      status: string;
+      cached: boolean;
+      members?: number | null;
+    };
+    manual: { rows: number; days: string[] };
+    fallback: string;
+    external_active: string[];
+  };
+  join_spikes: string[];
+  correlation: {
+    join_spike_days: string[];
+    antiraid_days: string[];
+    correlated_days: string[];
+    external_spike_days: string[];
+    join_external_correlated_days: string[];
+    has_antiraid_signal: boolean;
+    note: string;
+  };
+}
+
+export interface SuperadminTicket {
+  id: number;
+  org_id: number | null;
+  org_name?: string | null;
+  chat_id: number | null;
+  incident_id: number | null;
+  platform: string;
+  platform_user_id: string | null;
+  username: string | null;
+  subject: string;
+  text: string;
+  status: string;
+  answer: string | null;
+  answer_delivered: boolean;
+  created_at: string;
+  answered_at: string | null;
+}
+
+export interface SuperadminOverview {
+  organizations: { total: number; by_status: Record<string, number>; demo: number };
+  users_total: number;
+  chats: { total: number; by_platform: Record<string, number> };
+  tickets: { total: number; by_status: Record<string, number>; unanswered: number };
+  incidents: { total: number; last_7d: number };
+  last_7d: {
+    messages: number;
+    incidents: number;
+    llm_calls: number;
+    llm_cost_micros: number;
+    tokens_saved: number;
+    audience_events: Record<string, number>;
+  };
+  demo: {
+    count: number;
+    restrictions: Record<string, unknown>;
+    items: {
+      id: number;
+      name: string;
+      slug: string;
+      status: string;
+      llm_enabled: boolean;
+      incident_retention_days: number;
+      llm_daily_token_limit: number;
+      created_at: string;
+    }[];
+  };
+  platform_llm: { configured: boolean; model: string | null; enabled: boolean };
+}

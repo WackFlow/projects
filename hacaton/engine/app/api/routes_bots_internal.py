@@ -36,6 +36,13 @@ from app.services.event_service import ensure_settings, load_chat
 from app.services.policy_service import bump_policy_version
 from app.services.settings import get_brand_name, is_approval_required
 from app.services.stats import audit, today_str
+from app.services.support_service import (
+    USER_TICKET_STATUSES,
+    list_user_tickets,
+    normalize_ticket_status,
+    redact_support_text,
+    ticket_to_dict,
+)
 from app.services.telegram_auth import (
     confirm_tg_deeplink,
     issue_tg_code,
@@ -585,6 +592,7 @@ async def action_queue(
         "items": [
             {
                 "id": execution.id,
+                "org_id": execution.org_id,
                 "chat_id": chat.external_id,
                 "chat_db_id": chat.id,
                 "platform": execution.platform,
@@ -672,11 +680,14 @@ async def support_ticket(
     org: Organization | None = None
     if user is not None:
         org, _ = await user_primary_org(session, user)
+    text = redact_support_text(payload.text)
+    if not text:
+        raise HTTPException(status_code=400, detail="Текст обращения не должен быть пустым")
     incident_id = payload.incident_id
     if incident_id is None:
         import re
 
-        match = re.search(r"#(\d+)", payload.text)
+        match = re.search(r"#(\d+)", text)
         if match:
             incident_id = int(match.group(1))
     incident = await session.get(Incident, incident_id) if incident_id else None
@@ -689,9 +700,9 @@ async def support_ticket(
         incident_id=incident.id if incident else None,
         platform="telegram",
         platform_user_id=str(payload.telegram_id),
-        username=payload.username,
+        username=(payload.username or "")[:120] or None,
         subject=f"Обращение #{incident.id}" if incident else "Обращение",
-        text=payload.text[:4000],
+        text=text,
         status="open",
     )
     session.add(ticket)
@@ -728,7 +739,10 @@ async def support_appeal(
     org: Organization | None = None
     if user is not None:
         org, _ = await user_primary_org(session, user)
-    if org is not None and incident.org_id != org.id:
+    owns_incident = str(incident.platform_user_id or "") == str(payload.telegram_id)
+    if org is not None and incident.org_id != org.id and not owns_incident:
+        raise HTTPException(status_code=404, detail="Инцидент не найден")
+    if org is None and not owns_incident:
         raise HTTPException(status_code=404, detail="Инцидент не найден")
     ticket = Ticket(
         org_id=incident.org_id,
@@ -736,13 +750,21 @@ async def support_appeal(
         incident_id=incident.id,
         platform="telegram",
         platform_user_id=str(payload.telegram_id),
-        username=payload.username,
+        username=(payload.username or "")[:120] or None,
         subject=f"Апелляция на решение #{incident.id}",
-        text=payload.text[:4000],
+        text=redact_support_text(payload.text) or "Апелляция",
         status="open",
     )
     session.add(ticket)
     await session.flush()
+    await audit(
+        session,
+        org_id=incident.org_id,
+        actor_user_id=user.id if user else None,
+        actor_type="support_bot",
+        action="support.appeal_created",
+        details={"ticket_id": ticket.id, "incident_id": incident.id},
+    )
     await session.commit()
     return {"ticket_id": ticket.id, "status": ticket.status, "incident_id": incident.id}
 
@@ -751,27 +773,8 @@ async def support_appeal(
 async def support_tickets(
     payload: TgUserRequest, session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
-    stmt = (
-        select(Ticket)
-        .where(Ticket.platform_user_id == str(payload.telegram_id))
-        .order_by(Ticket.id.desc())
-        .limit(20)
-    )
-    rows = list((await session.execute(stmt)).scalars().all())
-    return {
-        "tickets": [
-            {
-                "id": row.id,
-                "subject": row.subject,
-                "status": row.status,
-                "text": row.text,
-                "answer": row.answer,
-                "incident_id": row.incident_id,
-                "created_at": row.created_at.isoformat(),
-            }
-            for row in rows
-        ]
-    }
+    rows = await list_user_tickets(session, telegram_id=payload.telegram_id, limit=20)
+    return {"tickets": [ticket_to_dict(row) for row in rows]}
 
 
 @router.post("/support/pending")
@@ -782,7 +785,8 @@ async def support_pending(
         select(Ticket)
         .where(
             Ticket.platform_user_id == str(payload.telegram_id),
-            Ticket.status == "answered",
+            Ticket.status.in_(("resolved", "in_progress", "answered")),
+            Ticket.answer.is_not(None),
             Ticket.answer_delivered.is_(False),
         )
         .order_by(Ticket.id.asc())
@@ -792,6 +796,61 @@ async def support_pending(
     return {
         "tickets": [{"id": row.id, "subject": row.subject, "answer": row.answer} for row in rows]
     }
+
+
+@router.post("/support/pending-all")
+async def support_pending_all(
+    limit: int = Query(default=50, ge=1, le=200),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    stmt = (
+        select(Ticket)
+        .where(
+            Ticket.platform_user_id.is_not(None),
+            Ticket.status.in_(("resolved", "in_progress", "answered")),
+            Ticket.answer.is_not(None),
+            Ticket.answer_delivered.is_(False),
+        )
+        .order_by(Ticket.id.asc())
+        .limit(limit)
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    return {
+        "items": [
+            {
+                "telegram_id": int(row.platform_user_id)
+                if str(row.platform_user_id or "").lstrip("-").isdigit()
+                else None,
+                "ticket_id": row.id,
+                "subject": row.subject,
+                "answer": row.answer,
+                "status": normalize_ticket_status(row.status) or row.status,
+            }
+            for row in rows
+        ]
+    }
+
+
+class SupportTicketStatusRequest(BaseModel):
+    telegram_id: int
+    ticket_id: int
+    status: str
+
+
+@router.post("/support/ticket-status")
+async def support_ticket_status(
+    payload: SupportTicketStatusRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    ticket = await session.get(Ticket, payload.ticket_id)
+    if ticket is None or ticket.platform_user_id != str(payload.telegram_id):
+        raise HTTPException(status_code=404, detail="Тикет не найден")
+    normalized = normalize_ticket_status(payload.status)
+    if normalized is None or normalized not in USER_TICKET_STATUSES:
+        raise HTTPException(status_code=400, detail="Пользователь может открыть или закрыть тикет")
+    ticket.status = normalized
+    await session.flush()
+    await session.commit()
+    return {"ok": True, "ticket_id": ticket.id, "status": normalized}
 
 
 class SupportDeliveredRequest(BaseModel):

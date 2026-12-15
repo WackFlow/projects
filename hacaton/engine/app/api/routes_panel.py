@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -52,6 +53,13 @@ from app.models.entities import (
     UserActivity,
     Webhook,
 )
+from app.services import analytics_service
+from app.services.analytics_service import (
+    analytics_export_rows,
+    events_export_rows,
+    parse_analytics_import,
+    store_manual_metrics,
+)
 from app.services.audience_service import (
     EXPORT_FIELDS,
     EXPORT_NOTE,
@@ -73,8 +81,16 @@ from app.services.auth_service import (
     user_primary_org,
     verify_telegram_login,
 )
-from app.services.event_service import ensure_settings
-from app.services.policy_service import bump_policy_version, list_policy_versions
+from app.services.event_service import (
+    ensure_settings,
+    get_or_create_chat,
+    load_chat,
+)
+from app.services.policy_service import (
+    bump_policy_version,
+    create_initial_policy_version,
+    list_policy_versions,
+)
 from app.services.settings import (
     get_brand_name,
     get_llm_config,
@@ -82,6 +98,11 @@ from app.services.settings import (
     set_setting,
 )
 from app.services.stats import audit
+from app.services.support_service import (
+    TICKET_STATUSES,
+    normalize_ticket_status,
+    ticket_to_dict,
+)
 from app.services.telegram_auth import (
     start_tg_deeplink,
     tg_deeplink_status,
@@ -2188,41 +2209,31 @@ async def list_audit(
 
 @router.get("/tickets")
 async def list_tickets(
-    ctx: AuthContext = Depends(require_org), session: AsyncSession = Depends(get_db)
+    status: str | None = Query(default=None),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert ctx.org is not None
-    rows = list(
-        (
-            await session.execute(
-                select(Ticket)
-                .where(Ticket.org_id == ctx.org.id)
-                .order_by(Ticket.id.desc())
-                .limit(100)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    return {
-        "items": [
-            {
-                "id": row.id,
-                "subject": row.subject,
-                "text": row.text,
-                "status": row.status,
-                "answer": row.answer,
-                "incident_id": row.incident_id,
-                "username": row.username,
-                "platform_user_id": row.platform_user_id,
-                "created_at": row.created_at.isoformat(),
-            }
-            for row in rows
-        ]
-    }
+    stmt = select(Ticket).where(Ticket.org_id == ctx.org.id)
+    if status:
+        normalized = normalize_ticket_status(status)
+        if normalized is None:
+            raise HTTPException(status_code=400, detail="Некорректный статус тикета")
+        if normalized == "resolved":
+            stmt = stmt.where(Ticket.status.in_(("resolved", "answered")))
+        else:
+            stmt = stmt.where(Ticket.status == normalized)
+    rows = list((await session.execute(stmt.order_by(Ticket.id.desc()).limit(100))).scalars().all())
+    return {"items": [ticket_to_dict(row) for row in rows]}
 
 
 class TicketReply(BaseModel):
     answer: str = Field(min_length=1, max_length=4000)
+    status: str | None = None
+
+
+class TicketStatusUpdate(BaseModel):
+    status: str
 
 
 @router.post("/tickets/{ticket_id}/reply")
@@ -2237,8 +2248,11 @@ async def reply_ticket(
     ticket = await session.get(Ticket, ticket_id)
     if ticket is None or ticket.org_id != ctx.org.id:
         raise HTTPException(status_code=404, detail="Тикет не найден")
+    next_status = normalize_ticket_status(payload.status) if payload.status else "resolved"
+    if next_status is None:
+        raise HTTPException(status_code=400, detail="Некорректный статус тикета")
     ticket.answer = payload.answer
-    ticket.status = "answered"
+    ticket.status = next_status
     ticket.answered_at = datetime.now(UTC)
     ticket.answer_delivered = False
     await audit(
@@ -2246,7 +2260,34 @@ async def reply_ticket(
         org_id=ctx.org.id,
         actor_user_id=ctx.user.id,
         action="ticket.reply",
-        details={"ticket_id": ticket.id},
+        details={"ticket_id": ticket.id, "status": ticket.status},
+    )
+    await session.commit()
+    return {"ok": True, "id": ticket.id, "status": ticket.status}
+
+
+@router.patch("/tickets/{ticket_id}")
+async def update_ticket_status(
+    ticket_id: int,
+    payload: TicketStatusUpdate,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    ticket = await session.get(Ticket, ticket_id)
+    if ticket is None or ticket.org_id != ctx.org.id:
+        raise HTTPException(status_code=404, detail="Тикет не найден")
+    normalized = normalize_ticket_status(payload.status)
+    if normalized is None:
+        raise HTTPException(status_code=400, detail="Некорректный статус тикета")
+    ticket.status = normalized
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="ticket.status",
+        details={"ticket_id": ticket.id, "status": ticket.status},
     )
     await session.commit()
     return {"ok": True, "id": ticket.id, "status": ticket.status}
@@ -2260,16 +2301,41 @@ async def privacy_info(ctx: AuthContext = Depends(get_auth_context)) -> dict[str
             "Текст всех сообщений не хранится: только последние сообщения в оперативном кеше с TTL 48 часов для контекста LLM, purge и анти-рейда.",
             "Инциденты хранятся с текстом и контекстом для апелляций и аудита.",
             "Агрегаты и статистика обезличены либо привязаны к счётчикам активности участников.",
-            "Перед отправкой в LLM телефоны, банковские карты и email маскируются.",
-            "Секреты (API-ключи LLM, токены) шифруются в БД; пароли хранятся как scrypt-хеши.",
+            "Перед отправкой в LLM и внешние API телефоны, карты и email маскируются.",
+            "Секреты (API-ключи LLM/TGStat, токены VK) шифруются в БД и не возвращаются наружу; пароли хранятся как scrypt-хеши.",
+            "Обращения в поддержку хранятся с редакцией секретов и очищаются после закрытия по TTL.",
         ],
     }
 
 
 class IntegrationsPayload(BaseModel):
     vk_group_id: str | None = None
-    vk_group_token: str | None = None
-    max_bot_token: str | None = None
+    vk_group_title: str | None = Field(default=None, max_length=200)
+    vk_group_token: str | None = Field(default=None, max_length=1000)
+    clear_vk_token: bool = False
+    vk_callback_secret: str | None = Field(default=None, max_length=200)
+    clear_vk_callback_secret: bool = False
+    vk_confirmation_code: str | None = Field(default=None, max_length=200)
+    clear_vk_confirmation_code: bool = False
+    max_bot_token: str | None = Field(default=None, max_length=1000)
+
+
+async def _vk_integration_dict(session: AsyncSession, org: Organization) -> dict[str, Any]:
+    connected_chat: Chat | None = None
+    if org.vk_group_id:
+        chat = await load_chat(session, "vk", str(org.vk_group_id))
+        if chat is not None and chat.org_id == org.id:
+            connected_chat = chat
+    base = get_settings().public_link_base.rstrip("/")
+    return {
+        "group_id": org.vk_group_id,
+        "token_configured": bool(org.vk_group_token_enc),
+        "callback_secret_configured": bool(org.vk_callback_secret_enc),
+        "confirmation_code_configured": bool(org.vk_confirmation_code_enc),
+        "callback_url": f"{base}/api/v1/vk/callback",
+        "connected_chat_id": connected_chat.id if connected_chat else None,
+        "webhook_connected": bool(connected_chat and org.vk_group_token_enc),
+    }
 
 
 @router.get("/integrations")
@@ -2280,13 +2346,10 @@ async def get_integrations(
     org = await session.get(Organization, ctx.org.id)
     assert org is not None
     return {
-        "vk": {
-            "group_id": org.vk_group_id,
-            "token_configured": bool(org.vk_group_token_enc),
-        },
+        "vk": await _vk_integration_dict(session, org),
         "max": {"token_configured": bool(org.max_bot_token_enc)},
         "notes": {
-            "vk": "Бот сообщества видит беседы, только если его добавили. Доступны удаление сообщений и исключение участников; мута в VK нет.",
+            "vk": "Бот сообщества видит беседы, только если его добавили. Доступны удаление сообщений, ответы и исключение участников; мута и ограничений в VK нет.",
             "max": "Доступны ответы и удаление сообщений через Bot API; часть действий модерации может быть недоступна и отображается честно.",
         },
     }
@@ -2305,18 +2368,280 @@ async def put_integrations(
     org = await session.get(Organization, ctx.org.id)
     assert org is not None
     if payload.vk_group_id is not None:
-        org.vk_group_id = payload.vk_group_id.strip() or None
-    if payload.vk_group_token:
+        group_id = payload.vk_group_id.strip()
+        if group_id and (not group_id.isdigit() or len(group_id) > 30):
+            raise HTTPException(status_code=400, detail="group_id должен быть числовым")
+        org.vk_group_id = group_id or None
+    if payload.clear_vk_token:
+        org.vk_group_token_enc = None
+    elif payload.vk_group_token and payload.vk_group_token.strip():
         org.vk_group_token_enc = encrypt_secret(payload.vk_group_token.strip())
-    if payload.max_bot_token:
+    if payload.clear_vk_callback_secret:
+        org.vk_callback_secret_enc = ""
+    elif payload.vk_callback_secret and payload.vk_callback_secret.strip():
+        org.vk_callback_secret_enc = encrypt_secret(payload.vk_callback_secret.strip())
+    if payload.clear_vk_confirmation_code:
+        org.vk_confirmation_code_enc = ""
+    elif payload.vk_confirmation_code and payload.vk_confirmation_code.strip():
+        org.vk_confirmation_code_enc = encrypt_secret(payload.vk_confirmation_code.strip())
+    if payload.max_bot_token and payload.max_bot_token.strip():
         org.max_bot_token_enc = encrypt_secret(payload.max_bot_token.strip())
-    await audit(session, org_id=org.id, actor_user_id=ctx.user.id, action="integrations.update")
+    connected_chat_id: int | None = None
+    if org.vk_group_id and org.vk_group_token_enc:
+        existing = await load_chat(session, "vk", str(org.vk_group_id))
+        if existing is not None and existing.org_id != org.id:
+            raise HTTPException(
+                status_code=409, detail="VK-сообщество уже подключено к другой организации"
+            )
+        group_id = str(org.vk_group_id)
+        chat_title = (
+            payload.vk_group_title.strip()
+            if payload.vk_group_title and payload.vk_group_title.strip()
+            else f"VK сообщество {group_id}"
+        )
+        chat = await get_or_create_chat(session, "vk", group_id, chat_title, org.id)
+        if payload.vk_group_title and payload.vk_group_title.strip():
+            chat.title = payload.vk_group_title.strip()
+        chat.status = "active"
+        chat_settings = ensure_settings(chat)
+        await create_initial_policy_version(session, chat, chat_settings, ctx.user.id)
+        connected_chat_id = chat.id
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=ctx.user.id,
+        action="integrations.update",
+        details={
+            "vk_group_id": org.vk_group_id,
+            "vk_token_configured": bool(org.vk_group_token_enc),
+            "vk_callback_secret_configured": bool(org.vk_callback_secret_enc),
+            "vk_confirmation_code_configured": bool(org.vk_confirmation_code_enc),
+            "max_token_configured": bool(org.max_bot_token_enc),
+        },
+    )
+    await session.commit()
+    vk_data = await _vk_integration_dict(session, org)
+    if connected_chat_id is not None:
+        vk_data["connected_chat_id"] = connected_chat_id
+    return {
+        "ok": True,
+        "vk": vk_data,
+        "max": {"token_configured": bool(org.max_bot_token_enc)},
+    }
+
+
+# ---------------- Analytics (BYOK) ----------------
+
+
+class AnalyticsConfigPayload(BaseModel):
+    tgstat_api_key: str | None = Field(default=None, max_length=500)
+    clear_tgstat_api_key: bool = False
+    tgstat_channel: str | None = Field(default=None, max_length=120)
+    tgstat_enabled: bool | None = None
+    vk_stats_enabled: bool | None = None
+
+
+def _analytics_config_dict(org: Organization) -> dict[str, Any]:
+    settings_data = dict(org.analytics_settings or {})
+    return {
+        "tgstat": {
+            "key_configured": bool(org.tgstat_api_key_enc),
+            "key_masked": "••••••••" if org.tgstat_api_key_enc else "",
+            "channel": settings_data.get("tgstat_channel") or None,
+            "enabled": bool(settings_data.get("tgstat_enabled", True)),
+        },
+        "vk_stats": {
+            "group_id": org.vk_group_id,
+            "token_configured": bool(org.vk_group_token_enc),
+            "enabled": bool(settings_data.get("vk_stats_enabled", True)),
+            "available": bool(org.vk_group_id and org.vk_group_token_enc),
+        },
+        "manual_fallback": True,
+        "allowed_hosts": sorted(analytics_service.ALLOWED_ANALYTICS_HOSTS),
+        "timeout_seconds": analytics_service.ANALYTICS_TIMEOUT_SECONDS,
+        "cache_ttl_seconds": analytics_service.ANALYTICS_CACHE_TTL_SECONDS,
+        "key_editable": True,
+    }
+
+
+@router.get("/analytics/config")
+async def get_analytics_config(
+    ctx: AuthContext = Depends(require_org), session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    org = await session.get(Organization, ctx.org.id)
+    assert org is not None
+    return _analytics_config_dict(org)
+
+
+@router.put("/analytics/config")
+async def put_analytics_config(
+    payload: AnalyticsConfigPayload,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может менять аналитику")
+    org = await session.get(Organization, ctx.org.id)
+    assert org is not None
+    settings_data = dict(org.analytics_settings or {})
+    if payload.clear_tgstat_api_key:
+        org.tgstat_api_key_enc = ""
+    elif payload.tgstat_api_key and payload.tgstat_api_key.strip():
+        org.tgstat_api_key_enc = encrypt_secret(payload.tgstat_api_key.strip())
+    if payload.tgstat_channel is not None:
+        channel = payload.tgstat_channel.strip()
+        if channel and not analytics_service.TGSTAT_CHANNEL_RE.match(channel):
+            raise HTTPException(
+                status_code=400, detail="Некорректный канал TGStat (например, @channel)"
+            )
+        if channel:
+            settings_data["tgstat_channel"] = channel
+        else:
+            settings_data.pop("tgstat_channel", None)
+    if payload.tgstat_enabled is not None:
+        settings_data["tgstat_enabled"] = bool(payload.tgstat_enabled)
+    if payload.vk_stats_enabled is not None:
+        settings_data["vk_stats_enabled"] = bool(payload.vk_stats_enabled)
+    org.analytics_settings = settings_data
+    await audit(
+        session,
+        org_id=org.id,
+        actor_user_id=ctx.user.id,
+        action="analytics.config_update",
+        details={
+            "tgstat_key_configured": bool(org.tgstat_api_key_enc),
+            "tgstat_channel": settings_data.get("tgstat_channel"),
+            "tgstat_enabled": bool(settings_data.get("tgstat_enabled", True)),
+            "vk_stats_enabled": bool(settings_data.get("vk_stats_enabled", True)),
+        },
+    )
+    await session.commit()
+    return _analytics_config_dict(org)
+
+
+@router.get("/analytics/overview")
+async def analytics_overview(
+    days: int = Query(default=7, ge=1, le=90),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    org = await session.get(Organization, ctx.org.id)
+    assert org is not None
+    return await analytics_service.get_analytics_overview(session, get_cache(), org, days=days)
+
+
+@router.post("/analytics/import")
+async def analytics_import(
+    request: Request,
+    format: str = Query(default="csv"),
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.org.is_demo:
+        raise HTTPException(
+            status_code=403, detail="Демо-организация не может импортировать данные"
+        )
+    fmt = format.lower().strip()
+    if fmt not in {"csv", "json"}:
+        raise HTTPException(status_code=400, detail="format: csv или json")
+    raw_bytes = await request.body()
+    if len(raw_bytes) > 512_000:
+        raise HTTPException(status_code=413, detail="Слишком большой файл")
+    raw = raw_bytes.decode("utf-8", errors="replace")
+    try:
+        rows = parse_analytics_import(raw, fmt)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    imported = await store_manual_metrics(session, org_id=ctx.org.id, rows=rows)
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="analytics.import",
+        details={"format": fmt, "rows": imported},
+    )
     await session.commit()
     return {
         "ok": True,
-        "vk": {"group_id": org.vk_group_id, "token_configured": bool(org.vk_group_token_enc)},
-        "max": {"token_configured": bool(org.max_bot_token_enc)},
+        "imported": imported,
+        "days": sorted({row["day"] for row in rows}),
+        "source": "manual",
     }
+
+
+@router.get("/analytics/export")
+async def analytics_export(
+    format: str = Query(default="csv"),
+    kind: str = Query(default="analytics"),
+    days: int = Query(default=7, ge=1, le=180),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> Response:
+    assert ctx.org is not None
+    fmt = format.lower().strip()
+    if fmt not in {"csv", "json"}:
+        raise HTTPException(status_code=400, detail="format: csv или json")
+    org = await session.get(Organization, ctx.org.id)
+    assert org is not None
+    if kind == "analytics":
+        rows: list[dict[str, Any]] = await analytics_export_rows(
+            session, get_cache(), org, days=min(days, 90)
+        )
+        fields = [
+            "day",
+            "messages",
+            "incidents",
+            "joins",
+            "leaves",
+            "join_requests",
+            "blocked",
+            "raids",
+            "views",
+            "reach",
+            "subscribers",
+            "mentions",
+            "source",
+        ]
+        note = "Экспорт аналитики: внутренние метрики, ручной импорт и внешние источники."
+    elif kind == "events":
+        rows = await events_export_rows(session, org_id=org.id, days=days)
+        fields = [
+            "timestamp",
+            "kind",
+            "chat",
+            "user_id",
+            "username",
+            "event_type",
+            "status",
+            "risk_score",
+            "category",
+            "verdict",
+        ]
+        note = "Экспорт событий аудитории и инцидентов за период."
+    else:
+        raise HTTPException(status_code=400, detail="kind: analytics или events")
+    if fmt == "json":
+        return Response(
+            content=json.dumps({"note": note, "items": rows}, ensure_ascii=False),
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{kind}.json"'},
+        )
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: ("" if row.get(key) is None else row.get(key)) for key in fields})
+    return Response(
+        content=buffer.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{kind}.csv"'},
+    )
 
 
 # ---------------- Superadmin ----------------
@@ -2355,10 +2680,248 @@ async def superadmin_orgs(
                 "owner_user_id": org.owner_user_id,
                 "chats_count": chats_count,
                 "members_count": members_count,
+                "llm_enabled": bool(org.llm_enabled),
+                "llm_daily_token_limit": int(org.llm_daily_token_limit or 0),
+                "incident_retention_days": int(org.incident_retention_days or 30),
+                "llm_key_configured": bool(org.llm_api_key_enc),
+                "vk_connected": bool(org.vk_group_id and org.vk_group_token_enc),
+                "vk_callback_configured": bool(org.vk_group_id and org.vk_callback_secret_enc),
+                "tgstat_key_configured": bool(org.tgstat_api_key_enc),
                 "created_at": org.created_at.isoformat(),
             }
         )
     return {"items": items}
+
+
+@router.get("/superadmin/overview")
+async def superadmin_overview(
+    ctx: AuthContext = Depends(require_superadmin), session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    total_orgs = int(
+        (await session.execute(select(func.count()).select_from(Organization))).scalar_one()
+    )
+    org_status_rows = (
+        await session.execute(
+            select(Organization.status, func.count()).group_by(Organization.status)
+        )
+    ).all()
+    orgs_by_status = {str(status): int(count) for status, count in org_status_rows}
+    demo_orgs_count = int(
+        (
+            await session.execute(
+                select(func.count()).select_from(Organization).where(Organization.is_demo.is_(True))
+            )
+        ).scalar_one()
+    )
+    total_users = int((await session.execute(select(func.count()).select_from(User))).scalar_one())
+    chats_by_platform_rows = (
+        await session.execute(select(Chat.platform, func.count()).group_by(Chat.platform))
+    ).all()
+    chats_by_platform = {str(platform): int(count) for platform, count in chats_by_platform_rows}
+    total_chats = sum(chats_by_platform.values())
+    ticket_rows = (
+        await session.execute(select(Ticket.status, func.count()).group_by(Ticket.status))
+    ).all()
+    tickets_by_status = {status: 0 for status in TICKET_STATUSES}
+    tickets_total = 0
+    for raw_status, count in ticket_rows:
+        normalized = normalize_ticket_status(str(raw_status)) or str(raw_status)
+        tickets_by_status[normalized] = tickets_by_status.get(normalized, 0) + int(count)
+        tickets_total += int(count)
+    incidents_total = int(
+        (await session.execute(select(func.count()).select_from(Incident))).scalar_one()
+    )
+    since_day = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%d")
+    since_dt = datetime.now(UTC) - timedelta(days=7)
+    stats_7d = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(ChatDailyStat.messages_total), 0),
+                func.coalesce(func.sum(ChatDailyStat.incidents_total), 0),
+                func.coalesce(func.sum(ChatDailyStat.llm_calls), 0),
+                func.coalesce(func.sum(ChatDailyStat.llm_cost_micros), 0),
+                func.coalesce(func.sum(ChatDailyStat.tokens_saved), 0),
+            ).where(ChatDailyStat.day >= since_day)
+        )
+    ).one()
+    incidents_7d = int(
+        (
+            await session.execute(
+                select(func.count()).select_from(Incident).where(Incident.created_at >= since_dt)
+            )
+        ).scalar_one()
+    )
+    audience_rows = (
+        await session.execute(
+            select(AudienceEvent.event_type, func.count())
+            .where(AudienceEvent.joined_at >= since_dt)
+            .group_by(AudienceEvent.event_type)
+        )
+    ).all()
+    audience_7d = {str(event_type): int(count) for event_type, count in audience_rows}
+    demo_orgs = list(
+        (
+            await session.execute(
+                select(Organization)
+                .where(Organization.is_demo.is_(True))
+                .order_by(Organization.id.desc())
+                .limit(50)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    platform_llm = await _effective_llm_dict(session, None)
+    return {
+        "organizations": {
+            "total": total_orgs,
+            "by_status": orgs_by_status,
+            "demo": demo_orgs_count,
+        },
+        "users_total": total_users,
+        "chats": {"total": total_chats, "by_platform": chats_by_platform},
+        "tickets": {
+            "total": tickets_total,
+            "by_status": tickets_by_status,
+            "unanswered": int(tickets_by_status.get("open", 0))
+            + int(tickets_by_status.get("in_progress", 0)),
+        },
+        "incidents": {"total": incidents_total, "last_7d": incidents_7d},
+        "last_7d": {
+            "messages": int(stats_7d[0] or 0),
+            "incidents": int(stats_7d[1] or 0),
+            "llm_calls": int(stats_7d[2] or 0),
+            "llm_cost_micros": int(stats_7d[3] or 0),
+            "tokens_saved": int(stats_7d[4] or 0),
+            "audience_events": audience_7d,
+        },
+        "demo": {
+            "count": demo_orgs_count,
+            "restrictions": {
+                "is_demo": True,
+                "no_real_chats": True,
+                "no_integrations": True,
+                "no_api_keys": True,
+                "llm_limited": True,
+                "default_incident_retention_days": 1,
+                "note": "Демо-организации изолированы: без подключения реальных чатов, API-ключей, интеграций и внешних вызовов сверх лимитов.",
+            },
+            "items": [
+                {
+                    "id": org.id,
+                    "name": org.name,
+                    "slug": org.slug,
+                    "status": org.status,
+                    "llm_enabled": bool(org.llm_enabled),
+                    "incident_retention_days": int(org.incident_retention_days or 1),
+                    "llm_daily_token_limit": int(org.llm_daily_token_limit or 0),
+                    "created_at": org.created_at.isoformat(),
+                }
+                for org in demo_orgs
+            ],
+        },
+        "platform_llm": {
+            "configured": bool(platform_llm.get("api_key_configured")),
+            "model": platform_llm.get("model"),
+            "enabled": bool(platform_llm.get("enabled", True)),
+        },
+    }
+
+
+@router.get("/superadmin/tickets")
+async def superadmin_tickets(
+    status: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+    ctx: AuthContext = Depends(require_superadmin),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    stmt = select(Ticket)
+    if status:
+        normalized = normalize_ticket_status(status)
+        if normalized is None:
+            raise HTTPException(status_code=400, detail="Некорректный статус тикета")
+        if normalized == "resolved":
+            stmt = stmt.where(Ticket.status.in_(("resolved", "answered")))
+        else:
+            stmt = stmt.where(Ticket.status == normalized)
+    rows = list(
+        (await session.execute(stmt.order_by(Ticket.id.desc()).limit(limit))).scalars().all()
+    )
+    org_ids = {row.org_id for row in rows if row.org_id is not None}
+    org_names: dict[int, str] = {}
+    if org_ids:
+        org_rows = (
+            await session.execute(
+                select(Organization.id, Organization.name).where(Organization.id.in_(org_ids))
+            )
+        ).all()
+        org_names = {int(org_id): str(name) for org_id, name in org_rows}
+    return {
+        "items": [
+            ticket_to_dict(
+                row,
+                org_name=org_names.get(row.org_id) if row.org_id is not None else None,
+            )
+            for row in rows
+        ]
+    }
+
+
+@router.post("/superadmin/tickets/{ticket_id}/reply")
+async def superadmin_ticket_reply(
+    ticket_id: int,
+    payload: TicketReply,
+    ctx: AuthContext = Depends(require_superadmin),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    ticket = await session.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Тикет не найден")
+    next_status = normalize_ticket_status(payload.status) if payload.status else "resolved"
+    if next_status is None:
+        raise HTTPException(status_code=400, detail="Некорректный статус тикета")
+    ticket.answer = payload.answer[:4000]
+    ticket.status = next_status
+    ticket.answered_at = datetime.now(UTC)
+    ticket.answer_delivered = False
+    await audit(
+        session,
+        org_id=ticket.org_id,
+        actor_user_id=ctx.user.id,
+        action="superadmin.ticket_reply",
+        details={"ticket_id": ticket.id, "status": ticket.status},
+    )
+    await session.commit()
+    org_name = None
+    if ticket.org_id is not None:
+        org = await session.get(Organization, ticket.org_id)
+        org_name = org.name if org is not None else None
+    return {"ok": True, "ticket": ticket_to_dict(ticket, org_name=org_name)}
+
+
+@router.patch("/superadmin/tickets/{ticket_id}/status")
+async def superadmin_ticket_status(
+    ticket_id: int,
+    payload: TicketStatusUpdate,
+    ctx: AuthContext = Depends(require_superadmin),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    ticket = await session.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Тикет не найден")
+    normalized = normalize_ticket_status(payload.status)
+    if normalized is None:
+        raise HTTPException(status_code=400, detail="Некорректный статус тикета")
+    ticket.status = normalized
+    await audit(
+        session,
+        org_id=ticket.org_id,
+        actor_user_id=ctx.user.id,
+        action="superadmin.ticket_status",
+        details={"ticket_id": ticket.id, "status": ticket.status},
+    )
+    await session.commit()
+    return {"ok": True, "id": ticket.id, "status": ticket.status}
 
 
 @router.get("/superadmin/requests")

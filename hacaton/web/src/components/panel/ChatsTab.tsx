@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { ALL_CATEGORIES, ApiError, api, categoryLabel, clearToken } from "../../api";
 import type { MeData, PanelChat } from "../../panel-types";
 import { TelegramLinkModal } from "../TelegramLinkModal";
+import { VkConnectPanel } from "./VkConnectPanel";
 
 interface ChatsTabProps {
   me: MeData;
@@ -72,6 +73,7 @@ export function ChatsTab({ me }: ChatsTabProps) {
   const [saveError, setSaveError] = useState("");
   const [saveSuccess, setSaveSuccess] = useState("");
   const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [vkPanelOpen, setVkPanelOpen] = useState(false);
 
   const handleApiError = useCallback(
     (err: unknown, fallback: string) => {
@@ -210,12 +212,26 @@ export function ChatsTab({ me }: ChatsTabProps) {
           <button
             type="button"
             className="btn btn-ghost btn-small"
+            onClick={() => setVkPanelOpen((value) => !value)}
+          >
+            Подключить VK-сообщество
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-small"
             onClick={() => void loadChats()}
           >
             Обновить
           </button>
         </div>
       </div>
+
+      <VkConnectPanel
+        me={me}
+        open={vkPanelOpen}
+        onClose={() => setVkPanelOpen(false)}
+        onConnected={() => void loadChats()}
+      />
 
       {me.org?.is_demo && (
         <div className="banner banner-warn">

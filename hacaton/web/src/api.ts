@@ -8,11 +8,15 @@ import type {
 } from "./api-types";
 import { BRAND_NAME, FALLBACK_BOT_USERNAMES } from "./brand";
 import type {
+  AnalyticsConfigResponse,
+  AnalyticsOverviewResponse,
   AudienceResponse,
   BulkRequestPayload,
   BulkRequestPreviewResponse,
   BulkRequestResult,
   DownloadedFile,
+  IntegrationsPayload,
+  IntegrationsResponse,
   JoinRequestsResponse,
   LLMResponse,
   OrganizationsResponse,
@@ -405,4 +409,102 @@ export async function exportIncidentsCsv(chatId: number | null, days: number) {
 
 export async function exportAudienceJson(chatId: number | null, days: number) {
   return downloadPanelExport({ format: "json", kind: "audience", chat_id: chatId, days });
+}
+
+// ---------------- Stage 7: интеграции VK и BYOK-аналитика ----------------
+
+export async function fetchIntegrations(): Promise<IntegrationsResponse> {
+  return api<IntegrationsResponse>("/api/panel/integrations");
+}
+
+export async function saveIntegrations(
+  payload: IntegrationsPayload,
+): Promise<IntegrationsResponse & { ok: boolean }> {
+  return api<IntegrationsResponse & { ok: boolean }>("/api/panel/integrations", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchAnalyticsConfig(): Promise<AnalyticsConfigResponse> {
+  return api<AnalyticsConfigResponse>("/api/panel/analytics/config");
+}
+
+export async function saveAnalyticsConfig(payload: {
+  tgstat_api_key?: string;
+  clear_tgstat_api_key?: boolean;
+  tgstat_channel?: string;
+  tgstat_enabled?: boolean;
+  vk_stats_enabled?: boolean;
+}): Promise<AnalyticsConfigResponse> {
+  return api<AnalyticsConfigResponse>("/api/panel/analytics/config", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchAnalyticsOverview(days: number): Promise<AnalyticsOverviewResponse> {
+  return api<AnalyticsOverviewResponse>(`/api/panel/analytics/overview?days=${days}`);
+}
+
+export async function importAnalyticsData(
+  format: "csv" | "json",
+  raw: string,
+): Promise<{ ok: boolean; imported: number; days: string[]; source: string }> {
+  const token = getToken();
+  const response = await fetch(`${API_BASE}/api/panel/analytics/import?format=${format}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": format === "json" ? "application/json" : "text/csv",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: raw,
+  });
+  const text = await response.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { detail: text };
+    }
+  }
+  if (!response.ok) {
+    throw new ApiError(response.status, parseDetail(data, response.status));
+  }
+  return data as { ok: boolean; imported: number; days: string[]; source: string };
+}
+
+export async function downloadAnalyticsExport(params: {
+  format: "csv" | "json";
+  kind: "analytics" | "events";
+  days: number;
+}): Promise<DownloadedFile> {
+  const query = new URLSearchParams();
+  query.set("format", params.format);
+  query.set("kind", params.kind);
+  query.set("days", String(params.days));
+  const headers: Record<string, string> = {};
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(`${API_BASE}/api/panel/analytics/export?${query.toString()}`, {
+    headers,
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { detail: text };
+      }
+    }
+    throw new ApiError(response.status, parseDetail(data, response.status));
+  }
+  const blob = await response.blob();
+  const filename =
+    parseContentDispositionFilename(response.headers.get("Content-Disposition")) ??
+    `${params.kind}.${params.format}`;
+  return { blob, filename };
 }

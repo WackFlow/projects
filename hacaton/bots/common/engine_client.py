@@ -90,8 +90,10 @@ class EngineClient:
     async def report_action_results(self, items: list[dict[str, Any]]) -> dict[str, Any]:
         return await self._post("/internal/action-results", {"items": items})
 
-    async def get_action_queue(self, limit: int = 20) -> list[dict[str, Any]]:
-        data = await self._get(f"/internal/action-queue?platform=telegram&limit={int(limit)}")
+    async def get_action_queue(
+        self, limit: int = 20, *, platform: str = "telegram"
+    ) -> list[dict[str, Any]]:
+        data = await self._get(f"/internal/action-queue?platform={platform}&limit={int(limit)}")
         items = data.get("items", [])
         return list(items) if isinstance(items, list) else []
 
@@ -251,6 +253,17 @@ class EngineClient:
     async def support_pending(self, telegram_id: int) -> dict[str, Any]:
         return await self._post("/internal/support/pending", {"telegram_id": telegram_id})
 
+    async def support_pending_all(self, limit: int = 50) -> dict[str, Any]:
+        return await self._get(f"/internal/support/pending-all?limit={int(limit)}")
+
+    async def support_ticket_status(
+        self, telegram_id: int, ticket_id: int, status: str
+    ) -> dict[str, Any]:
+        return await self._post(
+            "/internal/support/ticket-status",
+            {"telegram_id": telegram_id, "ticket_id": ticket_id, "status": status},
+        )
+
     async def support_delivered(self, telegram_id: int, ticket_ids: list[int]) -> dict[str, Any]:
         return await self._post(
             "/internal/support/delivered",
@@ -277,10 +290,20 @@ class EngineClient:
         return await self._post(f"/internal/events-for-org?org_id={org_id}", event)
 
 
-async def process_action_queue(client: Any, executor: Any, limit: int = 20) -> int:
+async def process_action_queue(
+    client: Any,
+    executor: Any,
+    limit: int = 20,
+    *,
+    platform: str = "telegram",
+    resolve_executor: Any = None,
+) -> int:
     """Исполняет элементы очереди массовых действий и отмечает результат в движке."""
     try:
-        items = await client.get_action_queue(limit=limit)
+        if platform == "telegram":
+            items = await client.get_action_queue(limit=limit)
+        else:
+            items = await client.get_action_queue(limit=limit, platform=platform)
     except Exception as exc:
         logger.warning("Не удалось получить очередь действий: %s", exc)
         return 0
@@ -292,9 +315,21 @@ async def process_action_queue(client: Any, executor: Any, limit: int = 20) -> i
         if not isinstance(action, dict):
             logger.warning("Некорректный элемент очереди действий: %s", item.get("id"))
             continue
+        selected_executor = executor
+        if callable(resolve_executor):
+            selected_executor = resolve_executor(item.get("org_id"))
+        if selected_executor is None:
+            await client.complete_action_queue_item(
+                item["id"],
+                ok=False,
+                detail="Адаптер для организации не настроен",
+                error_type="not_configured",
+            )
+            processed += 1
+            continue
         try:
             results = await execute_actions(
-                [action], executor, chat_id=str(item.get("chat_id") or "")
+                [action], selected_executor, chat_id=str(item.get("chat_id") or "")
             )
             if results:
                 result = results[0]

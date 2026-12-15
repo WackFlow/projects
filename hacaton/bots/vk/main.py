@@ -1,20 +1,25 @@
-"""VK-адаптер (бот сообщества): long polling, события и доступные действия."""
+"""VK-адаптер (бот сообщества): события, Callback-контур, long polling и действия."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
-from bots.common.actions import execute_actions
+from bots.common.actions import ActionResult, execute_actions
 from bots.common.config import BotSettings, get_bot_settings
-from bots.common.engine_client import EngineClient, EngineError
+from bots.common.engine_client import EngineClient, EngineError, process_action_queue
 
 logger = logging.getLogger(__name__)
 VK_API = "https://api.vk.com/method"
 VK_API_VERSION = "5.199"
+VK_LONG_POLL_HOSTS = frozenset({"lp.vk.com", "im.vk.com", "vk.com"})
+VK_REQUEST_TIMEOUT = 10.0
+VK_LONG_POLL_TIMEOUT = 40.0
 
 
 def extract_vk_urls(attachments: list[dict[str, Any]] | None) -> list[str]:
@@ -56,31 +61,176 @@ def vk_message_to_event(
             "text": text,
             "urls": extract_vk_urls(message.get("attachments")),
             "reply_to_id": None,
-            "is_forwarded": False,
+            "is_forwarded": bool(message.get("fwd_messages") or message.get("is_forwarded")),
             "forwarded_from": None,
         },
     }
 
 
+def _delete_event(update_object: dict[str, Any], group_id: str | None) -> dict[str, Any] | None:
+    message = (
+        update_object["message"]
+        if isinstance(update_object.get("message"), dict)
+        else update_object
+    )
+    peer_id = message.get("peer_id") or update_object.get("peer_id") or group_id
+    message_id = message.get("conversation_message_id") or message.get("id")
+    if message_id is None:
+        message_ids = update_object.get("message_ids") or message.get("message_ids")
+        if isinstance(message_ids, list) and message_ids:
+            message_id = message_ids[0]
+    if message_id is None or peer_id is None:
+        return None
+    from_id = message.get("from_id") or update_object.get("from_id")
+    user: dict[str, Any] | None = None
+    if from_id is not None:
+        try:
+            if int(from_id) > 0:
+                user = {
+                    "id": str(from_id),
+                    "username": None,
+                    "name": None,
+                    "is_admin": False,
+                    "is_bot": False,
+                }
+        except (TypeError, ValueError):
+            user = None
+    return {
+        "type": "delete",
+        "platform": "vk",
+        "chat": {"platform": "vk", "external_id": str(peer_id), "title": None},
+        "user": user,
+        "message": {"id": str(message_id), "text": ""},
+    }
+
+
+def vk_update_to_event(
+    update: dict[str, Any], *, group_id: str | int | None = None
+) -> dict[str, Any] | None:
+    if not isinstance(update, dict):
+        return None
+    update_type = str(update.get("type") or "")
+    raw_object = update.get("object")
+    obj: dict[str, Any] = raw_object if isinstance(raw_object, dict) else {}
+    effective_group = update.get("group_id") or group_id
+    if update_type == "message_new":
+        message = obj["message"] if isinstance(obj.get("message"), dict) else obj
+        return vk_message_to_event(message)
+    if update_type == "message_edit":
+        message = obj["message"] if isinstance(obj.get("message"), dict) else obj
+        return vk_message_to_event(message, event_type="edit")
+    if update_type in {"message_delete", "message_deny"}:
+        return _delete_event(obj, str(effective_group) if effective_group is not None else None)
+    if update_type in {"group_join", "group_leave"}:
+        user_id = obj.get("user_id")
+        if user_id is None or effective_group is None:
+            return None
+        chat = {"platform": "vk", "external_id": str(effective_group), "title": None}
+        event: dict[str, Any] = {
+            "type": "join" if update_type == "group_join" else "leave",
+            "platform": "vk",
+            "chat": chat,
+            "user": {
+                "id": str(user_id),
+                "username": None,
+                "name": None,
+                "is_admin": False,
+                "is_bot": False,
+            },
+        }
+        link = obj.get("link")
+        if update_type == "group_join" and isinstance(link, str) and link:
+            event["invite_link"] = link
+        return event
+    if update_type in {
+        "group_join_request",
+        "group_candidate_join",
+        "group_candidate_join_request",
+        "group_join_request_new",
+    }:
+        user_id = obj.get("user_id")
+        if user_id is None and isinstance(obj.get("candidate"), dict):
+            user_id = obj["candidate"].get("user_id")
+        if user_id is None or effective_group is None:
+            return None
+        return {
+            "type": "chat_join_request",
+            "platform": "vk",
+            "chat": {"platform": "vk", "external_id": str(effective_group), "title": None},
+            "user": {
+                "id": str(user_id),
+                "username": None,
+                "name": None,
+                "is_admin": False,
+                "is_bot": False,
+            },
+        }
+    return None
+
+
+def is_allowed_vk_long_poll_url(url: str) -> bool:
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or parsed.username or parsed.password:
+        return False
+    host = (parsed.hostname or "").lower()
+    return host in VK_LONG_POLL_HOSTS or host.endswith(".vk.com")
+
+
 class VkAdapter:
     """Исполняет действия движка через VK API; неподдерживаемые действия честно пропускает."""
 
-    def __init__(self, token: str) -> None:
+    def __init__(
+        self,
+        token: str,
+        *,
+        timeout: float = VK_REQUEST_TIMEOUT,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.token = token
+        self.timeout = timeout
+        self._transport = transport
 
-    async def _api(self, method: str, params: dict[str, Any]) -> dict[str, Any] | None:
+    async def _api(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         payload = {**params, "access_token": self.token, "v": VK_API_VERSION}
+        url = f"{VK_API}/{method}"
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                response = await client.post(f"{VK_API}/{method}", data=payload)
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(self.timeout),
+                transport=self._transport,
+                follow_redirects=False,
+            ) as client:
+                response = await client.post(url, data=payload)
                 data = response.json()
-            if "error" in data:
-                logger.info("VK API %s: %s", method, data["error"].get("error_msg"))
-                return None
-            return data.get("response") if isinstance(data.get("response"), dict) else {"ok": True}
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.info("VK API %s недоступен: %s", method, exc)
-            return None
+        except httpx.TimeoutException:
+            logger.info("VK API %s: таймаут", method)
+            return {"ok": False, "detail": "VK API: таймаут", "error_type": "timeout"}
+        except (httpx.HTTPError, ValueError):
+            logger.info("VK API %s недоступен", method)
+            return {"ok": False, "detail": "VK API недоступен", "error_type": "unavailable"}
+        if not isinstance(data, dict):
+            return {
+                "ok": False,
+                "detail": "VK API: некорректный ответ",
+                "error_type": "invalid_response",
+            }
+        if "error" in data:
+            error = data.get("error") if isinstance(data.get("error"), dict) else {}
+            code = error.get("error_code")
+            logger.info("VK API %s: ошибка code=%s", method, code)
+            try:
+                error_code = int(code) if code is not None else None
+            except (TypeError, ValueError):
+                error_code = None
+            return {
+                "ok": False,
+                "detail": "VK API отклонил действие",
+                "error_type": "vk_api_error",
+                "error_code": error_code,
+            }
+        return {"ok": True}
 
     async def reply(
         self,
@@ -88,45 +238,56 @@ class VkAdapter:
         text: str,
         reply_to_message_id: Any = None,
         params: dict[str, Any] | None = None,
-    ) -> bool:
+    ) -> dict[str, Any]:
         if not text:
-            return False
-        result = await self._api(
+            return {"ok": False, "detail": "пустой текст"}
+        peer = str(chat_id or "").strip()
+        if not peer.lstrip("-").isdigit():
+            return {"ok": False, "detail": "некорректный peer_id", "error_type": "invalid_target"}
+        return await self._api(
             "messages.send",
-            {"peer_id": str(chat_id), "message": text[:4000], "random_id": 0},
+            {"peer_id": peer, "message": text[:4000], "random_id": 0},
         )
-        return result is not None
 
     async def delete_message(
         self, chat_id: Any, message_id: Any, params: dict[str, Any] | None = None
-    ) -> bool:
+    ) -> dict[str, Any]:
         if not message_id:
-            return False
-        result = await self._api(
-            "messages.delete",
-            {"message_ids": str(message_id), "delete_for_everyone": 1},
-        )
-        return result is not None
+            return {"ok": False, "detail": "не указан message_id"}
+        payload: dict[str, Any] = {
+            "message_ids": str(message_id),
+            "delete_for_everyone": 1,
+        }
+        peer = str(chat_id or "").strip()
+        if peer.lstrip("-").isdigit():
+            payload["peer_id"] = peer
+        return await self._api("messages.delete", payload)
 
-    async def notify(self, chat_id: Any, text: str, params: dict[str, Any] | None = None) -> bool:
+    async def notify(
+        self, chat_id: Any, text: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         return await self.reply(chat_id, text)
 
     async def kick(
         self, chat_id: Any, user_id: Any, text: str = "", params: dict[str, Any] | None = None
-    ) -> bool:
+    ) -> dict[str, Any]:
         if not user_id:
-            return False
+            return {"ok": False, "detail": "не указан user_id"}
         try:
             peer = int(chat_id)
+            target_user = int(user_id)
         except (TypeError, ValueError):
-            return False
+            return {"ok": False, "detail": "некорректный идентификатор"}
         if peer < 2_000_000_000:
-            return False
+            return {
+                "ok": False,
+                "detail": "VK: исключение доступно только в беседах",
+                "error_type": "unsupported",
+            }
         chat_number = peer - 2_000_000_000
-        result = await self._api(
-            "messages.removeChatUser", {"chat_id": chat_number, "user_id": int(user_id)}
+        return await self._api(
+            "messages.removeChatUser", {"chat_id": chat_number, "user_id": target_user}
         )
-        return result is not None
 
     async def ban(
         self,
@@ -135,8 +296,148 @@ class VkAdapter:
         delete_last_minutes: Any = None,
         text: str = "",
         params: dict[str, Any] | None = None,
-    ) -> bool:
+    ) -> dict[str, Any]:
         return await self.kick(chat_id, user_id, text, params)
+
+
+def _action_to_dict(action: Any) -> dict[str, Any]:
+    if isinstance(action, dict):
+        return dict(action)
+    model_dump = getattr(action, "model_dump", None)
+    if callable(model_dump):
+        return dict(model_dump())
+    return dict(action)
+
+
+def _journal_items(
+    *,
+    chat_id: Any,
+    incident_id: int | None,
+    message_id: Any,
+    actions: list[dict[str, Any]],
+    results: list[ActionResult],
+    verdict: dict[str, Any],
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for index, action in enumerate(actions):
+        action_dict = _action_to_dict(action)
+        action_type = str(action_dict.get("type", ""))
+        result = (
+            results[index]
+            if index < len(results)
+            else ActionResult(action_type, False, "результат не получен")
+        )
+        items.append(
+            {
+                "platform": "vk",
+                "external_chat_id": str(chat_id),
+                "incident_id": incident_id,
+                "message_id": str(message_id) if message_id is not None else None,
+                "action_type": action_type,
+                "verdict": dict(verdict),
+                "attempt": {
+                    "type": action_type,
+                    "payload": action_dict,
+                    "chat_id": str(chat_id),
+                    "index": index,
+                    "attempted": True,
+                },
+                "result": {
+                    "ok": bool(result.ok),
+                    "detail": result.detail,
+                    "error_type": result.error_type,
+                    "error_code": result.error_code,
+                },
+            }
+        )
+    return items
+
+
+def _verdict_from_response(response: dict[str, Any], incident_id: int | None) -> dict[str, Any]:
+    return {
+        "source": "event",
+        "verdict": response.get("verdict"),
+        "action": response.get("action"),
+        "score": response.get("score"),
+        "category": response.get("category"),
+        "categories": list(response.get("categories") or []),
+        "layer": response.get("layer"),
+        "explanation": response.get("explanation"),
+        "incident_id": incident_id,
+        "requires_manual_review": bool(response.get("requires_manual_review", False)),
+    }
+
+
+async def execute_and_report_actions(
+    client: Any,
+    executor: Any,
+    response: dict[str, Any],
+    *,
+    chat_id: str,
+    message_id: Any = None,
+) -> list[ActionResult]:
+    raw_actions = response.get("actions") or []
+    if not raw_actions:
+        return []
+    actions = [_action_to_dict(action) for action in raw_actions]
+    results = await execute_actions(actions, executor, chat_id=chat_id)
+    incident_id = response.get("incident_id")
+    try:
+        incident_value = int(incident_id) if incident_id is not None else None
+    except (TypeError, ValueError):
+        incident_value = None
+    items = _journal_items(
+        chat_id=chat_id,
+        incident_id=incident_value,
+        message_id=message_id,
+        actions=actions,
+        results=results,
+        verdict=_verdict_from_response(response, incident_value),
+    )
+    report = getattr(client, "report_action_results", None)
+    if callable(report):
+        try:
+            await report(items)
+        except EngineError as exc:
+            logger.warning("Не удалось отправить журнал действий VK: %s", exc)
+        except Exception as exc:
+            logger.warning("Ошибка отправки журнала действий VK: %s", exc)
+    return results
+
+
+async def dispatch_update(
+    update: dict[str, Any],
+    *,
+    group_id: str | int | None,
+    org_id: int | None,
+    client: Any,
+    executor: Any,
+    ensured: set[str] | None = None,
+) -> dict[str, Any] | None:
+    event = vk_update_to_event(update, group_id=group_id)
+    if event is None:
+        return None
+    chat_id = str(event["chat"]["external_id"])
+    try:
+        if org_id is not None and ensured is not None and chat_id not in ensured:
+            await client.ensure_chat(org_id=int(org_id), platform="vk", external_chat_id=chat_id)
+            ensured.add(chat_id)
+        if org_id is not None:
+            response = await client.send_event_for_org(event, int(org_id))
+        else:
+            response = await client.send_event(event)
+    except EngineError as exc:
+        logger.warning("VK событие не обработано: %s", exc)
+        return None
+    message_payload = event.get("message") if isinstance(event.get("message"), dict) else {}
+    await execute_and_report_actions(
+        client,
+        executor,
+        response,
+        chat_id=chat_id,
+        message_id=message_payload.get("id") if message_payload else None,
+    )
+    return response
 
 
 async def long_poll_one(
@@ -154,19 +455,26 @@ async def long_poll_one(
             response = await client_http.get(
                 f"{VK_API}/groups.getLongPollServer",
                 params={"group_id": group_id, "access_token": token, "v": VK_API_VERSION},
+                timeout=VK_REQUEST_TIMEOUT,
             )
             data = response.json()
             server = data.get("response")
             if not server:
-                logger.warning("VK long poll server не получен: %s", data.get("error"))
+                logger.warning("VK long poll server не получен")
                 await asyncio.sleep(5)
                 continue
             key = server["key"]
             ts = server["ts"]
+            server_url = str(server.get("server") or "")
+            if not is_allowed_vk_long_poll_url(server_url):
+                logger.warning("VK long poll server отклонён белым списком")
+                await asyncio.sleep(5)
+                continue
             while True:
                 poll = await client_http.get(
-                    server["server"],
+                    server_url,
                     params={"act": "a_check", "key": key, "ts": ts, "wait": 25},
+                    timeout=VK_LONG_POLL_TIMEOUT,
                 )
                 poll_data = poll.json()
                 if "failed" in poll_data:
@@ -176,36 +484,18 @@ async def long_poll_one(
                     break
                 ts = poll_data.get("ts", ts)
                 for update in poll_data.get("updates", []):
-                    update_type = update.get("type")
-                    if update_type == "message_new":
-                        event = vk_message_to_event(update.get("object", {}).get("message", {}))
-                    elif update_type == "message_edit":
-                        message = update.get("object", {})
-                        message = (
-                            message.get("message", message) if isinstance(message, dict) else {}
-                        )
-                        event = vk_message_to_event(message, event_type="edit")
-                    else:
+                    if not isinstance(update, dict):
                         continue
-                    if event is None:
-                        continue
-                    chat_id = event["chat"]["external_id"]
-                    try:
-                        if org_id and chat_id not in ensured:
-                            await client.ensure_chat(
-                                org_id=int(org_id), platform="vk", external_chat_id=chat_id
-                            )
-                            ensured.add(chat_id)
-                        if org_id:
-                            result = await client.send_event_for_org(event, int(org_id))
-                        else:
-                            result = await client.send_event(event)
-                    except EngineError as exc:
-                        logger.warning("VK событие не обработано: %s", exc)
-                        continue
-                    await execute_actions(result.get("actions") or [], executor, chat_id=chat_id)
+                    await dispatch_update(
+                        update,
+                        group_id=group_id,
+                        org_id=int(org_id) if org_id is not None else None,
+                        client=client,
+                        executor=executor,
+                        ensured=ensured,
+                    )
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-            logger.info("VK polling ошибка: %s", exc)
+            logger.info("VK polling ошибка: %s", type(exc).__name__)
             await asyncio.sleep(5)
 
 
@@ -216,6 +506,28 @@ async def run_for_config(
     await long_poll_one(config, client, executor, http_client)
 
 
+async def action_queue_loop(
+    client: EngineClient,
+    resolve_executor: Any,
+    *,
+    interval: float = 5.0,
+) -> None:
+    while True:
+        try:
+            await process_action_queue(
+                client,
+                None,
+                limit=20,
+                platform="vk",
+                resolve_executor=resolve_executor,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("VK очередь действий: %s", type(exc).__name__)
+        await asyncio.sleep(interval)
+
+
 async def main_async() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -223,36 +535,68 @@ async def main_async() -> None:
     settings: BotSettings = get_bot_settings()
     client = EngineClient(settings.engine_base_url, settings.internal_token)
     configs: list[dict[str, Any]] = []
+    waiting_logged = False
     try:
-        data = await client.adapter_configs("vk")
-        configs = list(data.get("items") or [])
-    except EngineError as exc:
-        logger.info("Конфигурация VK из движка недоступна: %s", exc)
-    if not configs and settings.vk_group_token and settings.vk_group_id:
-        configs = [
-            {
-                "org_id": None,
-                "group_id": settings.vk_group_id,
-                "token": settings.vk_group_token,
-            }
-        ]
-    if not configs:
-        if settings.bots_dry_run:
-            logger.info("BOTS_DRY_RUN: VK-адаптер не настроен, запуск пропущен")
-            return
-        raise SystemExit(
-            "Нет подключённого VK-сообщества: укажите токен в панели или VK_GROUP_TOKEN/VK_GROUP_ID"
+        while True:
+            try:
+                data = await client.adapter_configs("vk")
+                configs = list(data.get("items") or [])
+            except EngineError as exc:
+                logger.info("Конфигурация VK из движка недоступна: %s", exc)
+            if not configs and settings.vk_group_token and settings.vk_group_id:
+                configs = [
+                    {
+                        "org_id": None,
+                        "group_id": settings.vk_group_id,
+                        "token": settings.vk_group_token,
+                    }
+                ]
+            if configs:
+                break
+            if settings.bots_dry_run:
+                logger.info("BOTS_DRY_RUN: VK-адаптер не настроен, запуск пропущен")
+                await client.close()
+                return
+            if not waiting_logged:
+                logger.info("VK-адаптер ожидает подключения VK-сообщества")
+                waiting_logged = True
+            await asyncio.sleep(30)
+        executors = {
+            (int(config["org_id"]) if config.get("org_id") is not None else None): VkAdapter(
+                str(config["token"])
+            )
+            for config in configs
+        }
+        fallback_executor = executors.get(None) or (
+            next(iter(executors.values())) if len(executors) == 1 else None
         )
-    async with httpx.AsyncClient(timeout=30.0) as http_client:
-        tasks = [
-            asyncio.create_task(run_for_config(config, client, http_client)) for config in configs
-        ]
-        try:
-            await asyncio.gather(*tasks)
-        finally:
-            for task in tasks:
-                task.cancel()
-    await client.close()
+
+        def resolve_executor(org_id: Any) -> VkAdapter | None:
+            if org_id is not None:
+                try:
+                    selected = executors.get(int(org_id))
+                except (TypeError, ValueError):
+                    selected = None
+                if selected is not None:
+                    return selected
+            return fallback_executor
+
+        async with httpx.AsyncClient(timeout=30.0) as http_client:
+            queue_task = asyncio.create_task(action_queue_loop(client, resolve_executor))
+            tasks = [
+                asyncio.create_task(run_for_config(config, client, http_client))
+                for config in configs
+            ]
+            try:
+                await asyncio.gather(*tasks)
+            finally:
+                queue_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await queue_task
+                for task in tasks:
+                    task.cancel()
+    finally:
+        await client.close()
 
 
 def main() -> None:

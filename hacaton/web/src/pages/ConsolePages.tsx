@@ -3,6 +3,7 @@ import { IncidentsTab } from "../components/panel/IncidentsTab";
 import { LlmTab } from "../components/panel/LlmTab";
 import { OverviewTab } from "../components/panel/OverviewTab";
 import { useConsole } from "../layouts/ConsoleLayout";
+import { Analytics } from "./Analytics";
 import { Audience } from "./Audience";
 import { Playground } from "./Playground";
 import { Requests } from "./Requests";
@@ -30,6 +31,10 @@ export function AppRequests() {
 
 export function AppAudience() {
   return <Audience />;
+}
+
+export function AppAnalytics() {
+  return <Analytics />;
 }
 
 export function AppRules() {

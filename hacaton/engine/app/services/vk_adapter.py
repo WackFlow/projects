@@ -1,0 +1,173 @@
+"""VK Callback API: преобразование событий, проверка secret/подписи."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+from typing import Any
+
+from app.core.events import Event
+
+
+def extract_vk_urls(attachments: Any) -> list[str]:
+    urls: list[str] = []
+    if not isinstance(attachments, list):
+        return urls
+    for item in attachments:
+        if not isinstance(item, dict):
+            continue
+        for key in ("link", "url"):
+            nested = item.get(key)
+            if isinstance(nested, dict):
+                url = nested.get("url") or nested.get("href")
+                if url:
+                    urls.append(str(url))
+                break
+        direct = item.get("url")
+        if direct and direct not in urls:
+            urls.append(str(direct))
+    return urls
+
+
+def _message_event(message: dict[str, Any], event_type: str = "message") -> Event | None:
+    peer_id = message.get("peer_id")
+    from_id = message.get("from_id")
+    if peer_id is None:
+        return None
+    cid = message.get("conversation_message_id")
+    if cid is None:
+        cid = message.get("id")
+    text = str(message.get("text") or "")
+    urls = extract_vk_urls(message.get("attachments"))
+    user: dict[str, Any] | None = None
+    if from_id is not None:
+        try:
+            if int(from_id) > 0:
+                user = {"id": str(from_id)}
+        except (TypeError, ValueError):
+            user = {"id": str(from_id)}
+    return Event(
+        type=event_type,
+        platform="vk",
+        chat={"platform": "vk", "external_id": str(peer_id)},
+        user=user,
+        message={
+            "id": str(cid) if cid is not None else None,
+            "text": text,
+            "urls": urls,
+            "is_forwarded": bool(message.get("fwd_messages") or message.get("is_forwarded")),
+        },
+    )
+
+
+def _group_chat(group_id: Any) -> dict[str, Any]:
+    return {"platform": "vk", "external_id": str(group_id)}
+
+
+def _extract_request_user_id(obj: dict[str, Any]) -> Any:
+    if obj.get("user_id") is not None:
+        return obj.get("user_id")
+    candidate = obj.get("candidate")
+    if isinstance(candidate, dict):
+        return candidate.get("user_id")
+    return None
+
+
+def vk_payload_to_event(
+    payload: dict[str, Any], *, default_group_id: str | None = None
+) -> Event | None:
+    event_type = str(payload.get("type") or "")
+    raw_object = payload.get("object")
+    obj: dict[str, Any] = raw_object if isinstance(raw_object, dict) else {}
+    group_id = payload.get("group_id") or default_group_id
+    if event_type == "message_new":
+        message = obj["message"] if isinstance(obj.get("message"), dict) else obj
+        return _message_event(message, "message")
+    if event_type == "message_edit":
+        message = obj["message"] if isinstance(obj.get("message"), dict) else obj
+        return _message_event(message, "edit")
+    if event_type in {"message_delete", "message_deny"}:
+        message = obj["message"] if isinstance(obj.get("message"), dict) else obj
+        peer_id = message.get("peer_id") or obj.get("peer_id") or group_id
+        message_id = message.get("conversation_message_id") or message.get("id")
+        message_ids = obj.get("message_ids") or message.get("message_ids")
+        if message_id is None and isinstance(message_ids, list) and message_ids:
+            message_id = message_ids[0]
+        if message_id is None or peer_id is None:
+            return None
+        from_id = message.get("from_id") or obj.get("from_id")
+        user: dict[str, Any] | None = None
+        if from_id is not None:
+            try:
+                if int(from_id) > 0:
+                    user = {"id": str(from_id)}
+            except (TypeError, ValueError):
+                user = None
+        return Event(
+            type="delete",
+            platform="vk",
+            chat=_group_chat(peer_id),
+            user=user,
+            message={"id": str(message_id), "text": ""},
+        )
+    if event_type == "group_join":
+        user_id = obj.get("user_id")
+        if user_id is None or group_id is None:
+            return None
+        link = obj.get("link")
+        return Event(
+            type="join",
+            platform="vk",
+            chat=_group_chat(group_id),
+            user={"id": str(user_id)},
+            invite_link=str(link) if isinstance(link, str) and link else None,
+        )
+    if event_type == "group_leave":
+        user_id = obj.get("user_id")
+        if user_id is None or group_id is None:
+            return None
+        return Event(
+            type="leave",
+            platform="vk",
+            chat=_group_chat(group_id),
+            user={"id": str(user_id)},
+        )
+    if event_type in {
+        "group_join_request",
+        "group_candidate_join",
+        "group_candidate_join_request",
+        "group_join_request_new",
+    }:
+        user_id = _extract_request_user_id(obj)
+        if user_id is None or group_id is None:
+            return None
+        return Event(
+            type="chat_join_request",
+            platform="vk",
+            chat=_group_chat(group_id),
+            user={"id": str(user_id)},
+        )
+    return None
+
+
+def verify_vk_secret(
+    *,
+    secret: str,
+    body_secret: str | None,
+    header_secret: str | None,
+    signature: str | None,
+    raw_body: bytes,
+) -> bool:
+    if not secret:
+        return False
+    for candidate in (body_secret, header_secret):
+        if candidate and hmac.compare_digest(str(candidate), secret):
+            return True
+    if signature:
+        sig = str(signature).strip()
+        if sig.lower().startswith("sha256="):
+            sig = sig[7:]
+        expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(sig.lower(), expected):
+            return True
+    return False

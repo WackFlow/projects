@@ -48,12 +48,13 @@ class Event(BaseModel):
     type: Literal[
         "message",
         "edit",
+        "delete",
         "join",
         "leave",
-        "command",
-        "callback",
         "chat_member",
         "chat_join_request",
+        "callback",
+        "command",
     ]
     platform: str = "telegram"
     chat: ChatInfo

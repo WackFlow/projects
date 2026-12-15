@@ -629,10 +629,27 @@ async def handle_event(
         return await _handle_join_request(session, chat, settings, event, cache, brand, started)
     if event.type == "leave":
         if event.user:
+            await record_audience_event(
+                session,
+                chat,
+                event.user,
+                "leave",
+                status="left",
+            )
             await _update_activity(
                 session, chat, event.user.id, event.user.username, is_message=False
             )
         return EventResponse(layer="L0", trace={"L0": {"leave": True}})
+    if event.type == "delete":
+        return EventResponse(
+            layer="L0",
+            trace={
+                "L0": {
+                    "deleted": True,
+                    "message_id": event.message.id if event.message else None,
+                }
+            },
+        )
     if event.type == "callback":
         return await _handle_callback(session, chat, event, brand, cache=cache)
     if event.type == "command":

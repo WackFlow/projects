@@ -109,6 +109,40 @@ services:
       - backend
     logging: *default-logging
 
+  telegram_support:
+    image: easycontur-backend:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      ENGINE_BASE_URL: http://engine:8000
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://easycontur.cloud-ip.cc}
+      BOTS_DRY_RUN: "false"
+    command: ["python", "-m", "bots.telegram_support.main"]
+    depends_on:
+      engine:
+        condition: service_healthy
+    networks:
+      - backend
+    logging: *default-logging
+
+  vk_adapter:
+    image: easycontur-backend:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      ENGINE_BASE_URL: http://engine:8000
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://easycontur.cloud-ip.cc}
+      BOTS_DRY_RUN: "false"
+    command: ["python", "-m", "bots.vk.main"]
+    depends_on:
+      engine:
+        condition: service_healthy
+    networks:
+      - backend
+    logging: *default-logging
+
   caddy:
     build:
       context: .

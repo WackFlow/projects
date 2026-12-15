@@ -26,6 +26,7 @@ from app.models.entities import (
 from app.services.face_control import RiskAssessment
 from app.services.policy_service import bump_policy_version
 from app.services.stats import audit
+from app.services.support_service import purge_old_tickets
 
 AUDIENCE_TTL_DAYS = 7
 JOIN_REQUEST_TTL_HOURS = 48
@@ -413,6 +414,7 @@ async def run_maintenance(
             ro_lifted += 1
 
     purged = await purge_expired_metadata(session, now=moment)
+    tickets_purged = await purge_old_tickets(session)
     await session.flush()
     return {
         "captcha_expired": captcha_expired,
@@ -429,6 +431,7 @@ async def run_maintenance(
         "purged_join_requests": purged["join_requests"],
         "captcha_challenges_purged": purged["captcha_challenges"],
         "purged_captcha_challenges": purged["captcha_challenges"],
+        "tickets_purged": tickets_purged,
     }
 
 

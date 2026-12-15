@@ -105,7 +105,15 @@ class Organization(Base):
     llm_daily_token_limit: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     vk_group_id: Mapped[str | None] = mapped_column(String(60))
     vk_group_token_enc: Mapped[str | None] = mapped_column(Text)
+    vk_callback_secret_enc: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
+    vk_confirmation_code_enc: Mapped[str] = mapped_column(
+        Text, default="", server_default=text("''")
+    )
     max_bot_token_enc: Mapped[str | None] = mapped_column(Text)
+    tgstat_api_key_enc: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
+    analytics_settings: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'::json")
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -494,6 +502,25 @@ class LlmUsageDaily(Base):
     llm_completion_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     llm_cost_micros: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     tokens_saved: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class AnalyticsMetric(Base):
+    __tablename__ = "analytics_metrics"
+    __table_args__ = (
+        UniqueConstraint("org_id", "source", "day", name="uq_analytics_org_source_day"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    source: Mapped[str] = mapped_column(String(30), default="manual")
+    day: Mapped[str] = mapped_column(String(10), index=True)
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )

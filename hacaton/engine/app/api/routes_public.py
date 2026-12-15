@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,11 +21,12 @@ from app.core.events import (
     Event,
     EventResponse,
 )
-from app.core.security import hash_token
+from app.core.security import decrypt_secret, hash_token
 from app.db import get_db
 from app.models.entities import Organization
 from app.pipeline.base import as_dict
 from app.services.analysis_service import AnalysisOutcome, analyze_text, check_request
+from app.services.audience_service import enqueue_action
 from app.services.commands import handle_command
 from app.services.event_service import (
     ChatOwnershipError,
@@ -35,6 +37,7 @@ from app.services.event_service import (
     load_chat,
 )
 from app.services.settings import get_brand_name, is_approval_required
+from app.services.vk_adapter import verify_vk_secret, vk_payload_to_event
 
 router = APIRouter()
 
@@ -393,3 +396,95 @@ async def internal_link_chat(
         "platform": chat.platform,
         "external_id": chat.external_id,
     }
+
+
+@router.post("/api/v1/vk/callback")
+async def vk_callback(
+    request: Request,
+    secret: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_db),
+) -> PlainTextResponse:
+    raw_body = await request.body()
+    if len(raw_body) > 256_000:
+        raise HTTPException(status_code=413, detail="Слишком большой запрос")
+    try:
+        payload = await request.json()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Некорректный JSON") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Ожидается объект события")
+    group_id = payload.get("group_id")
+    if group_id is None:
+        raise HTTPException(status_code=400, detail="Не указан group_id")
+    org = (
+        await session.execute(select(Organization).where(Organization.vk_group_id == str(group_id)))
+    ).scalar_one_or_none()
+    if org is None:
+        raise HTTPException(status_code=403, detail="VK-сообщество не подключено")
+    if org.status != "approved" or org.is_demo:
+        raise HTTPException(status_code=403, detail="VK-сообщество недоступно")
+    stored_secret = decrypt_secret(org.vk_callback_secret_enc or "")
+    if not stored_secret:
+        raise HTTPException(status_code=403, detail="Callback-секрет не настроен")
+    body_secret = payload.get("secret") if isinstance(payload.get("secret"), str) else None
+    header_secret = request.headers.get("X-VK-Secret") or request.headers.get("X-Callback-Secret")
+    signature = request.headers.get("X-VK-Signature") or request.headers.get("X-Signature")
+    if not verify_vk_secret(
+        secret=stored_secret,
+        body_secret=body_secret,
+        header_secret=header_secret,
+        signature=signature,
+        raw_body=raw_body,
+    ):
+        raise HTTPException(status_code=403, detail="Неверный секрет или подпись")
+    event_type = str(payload.get("type") or "")
+    if event_type == "confirmation":
+        code = decrypt_secret(org.vk_confirmation_code_enc or "")
+        if not code:
+            raise HTTPException(status_code=409, detail="Код подтверждения не настроен")
+        return PlainTextResponse(code)
+    event = vk_payload_to_event(payload, default_group_id=str(group_id))
+    if event is None:
+        return PlainTextResponse("ok")
+    try:
+        response = await handle_event(session, event, org_id_for_ingest=org.id)
+    except DemoIngestError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ChatOwnershipError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    chat = await load_chat(session, event.platform, event.chat.external_id)
+    if chat is not None and response.actions:
+        verdict = {
+            "source": "vk_callback",
+            "verdict": response.verdict,
+            "action": response.action,
+            "score": response.score,
+            "category": response.category,
+            "categories": list(response.categories or []),
+            "layer": response.layer,
+            "explanation": response.explanation,
+            "incident_id": response.incident_id,
+            "requires_manual_review": bool(response.requires_manual_review),
+        }
+        event_message_id = event.message.id if event.message else None
+        for index, action in enumerate(response.actions):
+            action_payload = action.model_dump()
+            row = await enqueue_action(
+                session,
+                org_id=chat.org_id,
+                chat=chat,
+                action_type=action.type,
+                action_payload=action_payload,
+                chat_external_id=chat.external_id,
+                verdict=verdict,
+                attempt_extra={
+                    "index": index,
+                    "attempted": False,
+                    "source": "vk_callback",
+                },
+            )
+            row.incident_id = response.incident_id
+            if event_message_id is not None:
+                row.message_id = str(event_message_id)
+    await session.commit()
+    return PlainTextResponse("ok")
