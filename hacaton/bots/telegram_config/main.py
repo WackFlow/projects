@@ -11,6 +11,7 @@ import contextlib
 import logging
 import re
 import weakref
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -310,7 +311,7 @@ async def _edit_or_answer(
     reply_markup: Any = _KEEP_MARKUP,
     parse_mode: str | None = None,
 ) -> None:
-    edit_text = getattr(message, "edit_text", None)
+    edit_text: Callable[..., Awaitable[object]] | None = getattr(message, "edit_text", None)
     if callable(edit_text):
         kwargs: dict[str, Any] = {}
         if reply_markup is not _KEEP_MARKUP:
@@ -701,7 +702,7 @@ async def handle_neworg(message: Any, client: EngineClient, settings: BotSetting
     except EngineError as exc:
         await message.answer(f"Не удалось создать организацию: {_sanitize_error(exc, settings)}")
         return
-    org = data.get("org") if isinstance(data.get("org"), dict) else {}
+    org = data["org"] if isinstance(data.get("org"), dict) else {}
     if not org and isinstance(data.get("organization"), dict):
         org = data["organization"]
     created_name = org.get("name") or data.get("name") or name
@@ -789,7 +790,7 @@ async def _handle_org_select(
     try:
         updated = await client.config_organizations(tg_id)
     except EngineError:
-        org = result.get("org") if isinstance(result.get("org"), dict) else {}
+        org = result["org"] if isinstance(result.get("org"), dict) else {}
         selected_name = org.get("name") or result.get("name") or f"#{org_id}"
         await _edit_or_answer(
             message,
@@ -844,7 +845,9 @@ def _decision_result_line(org_id: int, decision: str, data: dict[str, Any]) -> s
 async def _call_org_decision(
     client: EngineClient, org_id: int, telegram_id: int, decision: str
 ) -> dict[str, Any]:
-    method = getattr(client, "config_organization_decision", None)
+    method: Callable[[int, int, str], Awaitable[object]] | None = getattr(
+        client, "config_organization_decision", None
+    )
     if not callable(method):
         method = getattr(client, "decide_organization", None)
     if not callable(method):
@@ -1052,7 +1055,7 @@ def _notification_markup(buttons: Any) -> InlineKeyboardMarkup | None:
 async def _report_notification_result(
     client: Any, notification_id: int, *, ok: bool, error: str = ""
 ) -> None:
-    reporter = getattr(client, "notification_result", None)
+    reporter: Callable[..., Awaitable[object]] | None = getattr(client, "notification_result", None)
     if not callable(reporter):
         return
     try:
@@ -1063,7 +1066,9 @@ async def _report_notification_result(
 
 async def deliver_pending_notifications(bot: Bot, client: EngineClient, *, limit: int = 50) -> int:
     """Доставляет pending-уведомления из outbox движка через токен Конфигуратора."""
-    fetcher = getattr(client, "notifications_pending", None)
+    fetcher: Callable[..., Awaitable[object]] | None = getattr(
+        client, "notifications_pending", None
+    )
     if not callable(fetcher):
         return 0
     try:

@@ -13,7 +13,7 @@ down_revision: str | None = "0014_product_governance"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-COLUMNS: tuple[tuple[str, sa.Column[sa.types.TypeEngine[object]]], ...] = (
+COLUMNS = (
     (
         "webhooks",
         sa.Column("secret_secondary_enc", sa.Text(), nullable=False, server_default=sa.text("''")),

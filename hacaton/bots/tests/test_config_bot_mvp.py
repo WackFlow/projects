@@ -112,7 +112,7 @@ class FakeCallback:
         chat_type: str = "private",
     ) -> None:
         self.data = data
-        self.message = message or FakeMessage(
+        self.message: FakeMessage | None = message or FakeMessage(
             user_id=user_id,
             username=username,
             full_name=full_name,
@@ -620,6 +620,7 @@ async def test_auth_confirm_foreign_token_and_malformed_callbacks_do_not_crash()
     empty = FakeCallback("authconfirm:")
     await config_main.handle_callback(empty, client, _settings())  # type: ignore[arg-type]
     assert empty.answers
+    assert empty.message is not None
     assert empty.message.edits
 
     garbage = FakeCallback("totally:unknown")
@@ -843,6 +844,7 @@ async def test_org_engine_error_is_handled() -> None:
     callback = FakeCallback("cfg:org")
     await config_main.handle_callback(callback, client, _settings())  # type: ignore[arg-type]
     assert callback.answers
+    assert callback.message is not None
     assert "Не удалось загрузить организации" in callback.message.last_answer_text
 
 
@@ -1860,6 +1862,7 @@ async def test_group_callbacks_are_ignored_including_decisions_and_auth() -> Non
         callback = FakeCallback(data, user_id=1001, chat_type="supergroup")
         await config_main.handle_callback(callback, client, settings)  # type: ignore[arg-type]
         assert callback.answers == [], data
+        assert callback.message is not None, data
         assert callback.message.answers == [], data
         assert callback.message.edits == [], data
 

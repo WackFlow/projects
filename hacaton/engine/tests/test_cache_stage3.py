@@ -122,6 +122,7 @@ async def test_memory_and_redis_cache_ttl_json_incr_push_and_close(
     for cache in caches:
         await cache.set("json", {"a": [1, 2]}, 10)
         first = await cache.get("json")
+        assert isinstance(first, dict)
         assert first == {"a": [1, 2]}
         first["a"].append(3)
         assert await cache.get("json") == {"a": [1, 2]}

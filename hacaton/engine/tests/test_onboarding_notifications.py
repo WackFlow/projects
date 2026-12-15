@@ -568,9 +568,9 @@ async def test_web_decision_demo_preserved_statuses_and_allowlist_cancel(
         )
         assert stale.status_code == 409
     async with get_session_factory()() as session:
-        assert (await session.get(Organization, approved_id)).status == "approved"
-        assert (await session.get(Organization, rejected_id)).status == "rejected"
-        assert (await session.get(Organization, demo_org_id)).status == "demo"
+        assert (await session.get_one(Organization, approved_id)).status == "approved"
+        assert (await session.get_one(Organization, rejected_id)).status == "rejected"
+        assert (await session.get_one(Organization, demo_org_id)).status == "demo"
 
     # Уведомление админу отменяется, если allowlist изменился до доставки.
     monkeypatch.setattr(settings, "superadmin_telegram_ids", "950002")

@@ -1,6 +1,6 @@
 # Деплой EasyContur на VPS (Ubuntu 24.04, Docker Compose + Caddy HTTPS)
 
-Схема: наружу открыты только `80/443` у `caddy`. `engine`, `postgres`, `redis` и боты работают во внутренних сетях Docker без опубликованных портов; `caddy` раздаёт статику из `/srv` (вшита в образ, без named volume) и проксирует только `/api/*` и `/health` на `engine:8000`. `/internal/*` снаружи всегда `404`. TLS-сертификат Caddy получает автоматически (Let's Encrypt) для `DOMAIN`.
+Снаружи доступны только 80/443 Caddy: статика из `/srv`, `/api/*`, `/health`, `/live`, `/ready`. Маршруты `/internal/*` и `/metrics` закрыты ответом 404. Не публикуйте порты БД, кешей и `engine`. TLS для `DOMAIN` получает Caddy.
 
 ## 1. Подготовка сервера
 
@@ -29,11 +29,12 @@ DNS A-запись домена (`DOMAIN`, по умолчанию `easycontur.c
 
 ## 2. Код и `.env`
 
-Скопируйте репозиторий (или архив проекта) на сервер, например в `/opt/easycontur`, и создайте `.env` рядом с `docker-compose.yml`:
+В примерах корень Git находится в `/opt/easycontur`, приложение в `/opt/easycontur/hacaton`. Для архива без Git перейдите сразу в каталог с `docker-compose.yml` и не выполняйте команды Git. Только на новом стенде создайте окружение:
 
 ```bash
-cd /opt/easycontur
-cp .env.example .env
+cd /opt/easycontur/hacaton
+umask 077
+cp -n .env.example .env
 chmod 600 .env
 nano .env
 ```
@@ -48,6 +49,9 @@ nano .env
 - `JWT_SECRET=...` — отдельный криптостойкий секрет (на будущие JWT-токены)
 - `INTERNAL_SERVICE_TOKEN=...` — криптостойкий токен внутреннего API (одинаковый у движка и ботов)
 - `REDIS_URL=redis://redis:6379/0`
+- `CONTEXT_REDIS_URL=redis://redis_context:6379/0`, `CONTEXT_CACHE_TTL_SECONDS=1800`
+- `METRICS_TOKEN` задайте отдельно: при пустом значении внутренний `/metrics` не требует авторизации.
+- Для первого запуска без внешних расходов `LLM_PROVIDER=disabled`. Укажите `MAX_ENABLED=false` до согласования интеграции. У ботов Compose принудительно задано `BOTS_DRY_RUN=false`: используйте выделенные токены и shadow в организации, не запускайте второй polling с тем же токеном.
 - `BRAND_NAME=EasyContur`
 - `TELEGRAM_MODERATOR_BOT_TOKEN=...`, `TELEGRAM_CONFIG_BOT_TOKEN=...`, `TELEGRAM_SUPPORT_BOT_TOKEN=...`
 - `TELEGRAM_MODERATOR_BOT_USERNAME=EasyConturMod_bot`, `TELEGRAM_CONFIG_BOT_USERNAME=EasyContur_app`, `TELEGRAM_SUPPORT_BOT_USERNAME=EasyConturHelp_bot`
@@ -55,30 +59,21 @@ nano .env
 - `SPACE_ALLOWED_ORIGINS=...` — origin витрины Space через запятую (например `https://showcase.space.example,https://*.space.example`); `https://easycontur.cloud-ip.cc` остаётся в CORS автоматически из `PUBLIC_BASE_URL`
 - `ALLOWED_WEBHOOK_HOSTS=...` — опциональный белый список доменов исходящих вебхуков (если пусто — разрешены любые публичные хосты после SSRF-проверки)
 
-Пример генерации секретов (не коммитьте вывод и `.env` в git):
-
-```bash
-python3 - <<'PY'
-import base64, secrets
-print("POSTGRES_PASSWORD=" + secrets.token_hex(24))
-print("INTERNAL_SERVICE_TOKEN=" + secrets.token_urlsafe(40))
-print("JWT_SECRET=" + secrets.token_hex(32))
-print("SECRET_KEY=" + base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
-PY
-```
+Генерируйте независимые значения в менеджере секретов, не печатайте их в терминал. Для пароля PostgreSQL используйте URL-безопасный алфавит: Compose вставляет значение в DSN. Не генерируйте заново ключи при обновлении. Если задан `SECRET_KEY_RING`, первый ключ используется для записи. Сначала добавьте новый ключ перед старыми, проверьте `docker compose exec -T engine python scripts/rotate_secrets.py --dry-run` и только после резервного копирования согласуйте перешифрование. Не удаляйте старые ключи до проверки всех данных и архивов.
 
 `.env` должен оставаться только на сервере с правами `600` и не попадать в образы (исключён `.dockerignore`) и в git.
 
 ## 3. Запуск стека
 
 ```bash
-cd /opt/easycontur
+set -eu
+cd /opt/easycontur/hacaton
 docker compose config -q
-docker compose up -d --build
-docker compose ps
+docker compose up -d --build --wait --wait-timeout 240
+docker compose ps -a
 ```
 
-Сервисы (8): `postgres` (healthcheck), `redis` (healthcheck), `engine` (при старте `alembic -c alembic.ini upgrade head`, затем `uvicorn ... --proxy-headers --forwarded-allow-ips="*"`, healthcheck `/health`), `telegram_moderator`, `telegram_config`, `telegram_support`, `vk_adapter` (long polling, ждут healthy `engine`), `caddy` (`80/443`, TLS и статика `web/dist`). Порт `8000` у `engine` наружу не опубликован.
+Нужен актуальный Docker Compose v2 с `--wait`. Десять сервисов: PostgreSQL 16, два Redis 7, одноразовый `migrate`, `engine`, три Telegram-бота, `vk_adapter` и `caddy`. `migrate` запускает `scripts/run_migrations.py` под advisory lock и должен завершиться с кодом 0. `engine` ждёт обеих кеш-служб, БД и миграций. Его healthcheck использует `/ready`, не `/health`. Убедитесь, что старые polling-процессы выключены.
 
 ## 4. Логи и проверка
 
@@ -92,6 +87,9 @@ docker compose logs --tail=100 telegram_moderator telegram_config telegram_suppo
 
 ```bash
 curl -fsS https://easycontur.cloud-ip.cc/health
+curl -fsS https://easycontur.cloud-ip.cc/live
+curl -fsS https://easycontur.cloud-ip.cc/ready
+curl -i https://easycontur.cloud-ip.cc/metrics
 curl -i https://easycontur.cloud-ip.cc/internal/events
 curl -fsS https://easycontur.cloud-ip.cc/api/public/config
 ```
@@ -111,12 +109,17 @@ curl -fsS -X POST https://easycontur.cloud-ip.cc/api/v1/check \
   -H 'Content-Type: application/json' \
   -d '{"text":"Срочно! Аккаунт заблокирован, подтвердите данные на gosuslugi-pay.ru","use_llm":false}' >/dev/null
 docker compose exec -T redis redis-cli DBSIZE
-docker compose exec -T redis redis-cli --scan --pattern '*'
+docker compose exec -T redis redis-cli CONFIG GET appendonly
+docker compose exec -T redis_context redis-cli CONFIG GET appendonly save
 ```
 
 Ожидается `RedisCache True` и ненулевой `DBSIZE` (ключи rate-limit/кеша). Для персистентности Redis включён AOF (`--appendonly yes`) и volume `redis_data`.
 
-Контекст LLM/PII хранится отдельно в эфемерном `redis_context` (без AOF/save и без volume, `CONTEXT_REDIS_URL=redis://redis_context:6379/0`, `CONTEXT_CACHE_TTL_SECONDS=1800`): при рестарте он теряется, что соответствует принципу минимизации данных. Проверка: `docker compose exec -T engine python -c "from app.cache.base import get_context_cache, RedisCache; print isinstance(get_context_cache(), RedisCache)"`.
+Маскированные фрагменты и хеши хранятся отдельно в `redis_context` (`appendonly=no`, `save` пуст, без постоянного тома Compose). TTL ключа 1800 с (30 минут) по умолчанию обновляется при записи. Не направляйте контекст в основной Redis с AOF и не включайте его в резервные копии. `/ready` проверяет только основной Redis. Проверка отдельного подключения:
+
+```bash
+docker compose exec -T engine python -c 'import asyncio; from app.cache.base import get_context_cache, RedisCache; c=get_context_cache(); assert isinstance(c, RedisCache) and asyncio.run(c.health())'
+```
 
 ## 6. Бэкап PostgreSQL
 
@@ -141,43 +144,53 @@ python engine/scripts/verify_backup_restore.py --backup-file "/var/backups/easyc
 помещаться в память с запасом на шифрование. Ключ храните отдельно от копий;
 проверяйте доступность обеих частей при учениях по восстановлению.
 
-Разовая резервная копия (файл создаётся на сервере, вне репозитория):
+### Восстановление сохранённой копии
+
+Для учений подготовьте **отдельный изолированный PostgreSQL без внешних интеграций** и пустую БД `easycontur_restore_drill`. Не запускайте потребителей очередей. В Bash на хосте с `cryptography` передайте путь `BACKUP_FILE`, ключ и параметры подключения libpq через защищённое окружение. Не подключайтесь к рабочему кластеру.
 
 ```bash
-mkdir -p /var/backups/easycontur
-docker compose exec -T postgres pg_dump -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-chat_shield}" \
-  | gzip > "/var/backups/easycontur/chat_shield_$(date +%Y%m%d_%H%M%S).sql.gz"
+set -euo pipefail
+: "${PGHOST:?}" "${PGUSER:?}" "${BACKUP_FILE:?}" "${BACKUP_ENCRYPTION_KEY:?}"
+python -c 'import os,sys; from cryptography.fernet import Fernet; sys.stdout.buffer.write(Fernet(os.environ["BACKUP_ENCRYPTION_KEY"]).decrypt(sys.stdin.buffer.read()))' < "$BACKUP_FILE" \
+  | psql -X -v ON_ERROR_STOP=1 -d easycontur_restore_drill
+psql -X -v ON_ERROR_STOP=1 -d easycontur_restore_drill -c 'SELECT version_num FROM alembic_version;'
 ```
 
-Восстановление (пример):
-
-```bash
-gunzip -c /var/backups/easycontur/chat_shield_YYYYMMDD_HHMMSS.sql.gz \
-  | docker compose exec -T postgres psql -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-chat_shield}"
-```
-
-Добавьте ежедневный бэкап в cron (пример — 03:30, хранение 14 дней):
-
-```cron
-30 3 * * * cd /opt/easycontur && docker compose exec -T postgres pg_dump -U postgres -d chat_shield | gzip > /var/backups/easycontur/chat_shield_$(date +\%Y\%m\%d_\%H\%M\%S).sql.gz && find /var/backups/easycontur -name '*.sql.gz' -mtime +14 -delete
-```
-
-Проверьте восстановление на отдельной тестовой БД перед реальным использованием.
+Сверьте версию с датой копии, таблицы и контрольные количества строк с протоколом бэкапа. На ошибке не используйте частично восстановленную БД. Настройте регулярные зашифрованные копии вне VPS, срок хранения и уведомления о сбоях согласно согласованным RPO/RTO. Сжатие gzip не заменяет шифрование.
 
 ## 7. Обновление и обслуживание
 
+Только после публикации согласованной версии в `origin/main`. До начала назначьте окно работ, проверьте восстанавливаемую копию и зафиксируйте старый SHA и образы. Остановите входящий трафик на внешнем балансировщике, если он есть. Значения ниже для стандартного домена. На сервере задайте `RELEASE` равным полному одобренному SHA из Git, не тегу `latest`.
+
 ```bash
-cd /opt/easycontur
-git pull --ff-only
-docker compose up -d --build
-docker compose ps
+set -eu
+cd /opt/easycontur/hacaton
+test "$(git branch --show-current)" = main
+test -z "$(git status --porcelain)"
+git fetch origin main
+test "$(git rev-parse FETCH_HEAD)" = "${RELEASE:?}"
+git merge --ff-only FETCH_HEAD
+test "$(git rev-parse HEAD)" = "$RELEASE"
+docker compose config -q
+docker compose build engine caddy
+docker compose stop caddy telegram_moderator telegram_config telegram_support vk_adapter engine
+docker compose up -d --wait --wait-timeout 240
+docker compose ps -a
+docker compose exec -T engine alembic current
+curl -fsS https://easycontur.cloud-ip.cc/ready
+test "$(curl -sS -o /dev/null -w '%{http_code}' https://easycontur.cloud-ip.cc/internal/events)" = 404
+test "$(curl -sS -o /dev/null -w '%{http_code}' https://easycontur.cloud-ip.cc/metrics)" = 404
 ```
 
-При ребилде `caddy` получает свежий фронт из нового образа (`/srv` не в named volume). Данные PostgreSQL/Redis и сертификаты Caddy лежат в именованных томах и сохраняются. Для остановки: `docker compose down` (без `-v`, если нужно сохранить тома).
+Проверьте `0015_integrations`, `ready=true`, `checks.redis.mode=redis`, затем пункты 4 и 5. Если миграция не завершилась с кодом 0, не открывайте трафик: проверьте `docker compose logs --tail=80 migrate` локально. Верните прежние образы только при совместимой схеме. Иначе восстановите проверенную копию в отдельном кластере, согласуйте потерю новых записей и переключение. Не выполняйте `downgrade base` или `down -v` на VPS.
+
+### Max после переключения
+
+Отдельного контейнера Max нет. При `MAX_ENABLED=false` или без `MAX_BOT_TOKEN` обработчик вернёт 503. После согласования введите токен **и** `MAX_WEBHOOK_SECRET` (пустое значение не защищает webhook), `MAX_PROFILE=readonly`, `MAX_ENABLED=true`, пересоздайте `engine` и проверьте `GET /api/v1/capabilities`. Зарегистрируйте `POST /api/v1/max/webhook?org_id=<id>` только для одобренной недемонстрационной организации. Ограничьте источник и привязку организации на доверенном шлюзе. Проверьте отказ с неверным секретом и приём синтетического события с `X-Max-Bot-Api-Secret` без ответа в чат. Матрица показывает конфигурацию токена, а не фактические права профиля. После проверки по необходимости выберите `notify` или `moderator` для ответов. Удаление, мут и бан не поддерживаются. Рабочая интеграция не подтверждается локальными тестами.
 
 ## 8. Сетки чатов, вебхуки и витрина Space
 
-- Миграция этапа 8 (`0007_stage8`) применяется автоматически при старте `engine`; проверка: `docker compose logs --tail=100 engine | grep 0007_stage8`. Таблица `webhook_deliveries` хранит журнал доставок с TTL 14 дней; секреты вебхуков лежат только в зашифрованном виде (`secret_enc`).
+- Схема `0015_integrations` включает журнал и архив повторов `webhook_deliveries`. Ключи HMAC зашифрованы. Перед сменой ключа проверьте приём обеих подписей по [руководству API](docs/API_GUIDE.md).
 - **Витрина для Space**: соберите статический бандл локально и загрузите содержимое `web/dist-space` на Space:
   ```bash
   cd hacaton/web
@@ -195,7 +208,7 @@ docker compose ps
 
 ### Чек-лист для защиты/демо
 
-1. `docker compose ps` — все 8 сервисов `Up`/`healthy`; `curl -fsS https://easycontur.cloud-ip.cc/health` → `status: ok`, `database: ok`.
+1. `docker compose ps -a`: 9 долгоживущих сервисов работают, `migrate` завершён с кодом 0, `/ready` возвращает HTTP 200.
 2. Открыть `https://easycontur.cloud-ip.cc` → лендинг, Playground (фишинг → `block`, безопасный текст → `allow`), демо-вход без регистрации.
 3. `/app/grids`: создать сетку из 2+ чатов (Telegram/VK), применить режим/пороги/категории массово, выполнить gban — показать запись `ActionExecution` в журнале/аудите и блокировку нарушителя в чатах сетки.
 4. `/app/webhooks`: создать вебхук (секрет только на запись), показать SSRF-отказ для `http://127.0.0.1/...`, журнал доставок и подпись `X-EasyContur-Signature` + `X-EasyContur-Timestamp`.

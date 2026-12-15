@@ -101,6 +101,7 @@ def _analyze(text: str):
 def test_english_phishing_and_scam_are_detected(text: str, expected: Category) -> None:
     result, predicted = _analyze(text)
     assert expected in predicted, (expected, sorted(c.value for c in predicted))
+    assert result.verdict is not None
     assert result.verdict.action in {VerdictAction.REVIEW, VerdictAction.BLOCK}
 
 
@@ -128,6 +129,7 @@ def test_english_phishing_and_scam_are_detected(text: str, expected: Category) -
 def test_translit_phishing_and_scam_are_detected(text: str, expected: Category) -> None:
     result, predicted = _analyze(text)
     assert expected in predicted, (expected, sorted(c.value for c in predicted))
+    assert result.verdict is not None
     assert result.verdict.action in {VerdictAction.REVIEW, VerdictAction.BLOCK}
 
 

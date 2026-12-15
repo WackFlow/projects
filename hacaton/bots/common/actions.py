@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,7 +69,7 @@ async def execute_actions(
         if not method_name:
             results.append(ActionResult(action_type, False, "неизвестное действие"))
             continue
-        method = getattr(adapter, method_name, None)
+        method: Callable[..., Awaitable[object]] | None = getattr(adapter, method_name, None)
         if method is None or not callable(method):
             results.append(ActionResult(action_type, False, "площадка не поддерживает действие"))
             continue

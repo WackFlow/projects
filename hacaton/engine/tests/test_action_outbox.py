@@ -396,7 +396,7 @@ async def test_per_chat_20_per_minute_token_bucket(client: AsyncClient) -> None:
 
 async def test_global_30_per_second_token_bucket(client: AsyncClient) -> None:
     org_id, _, _ = await _make_org_chat("outbox-global-bucket", "-94000")
-    chats: list[tuple[int, int]] = []
+    chats: list[tuple[int, str]] = []
     async with get_session_factory()() as session:
         org = await session.get(Organization, org_id)
         assert org is not None

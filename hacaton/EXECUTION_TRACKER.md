@@ -2,10 +2,10 @@
 
 ## CURRENT_STATE
 
-- Current phase: 7 verified; next: Phase 8 documentation and release. Benchmark: 1,000 requests at 12.0 req/s with LLM disabled (BENCH.md). CI workflow prepared; hosted execution not verified.
+- Phase 8 local release baseline: `release-phase8-green` (parent `ab89074`). Benchmark: 1,000 requests at 12.0 req/s with LLM disabled (BENCH.md). Hosted CI and live rollout not verified.
 - Phase 7 full synchronous `verify.ps1` exit 0: engine 330 passed/1 skipped, vertical slice 34 passed, bots 143 passed, moderator 24 passed, basedpyright 0 errors/0 warnings, web + Space builds (4 Biome warnings), eval + mock L2, smoke, two real-stack browser flows, secret scan and Git checks passed. Alembic `base -> head -> base -> head` on disposable DB.
 - Current Alembic source head: `0015_integrations`; committed head `0015_integrations`.
-- Remaining: Phase 8 unchecked items below.
+- Phase 8: synchronous full verification exit 0 with the same counts as Phase 7. Root `ws check`: 473 passed/1 skipped, zero basedpyright errors (including migrations, bots, scripts and tests), Ruff passed. Holdout binary P/R/F1 1.0000/0.9033/0.9492, 0/100 clean false positives.
 - On resumption: read this file and `git log -n 5 --oneline` first. Continue at the first unchecked item. Update after each sub-deliverable and before each commit. Do not advance without a synchronous, full `verify.ps1` exit 0 and the named phase commit. Exercise every migration both ways on a disposable DB. Never inspect `.env` or credentials, spend on live providers, or deploy remotely.
 - Preserve approval/onboarding, Playground, Demo, all three Telegram bots, VK, networks/gban, signed webhooks, BYOK analytics, and the Space build.
 
@@ -118,17 +118,17 @@
 
 ## Phase 8: documentation and release
 
-- [ ] 8.1 docs/ARCHITECTURE.md: component/dataflow Mermaid, trust boundaries, multi-VPS HA roadmap (managed PG/Redis, object backups, worker separation), FastAPI/PG/Alembic/cache/cascade/Fernet/scrypt/HMAC ADRs.
-- [ ] 8.1 docs/PRIVACY_152FZ.md: DPIA/threats, per-table retention, masking, LLM/TGStat/VK Stats/CAS/Lols subprocessors, residency and DSR.
-- [ ] 8.1 docs/USER_GUIDE.md: TG/VK setup, thresholds, shadow rollout and appeals.
-- [ ] 8.1 docs/DEMO_RUNBOOK.md: live walkthrough, seed warmup, offline fallback.
-- [ ] 8.1 docs/API_GUIDE.md: errors, limits, dual-signature verification examples in Python/JS/curl.
-- [ ] 8.1 Repository AGENTS.md (map, ownership, invariants, DoD, forbidden ops), MIT LICENSE, docs/TERMS.md and docs/SLA.md.
-- [ ] 8.2 Reconcile README/SPEC/PLAN/STATE/DEPLOY; verify SPEC and PLAN checkboxes against evidence.
-- [ ] 8.2 Align README/SPEC/DEPLOY on 30-minute masked volatile cache and AOF separation.
-- [ ] 8.2 Document actual Max capabilities/profile versus post-cutover live token rollout.
-- [ ] 8.2 Add DEADENDS operational incident/postmortem log.
-- [ ] 8.2 Reorganize STATE into head/invariants, automated verify/benchmark/types/IDOR/security/chaos, and manual VPS/live TG/live LLM/token rotation gates.
-- [ ] Checkpoint: rebuild web/Space, synchronous full verify exit 0 and ws scan; reconcile all tracker items with evidence.
-- [ ] Commit `docs: add complete architecture, 152-FZ, user/demo/API guides, AGENTS.md, and sync project status`; check clean status, push origin main only if reachable and clean.
-- [ ] Report eight hashes, measured req/s and percentiles, measured type error count and exact operator rollout commands; do not deploy.
+- [x] 8.1 docs/ARCHITECTURE.md: component/dataflow Mermaid, trust boundaries, multi-VPS HA roadmap (managed PG/Redis, object backups, worker separation), FastAPI/PG/Alembic/cache/cascade/Fernet/scrypt/HMAC ADRs.
+- [x] 8.1 docs/PRIVACY_152FZ.md: DPIA/threats, per-table retention, masking, LLM/TGStat/VK Stats/CAS/Lols subprocessors, residency and DSR.
+- [x] 8.1 docs/USER_GUIDE.md: TG/VK setup, thresholds, shadow rollout and appeals.
+- [x] 8.1 docs/DEMO_RUNBOOK.md: live walkthrough, seed warmup, offline fallback.
+- [x] 8.1 docs/API_GUIDE.md: errors, limits, dual-signature verification examples in Python/JS/curl; synthetic Python/Node signature checks passed.
+- [x] 8.1 Application-root AGENTS.md (map, ownership, invariants, DoD, forbidden ops), MIT LICENSE, docs/TERMS.md and docs/SLA.md.
+- [x] 8.2 Reconcile README/SPEC/PLAN/STATE/DEPLOY; verify SPEC and PLAN checkboxes against evidence. Live acceptance remains open.
+- [x] 8.2 Align README/SPEC/DEPLOY on 30-minute masked volatile cache and AOF separation.
+- [x] 8.2 Document actual Max capabilities/profile versus post-cutover live token rollout.
+- [x] 8.2 Add DEADENDS operational incident/postmortem log.
+- [x] 8.2 Reorganize STATE into head/invariants, automated verify/benchmark/types/IDOR/security/chaos, and manual VPS/live TG/live LLM/token rotation gates.
+- [x] Checkpoint: rebuild web/Space, synchronous full verify exit 0 and clean repository scan; manual checks remain in STATE.md.
+- [x] Local release checkpoint: `docs: add complete architecture, 152-FZ, user/demo/API guides, AGENTS.md, and sync project status`. Identify by tag `release-phase8-green`; no publication or deployment in overnight mode. Unrelated Git-root AGENTS.md excluded.
+- [x] Release evidence: `git log --oneline 5ffb798..release-phase8-green`, BENCH.md, STATE.md and DEPLOY.md. Further work isolated on `overnight-polish`.

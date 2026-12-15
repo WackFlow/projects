@@ -7,9 +7,10 @@ import copy
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from aiogram import Bot
 
 from bots.common.engine_client import EngineError
 from bots.common.intake import retry_engine_call
@@ -123,7 +124,7 @@ async def test_telegram_message_propagates_bot_and_update_ids(sleep_spy: list[fl
     client = FakeEngine()
     await moderator.on_message(
         _message(),
-        bot,
+        cast(Bot, bot),
         client,  # type: ignore[arg-type]
         _settings(),
         TelegramExecutor(bot),  # type: ignore[arg-type]
@@ -147,7 +148,7 @@ async def test_telegram_edit_callback_member_and_request_propagate_ids(
 
     await moderator.on_edited_message(
         _message(text="исправлено"),
-        bot,
+        cast(Bot, bot),
         client,  # type: ignore[arg-type]
         executor,
         checker,
@@ -227,7 +228,7 @@ async def test_telegram_multi_member_join_fanout_has_stable_subevent_ids(
     )
     await moderator.on_message(
         message,
-        bot,
+        cast(Bot, bot),
         client,  # type: ignore[arg-type]
         _settings(),
         TelegramExecutor(bot),  # type: ignore[arg-type]
@@ -242,7 +243,7 @@ async def test_telegram_multi_member_join_fanout_has_stable_subevent_ids(
 
     await moderator.on_message(
         message,
-        bot,
+        cast(Bot, bot),
         client,  # type: ignore[arg-type]
         _settings(),
         TelegramExecutor(bot),  # type: ignore[arg-type]
@@ -271,7 +272,7 @@ async def test_telegram_production_503_retry_exceeds_five_with_capped_delay(
     client.send_event = send_with_error  # type: ignore[method-assign]
     await moderator.on_message(
         _message(),
-        bot,
+        cast(Bot, bot),
         client,  # type: ignore[arg-type]
         _settings(),
         TelegramExecutor(bot),  # type: ignore[arg-type]
@@ -302,7 +303,7 @@ async def test_telegram_503_retry_cancellation_graceful(
     task = asyncio.create_task(
         moderator.on_message(
             _message(),
-            bot,
+            cast(Bot, bot),
             client,  # type: ignore[arg-type]
             _settings(),
             TelegramExecutor(bot),  # type: ignore[arg-type]

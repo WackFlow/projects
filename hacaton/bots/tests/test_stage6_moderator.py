@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
+from aiogram import Bot
 
 from bots.common.engine_client import EngineClient, EngineError, process_action_queue
 from bots.common.telegram import (
@@ -208,7 +209,7 @@ class FakeBot:
         error = self.errors.get("get_chat_member")
         if error is not None:
             raise error
-        user_id = int(kwargs.get("user_id"))
+        user_id = int(kwargs["user_id"])
         if user_id in self.member_overrides:
             return self.member_overrides[user_id]
         if user_id == self.id:
@@ -223,12 +224,15 @@ class FakeBot:
         return SimpleNamespace(status="member")
 
 
+type Handler = Callable[[dict[str, Any]], dict[str, Any] | Awaitable[dict[str, Any]]]
+
+
 class FakeEngine:
     def __init__(
         self,
         *,
-        event_handler: Any = None,
-        command_handler: Any = None,
+        event_handler: Handler | None = None,
+        command_handler: Handler | None = None,
         queue_items: list[dict[str, Any]] | None = None,
     ) -> None:
         self.events: list[dict[str, Any]] = []
@@ -246,18 +250,18 @@ class FakeEngine:
         self.events.append(copy.deepcopy(event))
         if self.event_error is not None:
             raise self.event_error
-        if callable(self.event_handler):
+        if self.event_handler is not None:
             result = self.event_handler(event)
-            if asyncio.iscoroutine(result):
+            if not isinstance(result, dict):
                 result = await result
             return result
         return _event_response()
 
     async def send_command(self, command: dict[str, Any]) -> dict[str, Any]:
         self.commands.append(copy.deepcopy(command))
-        if callable(self.command_handler):
+        if self.command_handler is not None:
             result = self.command_handler(command)
-            if asyncio.iscoroutine(result):
+            if not isinstance(result, dict):
                 result = await result
             return result
         return _command_response()
@@ -301,8 +305,8 @@ async def _dispatch_message(
 ) -> None:
     await moderator.on_message(
         message,
-        bot,
-        client,  # type: ignore[arg-type]
+        cast(Bot, bot),
+        cast(EngineClient, client),
         _settings(),
         TelegramExecutor(bot),
         CachedAdminChecker(bot),  # type: ignore[arg-type]

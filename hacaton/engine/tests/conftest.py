@@ -29,7 +29,7 @@ os.environ["ENCRYPT_SENSITIVE_DATA"] = "false"
 os.environ["METRICS_TOKEN"] = ""
 
 os.environ.setdefault("INTERNAL_SERVICE_TOKEN", "dev-internal-token-change-me")
-_DEFAULT_TEST_DB = "postgresql+asyncpg://postgres@localhost:5432/chat_shield_test"
+_DEFAULT_TEST_DB = "postgresql+asyncpg://postgres@localhost:5432/chat_shield_verify"
 _TEST_DB_RAW = os.environ.get("TEST_DATABASE_URL") or _DEFAULT_TEST_DB
 os.environ["TEST_DATABASE_URL"] = _TEST_DB_RAW
 os.environ["DATABASE_URL"] = _TEST_DB_RAW

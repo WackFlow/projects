@@ -238,7 +238,7 @@ async def test_panel_requests_single_bulk_and_org_isolation(client: AsyncClient)
     assert no_token.status_code == 400
     assert "Требуется подтверждение" in no_token.json()["detail"]
     async with get_session_factory()() as session:
-        assert (await session.get(JoinRequest, id3)).status == "pending"
+        assert (await session.get_one(JoinRequest, id3)).status == "pending"
 
     bad_token = await client.post(
         "/api/panel/requests/bulk",
@@ -267,7 +267,7 @@ async def test_panel_requests_single_bulk_and_org_isolation(client: AsyncClient)
     assert applied.json()["processed"] == 1
     reject_exec = applied.json()["execution_ids"][0]
     async with get_session_factory()() as session:
-        assert (await session.get(JoinRequest, id3)).status == "rejected"
+        assert (await session.get_one(JoinRequest, id3)).status == "rejected"
         for execution_id, action_type, user_id in (
             (approved_exec, "approve_join_request", "600"),
             (reject_exec, "decline_join_request", "601"),
@@ -326,8 +326,8 @@ async def test_panel_requests_single_bulk_and_org_isolation(client: AsyncClient)
     assert clean_apply.status_code == 200, clean_apply.text
     assert clean_apply.json()["processed"] == 1
     async with get_session_factory()() as session:
-        assert (await session.get(JoinRequest, id4)).status == "approved"
-        assert (await session.get(JoinRequest, id5)).status == "pending"
+        assert (await session.get_one(JoinRequest, id4)).status == "approved"
+        assert (await session.get_one(JoinRequest, id5)).status == "pending"
 
     # reject_by_link.
     id6 = int(
@@ -374,7 +374,7 @@ async def test_panel_requests_single_bulk_and_org_isolation(client: AsyncClient)
     assert link_apply.status_code == 200, link_apply.text
     assert link_apply.json()["processed"] == 1
     async with get_session_factory()() as session:
-        assert (await session.get(JoinRequest, id6)).status == "rejected"
+        assert (await session.get_one(JoinRequest, id6)).status == "rejected"
 
 
 async def test_panel_audience_rollback_export_and_demo(client: AsyncClient) -> None:

@@ -13,7 +13,7 @@ down_revision: str | None = "0013_llm_economics"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-COLUMNS: tuple[tuple[str, sa.Column[sa.types.TypeEngine[object]]], ...] = (
+COLUMNS = (
     (
         "organizations",
         sa.Column("plan", sa.String(20), nullable=False, server_default=sa.text("'trial'")),

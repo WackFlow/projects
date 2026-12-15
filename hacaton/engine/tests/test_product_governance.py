@@ -357,7 +357,9 @@ async def test_password_reset_change_and_session_revocation(
     reset_req2 = await client.post(
         "/api/panel/auth/password/reset/request", json={"email": "recovery@example.com"}
     )
-    token2 = re.search(r"token=([^&]+)", reset_req2.json()["reset_link"]).group(1)
+    match2 = re.search(r"token=([^&]+)", reset_req2.json()["reset_link"])
+    assert match2 is not None
+    token2 = match2.group(1)
     reset_ok = await client.post(
         "/api/panel/auth/password/reset",
         json={"token": token2, "new_password": "brand-new-pass-24680"},

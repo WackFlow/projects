@@ -1,31 +1,40 @@
-# ChatShield (`BRAND_NAME`) — платформа ИИ-модерации и защиты чатов
+# EasyContur (`BRAND_NAME`): модерация и защита чатов
 
 Закрывает три задачи кейса одним продуктом: ИИ-модератор чатов, детектор угроз с анализатором ссылок и портал с фильтрами.
 
 - **Движок** (`engine/`): FastAPI + SQLAlchemy async + PostgreSQL, конвейер L0 → L1 → L2, решение по порогам и матрице наказаний, инциденты с трассировкой, панель, публичный API, сетки чатов/gban, подписанные HMAC-вебхуки с журналом доставок.
-- **Боты** (`bots/`): три Telegram-бота (Модератор, Конфигуратор, Поддержка) и адаптеры VK / Max — тонкие HTTP-клиенты к движку.
+- **Интеграции**: три Telegram-бота (Модератор, Конфигуратор, Поддержка), VK Long Poll и Callback, профилированный Max webhook в движке.
 - **Веб** (`web/`): лендинг, Playground, панель управления, сетки чатов, вебхуки, суперадминка (React + Vite + TypeScript), отдельная статическая сборка витрины для Space (`web/dist-space`).
 - **Выкладка**: Docker Compose (Postgres, Redis, движок, боты, Caddy) в корне `hacaton/`, локальный запуск с туннелями `deploy/tunnel.ps1`, инструкция в `DEPLOY.md`.
 
+## Документация
+
+- [Подключение чатов и апелляции](docs/USER_GUIDE.md) · [демо](docs/DEMO_RUNBOOK.md) · [API и подписи](docs/API_GUIDE.md)
+- [Архитектура](docs/ARCHITECTURE.md) · [данные и 152-ФЗ](docs/PRIVACY_152FZ.md) · [условия](docs/TERMS.md) · [SLA](docs/SLA.md) · [MIT](LICENSE)
+- [Статус и ручная приёмка](STATE.md) · [деплой и бэкапы](DEPLOY.md) · [замеры](BENCH.md) · [изменения](CHANGELOG.md) · [правила разработки](AGENTS.md)
+
 ## Быстрый старт (локально, Windows)
 
-1. Поднимите PostgreSQL: `ws db start postgres` (базы `chat_shield` и `chat_shield_test`).
+1. Поднимите PostgreSQL: `ws db start postgres`. Для разработки создайте отдельную пустую БД, например `createdb -h localhost -U postgres easycontur_dev`. Не используйте для неё имена БД верификации.
 2. Создайте окружение и установите зависимости:
    ```powershell
    cd hacaton
    uv venv --python 3.12 .venv
-   uv pip install --python .venv\Scripts\python.exe fastapi "uvicorn[standard]" pydantic pydantic-settings "sqlalchemy[asyncio]" asyncpg "psycopg[binary]" alembic pymorphy3 pyyaml httpx pytest pytest-asyncio ruff basedpyright aiogram python-dotenv cryptography redis
-   cd web; npm install; cd ..
+    uv pip install --python .venv\Scripts\python.exe -r engine/requirements.lock -r engine/requirements-dev.lock
+    cd web
+    npm ci
+    npx playwright install chromium
+    cd ..
    ```
-3. Скопируйте `.env.example` в корневой `.env` (или в `hacaton/.env`), заполните токены ботов и LLM. Секреты в git не попадают (`.gitignore`).
+3. Только для нового стенда создайте `hacaton/.env` по `.env.example`, задайте локальный `DATABASE_URL`, собственные ключи шифрования и сервиса, локальные origin. Без внешних вызовов: `LLM_PROVIDER=disabled`, `BOTS_DRY_RUN=true`, токены пусты. Для локальных кешей оставьте оба Redis URL пустыми.
 4. Миграции и запуск:
    ```powershell
    cd engine
-   ..\.venv\Scripts\alembic.exe -c alembic.ini upgrade head
+    ..\.venv\Scripts\python.exe scripts/run_migrations.py
    ..\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
    ```
 5. Веб: `cd web; npm run dev` → http://127.0.0.1:5173 (проксирует `/api` на :8000).
-6. Боты (в отдельных терминалах, из `hacaton`): `..\.venv\Scripts\python.exe -m bots.telegram_moderator.main` (и `telegram_config`, `telegram_support`). При отсутствии токенов и `BOTS_DRY_RUN=true` боты завершаются с пояснением.
+6. Боты (в отдельных терминалах, из `hacaton`, только на согласованном стенде): `.\.venv\Scripts\python.exe -m bots.telegram_moderator.main` (и `telegram_config`, `telegram_support`). Не запускайте второй polling с тем же токеном.
 7. Всё одной командой с туннелями: `pwsh deploy/tunnel.ps1`.
 
 ## Переменные окружения
@@ -35,10 +44,12 @@
 | Переменная | Назначение |
 |---|---|
 | `BRAND_NAME` | Название продукта (лендинг, боты, сообщения) |
-| `DATABASE_URL` | `postgresql+asyncpg://postgres@localhost:5432/chat_shield` |
-| `REDIS_URL` | Пусто → in-memory кеш; на сервере `redis://redis:6379/0` |
+| `DATABASE_URL` | Для локальной разработки: `postgresql+asyncpg://postgres@localhost:5432/easycontur_dev` |
+| `REDIS_URL` | Основной кеш и лимиты; в Compose `redis://redis:6379/0`, AOF и volume |
+| `CONTEXT_REDIS_URL`, `CONTEXT_CACHE_TTL_SECONDS` | Отдельный `redis://redis_context:6379/0` без AOF/save, TTL ключа 1800 с |
+| `METRICS_TOKEN` | Задать для защиты внутреннего `/metrics`; пустое значение отключает проверку токена |
 | `INTERNAL_SERVICE_TOKEN` | Токен между ботами и движком (`X-Internal-Token`) |
-| `SECRET_KEY` | Ключ шифрования секретов в БД (Fernet) |
+| `SECRET_KEY_RING`, `SECRET_KEY` | Кольцо Fernet через запятую, первый ключ для записи. При пустом кольце используется `SECRET_KEY` |
 | `PUBLIC_URL` | Адрес панели для одноразовых ссылок |
 | `PUBLIC_BASE_URL` | Публичный HTTPS-адрес деплоя (приоритетнее `PUBLIC_URL`, добавляется в CORS) |
 | `CORS_ORIGINS` | Разрешённые origin панели через запятую |
@@ -52,10 +63,10 @@
 
 1. Создайте трёх ботов в @BotFather и положите токены в `.env`.
 2. Для **Модератора**: `/setprivacy` → **Disable**, добавьте в супергруппу администратором с правами **удалять сообщения** и **ограничивать участников**. При добавлении бот сам покажет отчёт о правах (команда `/diag`).
-3. Откройте **Конфигуратора** в личке → `/start` (организация создаётся автоматически) → кнопка «Подключить чат» или `/link` → добавьте Модератора в чат по deep-link `startgroup` или отправьте в чате `/link <код>`.
+3. В личке **Конфигуратора** выполните `/start`, затем `/neworg`. Вход сам не создаёт организацию. По умолчанию нужна ручная модерация заявки. После одобрения получите код через `/link` и привяжите группу от имени её администратора.
 4. Одноразовая ссылка в панель — кнопка «Открыть панель» / `/panel` (действует 15 минут).
 5. **Поддержка**: `/ticket <текст>`, `/appeal <номер инцидента> <пояснение>`, `/status`. Ответы из панели доставляются пользователю в Telegram.
-6. VK и Max подключаются токенами в панели (раздел «VK и Max»); адаптеры читают их из движка. Неподдерживаемые площадкой действия честно показываются как невыполненные.
+6. VK подключается через интеграции организации. Для Max в движке есть `POST /api/v1/max/webhook`, проверка готовности настройки через `GET /api/v1/capabilities`. Профили `moderator` и `notify` позволяют ответы, `readonly` нет. Ввод рабочего токена и проверка после переключения трафика остаются за [оператором](DEPLOY.md).
 
 ## Команды Модератора (кратко)
 
@@ -75,9 +86,9 @@
 
 - **L0** — пустые/priv-пользователи/whitelist, dedup, rate-limit (флуд), анти-рейд (всплеск вступлений и одинаковые сообщения), режим `off`.
 - **L1** — нормализация обфускации (NFKC, невидимые символы, разрядка, leet, омоглифы), YAML-правила с леммами **pymorphy3**, детектор ссылок (deny/allow, двойники брендов, сокращатели, punycode, IP, инвайты, обфускация), стоп-слова чата. Контекст предупреждений («осторожно, мошенники…») снижает ложные срабатывания.
-- **L2** — LLM-судья только для пограничной зоны (`score` от половины порога review) или если у чата заданы текстовые правила. Строгий JSON с валидацией, изоляция prompt-injection, маскирование телефонов/карт/email, кеш по хешу нормализованного текста, дневной лимит, откат на L1 при недоступности.
+- **L2**: при необходимости FAST/STRONG, проверка схемы JSON, маскирование, кеш с учётом организации, чата, политики и контекста. При исчерпании бюджета или дедлайна остаётся локальная оценка или ручная проверка. Анонимный Playground не вызывает модель.
 - **Решение** — пороги `review/block` (по умолчанию 40/70), режимы `review` (карантин + кнопки проверки) и `auto` (удаление + матрица `warn → mute → ban` из настроек чата).
-- **Инциденты** — текст и трассировка слоёв сохраняются только для срабатываний; поток сообщений хранится в кеше с TTL 48 ч (контекст LLM/purge/анти-рейд). Статистика и счётчик сэкономленных токенов — в `chat_daily_stats`.
+- **Контекст**: маскированные фрагменты и хеши в ограниченных списках отдельного `redis_context` без записи на диск. TTL ключа 30 минут по умолчанию, обновляется при записи. Это не срок хранения инцидентов, аудита и других записей PostgreSQL. Статистика в `chat_daily_stats`.
 
 Категории: `PHISHING`, `RECRUITMENT`, `SCAM`, `SPAM`, `TOXICITY`, `RULES`.
 
@@ -92,8 +103,8 @@
 
 - Настраиваются в `/app/webhooks` (или `/api/panel/webhooks`) на уровне **организации** или **сетки чатов** (`network_id`). Подписка на события: `incident` (инцидент), `antiraid` (анти-рейд/всплеск входов), `join_request` (решение по заявке на вход).
 - **Секрет подписи только на запись**: принимается при создании/обновлении, хранится зашифрованным Fernet (`secret_enc`), наружу возвращается только `secret_configured`/маска и никогда не попадает в логи/аудит.
-- **Подпись запроса**: `X-EasyContur-Signature: sha256=<hex>`, где `hex = HMAC_SHA256(secret, "<timestamp>." + raw_body)`, и заголовок `X-EasyContur-Timestamp` (unix-секунды, защита от replay). Также передаются `X-EasyContur-Event` и `X-EasyContur-Delivery`. Тело: JSON `{"event": "...", "data": {...}}`; ПДн в payload маскируются, секретные ключи вырезаются.
-- **Доставка**: `httpx` с таймаутом 5с, `follow_redirects=False`, до 3 попыток с backoff 2с/10с; фоновый обработчик запускается каждые 2с. Каждая попытка фиксируется в `webhook_deliveries` (событие, хост, статус `pending/delivered/failed`, число попыток, HTTP-код, ошибка, время следующей попытки) с TTL 14 дней; успешная/финальная доставка очищает payload, журнал доступен в UI и `GET /api/panel/webhooks/{id}/deliveries`.
+- **Подпись**: `schema_version: "1.0"`, `event`, `data`. HMAC-SHA256 покрывает timestamp, точку и исходные байты тела. Во время ротации возможна вторая подпись. Проверяйте время и повторную доставку по [руководству](docs/API_GUIDE.md).
+- **Доставка**: до трёх попыток с паузами и случайным разбросом. В `webhook_deliveries` хранится запись доставки со счётчиком попыток. Рабочий payload очищается по завершении, но `payload_archive` остаётся для повторной отправки. Журнал доступен в UI и `GET /api/panel/webhooks/{id}/deliveries`.
 - **SSRF-защита**: разрешены только `http/https` на портах 80/443, без userinfo, только публичные хосты; блокируются `localhost`, частные/локальные сети (`127.0.0.0/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, IPv6 local/private, metadata-хосты), односегментные и `.internal/.local/.lan` имена; DNS проверяется повторно перед отправкой. Если задан `ALLOWED_WEBHOOK_HOSTS`, разрешены только перечисленные домены и их поддомены.
 
 ## Витрина для Space
@@ -107,7 +118,7 @@
 - `POST /api/v1/check` — проверка текста (`text`, `urls`, `rules_text`, `stop_words`, пороги, `use_llm`); доступна анонимно с rate-limit, с `X-API-Key` — выше лимит.
 - `POST /api/v1/ingest` — событие площадки (`message|edit|join|leave|command|callback`) с `X-API-Key`, автосоздаёт чат в организации ключа, возвращает действия.
 - `/internal/*` — служебные эндпоинты ботов (`X-Internal-Token`).
-- `/api/panel/*` — панель (Bearer-сессия): чаты/настройки, инциденты, статистика, API-ключи, вебхуки, LLM, интеграции, тикеты, аудит, приватность; `/api/panel/superadmin/*` — суперадминка (организации, заявки, настройки платформы, глобальный чёрный список).
+- `/api/panel/*`: сессия cookie с CSRF или Bearer, роли owner/admin/viewer. `/api/panel/superadmin/*` предназначен для суперадмина.
 - Сетки чатов `/api/panel/grids`: CRUD, `POST /api/panel/grids/{id}/apply-policy` (массовые пороги/режим/категории/правила для всех чатов сетки с записью `ActionExecution`), `POST /api/panel/grids/{id}/gban` и `/gunban`.
 - Вебхуки `/api/panel/webhooks`: настройка на организацию или сетку, секрет только на запись, журнал доставок `/api/panel/webhooks/{id}/deliveries`.
 - OpenAPI: `/docs`. Типы для веба генерируются из OpenAPI: `web/scripts/gen_types.py` → `web/src/api-types.ts`.
@@ -121,38 +132,29 @@ curl -X POST http://127.0.0.1:8000/api/v1/check \
 
 ## Качество и проверка
 
-`pwsh hacaton/verify.ps1` прогоняет: ruff/format/basedpyright/pytest движка (включая `test_stage8_engine.py`: сетки, gban, HMAC-вебхуки, SSRF, Space CORS), цикл Alembic `upgrade → downgrade → upgrade` с миграцией `0007_stage8`, `eval.py --enforce` по независимому `corpus/holdout.jsonl`, линтер и тесты ботов, `biome` + `tsc` + `vite build` + `build:space` с проверкой `web/dist-space`, smoke движка через `xh`, `ws scan` и проверку, что `.env` не в git.
+Из корня Git: `pwsh -NoProfile -File hacaton/verify.ps1`. Нужны PostgreSQL с клиентскими утилитами, Redis для E2E, Chromium, `xh` и `ws`. Скрипт пересоздаёт `chat_shield_verify` и `chat_shield_verify_cycle`. Цикл Alembic до `0015_integrations`, Ruff, basedpyright, pytest, eval, Biome, tsc, обе сборки, API smoke, загрузка демоданных, зашифрованное восстановление, Playwright и скан репозитория обязательны. [Результаты](STATE.md).
 
 - Holdout — независимый корпус (190 сообщений: по 30 на 5 статических категорий + 40 безопасных, включая предупреждения и новости). Пороги зафиксированы в `engine/corpus/thresholds.json` (recall ≥ 0.70 по категориям, FP ≤ 5%) и могут только повышаться.
 - `dev.jsonl` — адаптированные 155 сообщений старого проекта, используется только для справки (корпус был подогнан под старые правила).
-- LLM-прогон выполняется отдельно через запущенный движок (`eval.py --llm` не входит в verify).
+- `eval.py --enforce` проверяет локальные правила и имитацию L2. Реальный провайдер требует отдельной ручной проверки.
 
 ## Приватность и безопасность
 
 - Пароли — scrypt-хеши; ключи LLM, токены интеграций и секреты подписи вебхуков — шифрование Fernet ключом из `SECRET_KEY`; API-ключи хранятся только как SHA-256-хеши. Секреты вебхуков доступны только на запись и не возвращаются API/UI.
 - Перед LLM и исходящими вебхуками маскируются телефоны, карты, email (ПДн); промпт-инъекции изолированы разделителями и системной инструкцией. Внешние HTTP-вызовы (LLM, аналитика, ссылки, вебхуки) ограничены allowlist/SSRF-проверкой, без редиректов и доступа к приватным сетям.
-- Журнал доставок вебхуков хранит минимальные метаданные с TTL 14 дней (payload очищается после завершения доставки); история сообщений и досье пользователей не накапливаются.
+- Сроки хранения инцидентов, метаданных и архивов доставок описаны в [матрице данных](docs/PRIVACY_152FZ.md).
 - Все действия панели и сеток пишутся в аудит; API и анонимный playground ограничены по частоте.
 - Секреты — только в `.env`/`W:\secrets`; `ws scan` входит в verify.
 
 ## Деплой на VPS
 
-Инструкция: `DEPLOY.md`. Кратко:
-
-```bash
-cd hacaton
-cp .env.example .env   # заполнить секреты, PUBLIC_BASE_URL, CORS_ORIGINS, SPACE_ALLOWED_ORIGINS, ALLOWED_WEBHOOK_HOSTS
-docker compose up -d --build
-docker compose ps
-```
-
-В составе **8 сервисов**: `postgres` 16, `redis` 7, `engine` (Alembic применяется при старте), `telegram_moderator`, `telegram_config`, `telegram_support`, `vk_adapter`, `caddy` (статика `web/dist` + прокси `/api` и `/health`, авто-HTTPS). Наружу открыты только `80/443` у `caddy`, `/internal/*` снаружи отдаёт `404`. Для локальной демонстрации — `deploy/tunnel.ps1`.
+См. [DEPLOY.md](DEPLOY.md). В Compose девять долгоживущих сервисов и одноразовый `migrate`. `engine` ожидает успешной миграции. Caddy публикует 80/443, SPA, `/api/*`, `/health`, `/live`, `/ready`. Внешние `/internal/*` и `/metrics` возвращают 404.
 
 ## Ограничения
 
 - Telegram Bot API не отдаёт историю сообщений и полный список участников: `purge_user`/`dm`/`kick_new`/`kick_active`/`kick_deleted` честно возвращают пояснение, что площадка не поддерживает действие без id/списка.
 - Массовые `unmuteall`/`unbanall` выполняются по сохранённым страйкам/активности (до 100 пользователей за команду) с учётом flood-limit Telegram.
-- В VK нет мута; в Max доступны ответы и удаление — остальные действия помечаются как неподдерживаемые.
+- В VK нет мута; в Max нет удаления, мута и бана.
 - RDAP-проверка домена реализована с кешем и таймаутом, но по умолчанию выключена (`ENABLE_RDAP=false`), чтобы локальные проверки не зависели от сети.
-- Локально Redis заменён in-memory кешем (при одном процессе движка поведение эквивалентно).
+- In-memory кеш не разделяется между процессами и не переживает рестарт.
 - Проверка на живом Telegram требует токенов ботов и тестовой супергруппы (приватный режим и права администратора) — выполняется владельцем после заполнения `.env`.

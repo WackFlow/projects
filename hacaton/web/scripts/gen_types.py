@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 from pathlib import Path
@@ -10,8 +11,6 @@ from typing import Any
 WEB = Path(__file__).resolve().parents[1]
 ENGINE = WEB.parent / "engine"
 sys.path.insert(0, str(ENGINE))
-
-from app.main import app  # noqa: E402
 
 
 def ts_type(schema: dict[str, Any], indent: int = 0) -> str:
@@ -47,8 +46,14 @@ def ts_type(schema: dict[str, Any], indent: int = 0) -> str:
         pad = "  " * (indent + 1)
         for name, prop in props.items():
             optional = name not in set(schema.get("required") or [])
-            key = name if name.replace("_", "").isalnum() else json.dumps(name, ensure_ascii=False)
-            lines.append(f"{pad}{key}{'?' if optional else ''}: {ts_type(prop, indent + 1)};")
+            key = (
+                name
+                if name.replace("_", "").isalnum()
+                else json.dumps(name, ensure_ascii=False)
+            )
+            lines.append(
+                f"{pad}{key}{'?' if optional else ''}: {ts_type(prop, indent + 1)};"
+            )
         lines.append("  " * indent + "}")
         return "\n".join(lines)
     return "unknown"
@@ -63,6 +68,8 @@ def _dedupe(values: list[str]) -> list[str]:
 
 
 def generate() -> str:
+    from app.main import app
+
     schema = app.openapi()
     components = schema.get("components", {}).get("schemas", {})
     lines = [
@@ -93,7 +100,7 @@ def generate() -> str:
 
 
 if __name__ == "__main__":
-    if hasattr(sys.stdout, "reconfigure"):
+    if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(encoding="utf-8")
     target = WEB / "src" / "api-types.ts"
     target.parent.mkdir(parents=True, exist_ok=True)

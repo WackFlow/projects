@@ -17,7 +17,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from app.cache.base import get_context_cache
+from app.cache.base import MemoryCache, get_context_cache
 from app.config import get_settings
 from app.core.auth_policy import totp_now
 from app.core.llm_security import validate_llm_base_url
@@ -534,6 +534,7 @@ async def test_context_cache_masked_minimized_and_ttl(
     assert "[PHONE]" in entry["text"] and "[EMAIL]" in entry["text"]
     assert entry["h"] and len(entry["h"]) == 16
     assert entry["u"] and entry["u"] != "777"
+    assert isinstance(context_cache, MemoryCache)
     chatbuf_expiry = [
         exp for cache_key, (_, exp) in context_cache._values.items() if ":chatbuf" in cache_key
     ]

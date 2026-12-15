@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -247,8 +248,8 @@ class VkAdapter:
                 "error_type": "invalid_response",
             }
         if "error" in data:
-            error = data.get("error") if isinstance(data.get("error"), dict) else {}
-            code = error.get("error_code")
+            error = data.get("error")
+            code = error.get("error_code") if isinstance(error, dict) else None
             logger.info("VK API %s: ошибка code=%s", method, code)
             try:
                 error_code = int(code) if code is not None else None
@@ -333,7 +334,7 @@ class VkAdapter:
 def _action_to_dict(action: Any) -> dict[str, Any]:
     if isinstance(action, dict):
         return dict(action)
-    model_dump = getattr(action, "model_dump", None)
+    model_dump: Callable[[], Mapping[str, object]] | None = getattr(action, "model_dump", None)
     if callable(model_dump):
         return dict(model_dump())
     return dict(action)
@@ -424,7 +425,9 @@ async def execute_and_report_actions(
         results=results,
         verdict=_verdict_from_response(response, incident_value),
     )
-    report = getattr(client, "report_action_results", None)
+    report: Callable[[list[dict[str, Any]]], Awaitable[object]] | None = getattr(
+        client, "report_action_results", None
+    )
     if callable(report):
         try:
             await report(items)

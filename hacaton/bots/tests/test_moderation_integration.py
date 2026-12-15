@@ -11,10 +11,11 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
+from aiogram import Bot
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -132,7 +133,7 @@ class FakeBot:
 
     async def get_chat_member(self, **kwargs: Any) -> Any:
         self.calls.append(("get_chat_member", kwargs))
-        user_id = int(kwargs.get("user_id"))
+        user_id = int(kwargs["user_id"])
         if user_id == self.id:
             return SimpleNamespace(status="administrator", can_delete_messages=True)
         if user_id in self.admin_ids:
@@ -215,6 +216,7 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
         )
         chat = _chat()
         bot = FakeBot()
+        handler_bot = cast(Bot, bot)
         admin = _user(10, username=None, full_name="Админ")
         bot.admin_ids = {10}
         executor = TelegramExecutor(bot)
@@ -223,7 +225,7 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
         # Deep link из startgroup приходит как /start <code>; чат подключается.
         await moderator.on_message(
             _message(chat=chat, from_user=admin, text=f"/start {link_code}", message_id=1),
-            bot,
+            handler_bot,
             client,
             _settings(),
             executor,
@@ -253,7 +255,7 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
                 text="Привет всем, как дела?",
                 message_id=100,
             ),
-            bot,
+            handler_bot,
             client,
             _settings(),
             executor,
@@ -268,7 +270,7 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
                 message_id=101,
                 new_chat_members=[_user(30, username=None, full_name="Новичок")],
             ),
-            bot,
+            handler_bot,
             client,
             _settings(),
             executor,
@@ -290,7 +292,7 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
         )
         await moderator.on_edited_message(
             edit_message,
-            bot,
+            handler_bot,
             client,
             executor,
             checker,
@@ -323,7 +325,7 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
             assert int(audience) == 1
 
         # Повторная доставка того же edit не создаёт дубликат инцидента/действия.
-        await moderator.on_edited_message(edit_message, bot, client, executor, checker)
+        await moderator.on_edited_message(edit_message, handler_bot, client, executor, checker)
         assert len([kw for name, kw in bot.calls if name == "delete_message"]) == 1
         async with factory() as session:
             assert (
@@ -333,7 +335,7 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
         # Команды от администратора без username доходят до движка и меняют настройки.
         await moderator.on_message(
             _message(chat=chat, from_user=admin, text="/mode auto", message_id=102),
-            bot,
+            handler_bot,
             client,
             _settings(),
             executor,
@@ -351,7 +353,7 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
                 text="/check Служба безопасности банка: сообщите код из СМС",
                 message_id=103,
             ),
-            bot,
+            handler_bot,
             client,
             _settings(),
             executor,
@@ -370,7 +372,7 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
                 message_id=104,
                 reply_to_message=reply_target,
             ),
-            bot,
+            handler_bot,
             client,
             _settings(),
             executor,

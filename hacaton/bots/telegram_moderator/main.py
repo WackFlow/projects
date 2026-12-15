@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import re
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -246,7 +247,7 @@ def _is_slash_command(text: str) -> bool:
 def _action_to_dict(action: Any) -> dict[str, Any]:
     if isinstance(action, dict):
         return dict(action)
-    model_dump = getattr(action, "model_dump", None)
+    model_dump: Callable[[], Mapping[str, object]] | None = getattr(action, "model_dump", None)
     if callable(model_dump):
         return dict(model_dump())
     return dict(action)
@@ -965,7 +966,7 @@ async def on_callback_query(
         update_id=update_id,
     )
     if event is None:
-        answer = getattr(callback, "answer", None)
+        answer: Callable[..., Awaitable[object]] | None = getattr(callback, "answer", None)
         if callable(answer):
             with contextlib.suppress(Exception):
                 await answer()

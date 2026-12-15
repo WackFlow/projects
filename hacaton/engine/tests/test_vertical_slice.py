@@ -8,7 +8,7 @@ import socket
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 import pytest
@@ -33,7 +33,7 @@ from app.models.entities import (
     User,
 )
 from app.pipeline.analyzer import analyze_l1
-from app.pipeline.base import AnalysisInput, Category, VerdictAction
+from app.pipeline.base import AnalysisInput, Category, Finding, Verdict, VerdictAction
 from app.pipeline.links import (
     LinkKind,
     UnsafeUrlError,
@@ -61,11 +61,15 @@ from tests.conftest import INTERNAL_HEADERS, approve_test_org
 ENGINE = Path(__file__).resolve().parents[1]
 
 
-def _l1(text: str, **kwargs: object):
-    urls = tuple(kwargs.pop("urls", ()))
-    result = analyze_l1(AnalysisInput(text=text, urls=urls), **kwargs)
+class _CheckedL1(NamedTuple):
+    verdict: Verdict
+    findings: list[Finding]
+
+
+def _l1(text: str, *, urls: tuple[str, ...] = ()) -> _CheckedL1:
+    result = analyze_l1(AnalysisInput(text=text, urls=urls))
     assert result.verdict is not None
-    return result
+    return _CheckedL1(result.verdict, result.findings)
 
 
 def _rule_ids(text: str) -> set[str]:
@@ -120,7 +124,8 @@ def test_punycode_homoglyph_defang_and_userinfo_links() -> None:
     assert puny.urls and puny.urls[0].is_punycode
     assert puny.urls[0].unicode_domain
     homoglyph = extract_links("Смотри gоsuslugi-pay.ru")
-    assert homoglyph.urls and "gоsuslugi-pay.ru" in homoglyph.urls[0].domain
+    assert homoglyph.urls and homoglyph.urls[0].domain is not None
+    assert "gоsuslugi-pay.ru" in homoglyph.urls[0].domain
     defanged = extract_links("Ссылка hxxp://sberbank-pay[.]ru/verify")
     assert defanged.obfuscated
     assert defanged.urls and defanged.urls[0].domain == "sberbank-pay.ru"

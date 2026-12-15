@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
+from aiogram import Bot
 from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
@@ -169,7 +171,7 @@ class FakeBot:
 
     async def get_chat_member(self, **kwargs: Any) -> Any:
         self.calls.append(("get_chat_member", kwargs))
-        user_id = int(kwargs.get("user_id"))
+        user_id = int(kwargs["user_id"])
         if user_id in self.member_overrides:
             return self.member_overrides[user_id]
         if user_id == self.id:
@@ -227,12 +229,15 @@ def _command_response(
     }
 
 
+type Handler = Callable[[dict[str, Any]], dict[str, Any] | Awaitable[dict[str, Any]]]
+
+
 class FakeEngineClient:
     def __init__(
         self,
         *,
-        event_handler: Any = None,
-        command_handler: Any = None,
+        event_handler: Handler | None = None,
+        command_handler: Handler | None = None,
         valid_codes: list[str] | None = None,
         org_id: int = 42,
     ) -> None:
@@ -249,9 +254,9 @@ class FakeEngineClient:
 
     async def send_event(self, event: dict[str, Any]) -> dict[str, Any]:
         self.events.append(copy.deepcopy(event))
-        if callable(self.event_handler):
+        if self.event_handler is not None:
             result = self.event_handler(event)
-            if asyncio.iscoroutine(result):
+            if not isinstance(result, dict):
                 result = await result
             self.event_responses.append(copy.deepcopy(result))
             return result
@@ -261,9 +266,9 @@ class FakeEngineClient:
 
     async def send_command(self, command: dict[str, Any]) -> dict[str, Any]:
         self.commands.append(copy.deepcopy(command))
-        if callable(self.command_handler):
+        if self.command_handler is not None:
             result = self.command_handler(command)
-            if asyncio.iscoroutine(result):
+            if not isinstance(result, dict):
                 result = await result
             return result
         return _command_response()
@@ -317,8 +322,8 @@ async def _dispatch_message(
 ) -> None:
     await moderator.on_message(
         message,
-        bot,
-        client,
+        cast(Bot, bot),
+        cast(EngineClient, client),
         _settings(),
         executor or TelegramExecutor(bot),
         checker or CachedAdminChecker(bot),
@@ -329,14 +334,14 @@ async def _dispatch_edit(
     message: Any,
     *,
     bot: FakeBot,
-    client: FakeEngineClient,
+    client: FakeEngineClient | EngineClient,
     checker: CachedAdminChecker | None = None,
     executor: TelegramExecutor | None = None,
 ) -> None:
     await moderator.on_edited_message(
         message,
-        bot,
-        client,
+        cast(Bot, bot),
+        cast(EngineClient, client),
         executor or TelegramExecutor(bot),
         checker or CachedAdminChecker(bot),
     )
@@ -561,8 +566,8 @@ async def test_all_commands_except_link_go_to_engine_commands() -> None:
     for message, command_name, expected in cases:
         await moderator.on_message(
             message,
-            bot,
-            client,
+            cast(Bot, bot),
+            cast(EngineClient, client),
             _settings(),
             executor,
             checker,  # type: ignore[arg-type]
@@ -586,8 +591,8 @@ async def test_all_commands_except_link_go_to_engine_commands() -> None:
     for raw in ("/unknown", "/start"):
         await moderator.on_message(
             _message(text=raw, message_id=200),
-            bot,
-            client,
+            cast(Bot, bot),
+            cast(EngineClient, client),
             _settings(),
             executor,
             checker,  # type: ignore[arg-type]
@@ -610,8 +615,8 @@ async def test_link_non_admin_denied_and_code_not_spent() -> None:
     )
     await moderator.on_message(
         message,
-        bot,
-        client,
+        cast(Bot, bot),
+        cast(EngineClient, client),
         _settings(),
         executor,
         CachedAdminChecker(bot),  # type: ignore[arg-type]
@@ -641,8 +646,8 @@ async def test_link_admin_success_and_reuse_error() -> None:
     )
     await moderator.on_message(
         message,
-        bot,
-        client,
+        cast(Bot, bot),
+        cast(EngineClient, client),
         _settings(),
         executor,
         checker,  # type: ignore[arg-type]
@@ -671,8 +676,8 @@ async def test_link_admin_success_and_reuse_error() -> None:
             text="/link JOIN42",
             message_id=303,
         ),
-        bot,
-        client,
+        cast(Bot, bot),
+        cast(EngineClient, client),
         _settings(),
         executor,
         checker,  # type: ignore[arg-type]
@@ -700,8 +705,8 @@ async def test_link_deep_link_start_command_connects_chat() -> None:
                 text=text,
                 message_id=310 + index,
             ),
-            bot,
-            client,
+            cast(Bot, bot),
+            cast(EngineClient, client),
             _settings(),
             executor,
             checker,  # type: ignore[arg-type]
@@ -722,8 +727,8 @@ async def test_link_deep_link_start_command_connects_chat() -> None:
             text="/start@otherbot OTHER7",
             message_id=312,
         ),
-        FakeBot(),
-        other,
+        cast(Bot, FakeBot()),
+        cast(EngineClient, other),
         _settings(),
         TelegramExecutor(FakeBot()),
         CachedAdminChecker(FakeBot()),  # type: ignore[arg-type]
@@ -752,8 +757,8 @@ async def test_link_anonymous_admin_allowed() -> None:
     )
     await moderator.on_message(
         message,
-        bot,
-        client,
+        cast(Bot, bot),
+        cast(EngineClient, client),
         _settings(),
         executor,
         CachedAdminChecker(bot),  # type: ignore[arg-type]
@@ -784,8 +789,8 @@ async def test_bot_added_sends_admin_rights_and_join_events() -> None:
     )
     await moderator.on_message(
         message,
-        bot,
-        client,
+        cast(Bot, bot),
+        cast(EngineClient, client),
         _settings(),
         executor,
         CachedAdminChecker(bot),  # type: ignore[arg-type]

@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
+from pydantic_settings import SettingsConfigDict
 from sqlalchemy import select
 
 from app.config import Settings, get_settings
@@ -806,8 +807,10 @@ async def test_webhook_delivery_hmac_retry_and_failure_log(client: AsyncClient) 
 
 
 def test_space_cors_settings_and_static_bundle_config() -> None:
-    settings = Settings(
-        _env_file=None,
+    class _NoDotenvSettings(Settings):
+        model_config = SettingsConfigDict(env_file=None)
+
+    settings = _NoDotenvSettings(
         public_base_url="https://easycontur.cloud-ip.cc/",
         cors_origins="http://localhost:5173",
         space_allowed_origins="https://showcase.space.example,https://*.space.example",

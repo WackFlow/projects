@@ -13,7 +13,7 @@ down_revision: str | None = "0011_db_scale"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-COLUMNS: tuple[tuple[str, sa.Column[sa.types.TypeEngine[object]]], ...] = (
+COLUMNS = (
     ("users", sa.Column("totp_secret_enc", sa.Text(), nullable=True)),
     (
         "users",

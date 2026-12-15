@@ -82,6 +82,10 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, ensure_ascii=False, default=str)
 
 
+class _BotJsonHandler(logging.StreamHandler):
+    _easycontur_bot_json = True
+
+
 def configure_json_logging(*, level: int = logging.INFO) -> None:
     root = logging.getLogger()
     handler = next(
@@ -91,9 +95,8 @@ def configure_json_logging(*, level: int = logging.INFO) -> None:
     if handler is None:
         for existing in list(root.handlers):
             root.removeHandler(existing)
-        handler = logging.StreamHandler()
+        handler = _BotJsonHandler()
         handler.setFormatter(JsonFormatter())
-        handler._easycontur_bot_json = True
         root.addHandler(handler)
     root.setLevel(level)
 
