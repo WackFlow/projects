@@ -13,7 +13,15 @@ from sqlalchemy.orm import selectinload
 from app.api.deps import require_internal
 from app.config import get_settings
 from app.db import get_db
-from app.models.entities import Chat, ChatDailyStat, Incident, Organization, Ticket, User
+from app.models.entities import (
+    ActionExecution,
+    Chat,
+    ChatDailyStat,
+    Incident,
+    Organization,
+    Ticket,
+    User,
+)
 from app.services.auth_service import (
     ensure_telegram_user,
     issue_token,
@@ -301,6 +309,61 @@ async def config_incidents(
             for row in rows
         ]
     }
+
+
+class ActionExecutionItem(BaseModel):
+    platform: str = "telegram"
+    external_chat_id: str
+    incident_id: int | None = None
+    message_id: str | None = None
+    action_type: str = Field(min_length=1, max_length=40)
+    verdict: dict[str, Any] = Field(default_factory=dict)
+    attempt: dict[str, Any] = Field(default_factory=dict)
+    result: dict[str, Any] = Field(default_factory=dict)
+
+
+class ActionResultsBatch(BaseModel):
+    items: list[ActionExecutionItem] = Field(default_factory=list, max_length=50)
+
+
+@router.post("/action-results")
+async def record_action_results(
+    payload: ActionResultsBatch, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    if not payload.items:
+        return {"ok": True, "recorded": 0, "ids": []}
+    ids: list[int] = []
+    for item in payload.items:
+        chat = await load_chat(session, item.platform, item.external_chat_id)
+        if chat is None:
+            await session.rollback()
+            raise HTTPException(
+                status_code=404,
+                detail=f"Чат {item.platform}:{item.external_chat_id} не найден",
+            )
+        if item.incident_id is not None:
+            incident = await session.get(Incident, item.incident_id)
+            if incident is None or incident.chat_id != chat.id:
+                await session.rollback()
+                raise HTTPException(status_code=404, detail="Инцидент не найден")
+        row = ActionExecution(
+            org_id=chat.org_id,
+            chat_id=chat.id,
+            incident_id=item.incident_id,
+            platform=item.platform,
+            external_chat_id=item.external_chat_id,
+            message_id=item.message_id,
+            action_type=item.action_type,
+            verdict=item.verdict,
+            attempt=item.attempt,
+            result=item.result,
+            ok=bool(item.result.get("ok")),
+        )
+        session.add(row)
+        await session.flush()
+        ids.append(row.id)
+    await session.commit()
+    return {"ok": True, "recorded": len(ids), "ids": ids}
 
 
 @router.get("/adapters/{platform}")

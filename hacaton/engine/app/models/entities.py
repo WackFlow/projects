@@ -231,6 +231,30 @@ class Incident(Base):
     )
 
 
+class ActionExecution(Base):
+    __tablename__ = "action_executions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    chat_id: Mapped[int] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), index=True)
+    incident_id: Mapped[int | None] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    platform: Mapped[str] = mapped_column(String(30), default="telegram")
+    external_chat_id: Mapped[str] = mapped_column(String(120), default="")
+    message_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    action_type: Mapped[str] = mapped_column(String(40))
+    verdict: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    attempt: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )
+
+
 class UserActivity(Base):
     __tablename__ = "user_activity"
     __table_args__ = (

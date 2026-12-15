@@ -4,10 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class CallOutcome:
+    """Структурированный результат вызова Telegram Bot API."""
+
+    ok: bool
+    result: Any = None
+    error_type: str = ""
+    error_code: int | None = None
+    detail: str = ""
 
 
 def _tg_id(value: Any) -> int | str:
@@ -293,35 +305,112 @@ class TelegramExecutor:
                 await asyncio.sleep(0.05 - delta)
             self._last_call = asyncio.get_running_loop().time()
 
-    async def _call(self, factory: Any, *, retries: int = 3) -> Any:
+    @staticmethod
+    def _failure(
+        detail: str,
+        error_type: str = "",
+        error_code: int | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "detail": detail,
+            "error_type": error_type,
+            "error_code": error_code,
+        }
+
+    @staticmethod
+    def _outcome_failure(outcome: CallOutcome, fallback: str = "") -> dict[str, Any]:
+        return TelegramExecutor._failure(
+            outcome.detail or fallback or "не выполнено",
+            outcome.error_type,
+            outcome.error_code,
+        )
+
+    @staticmethod
+    def _error_detail(exc: Exception) -> str:
+        message = getattr(exc, "message", None)
+        if message:
+            return str(message)
+        return str(exc)
+
+    @staticmethod
+    def _error_code(exc: Exception) -> int | None:
         from aiogram.exceptions import (
             TelegramBadRequest,
             TelegramForbiddenError,
             TelegramRetryAfter,
         )
 
-        last_exc: Exception | None = None
-        for attempt in range(retries):
+        raw = getattr(exc, "code", None)
+        if raw is None:
+            raw = getattr(exc, "error_code", None)
+        if raw is None:
+            if isinstance(exc, TelegramRetryAfter):
+                raw = 429
+            elif isinstance(exc, TelegramForbiddenError):
+                raw = 403
+            elif isinstance(exc, TelegramBadRequest):
+                raw = 400
+        if raw is None:
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+
+    async def _call_outcome(self, factory: Any, *, retries: int = 3) -> CallOutcome:
+        from aiogram.exceptions import (
+            TelegramBadRequest,
+            TelegramForbiddenError,
+            TelegramRetryAfter,
+        )
+
+        attempts = max(1, int(retries))
+        last = CallOutcome(ok=False, detail="не выполнено")
+        for attempt in range(attempts):
             await self._throttle()
             try:
-                return await factory()
+                result = await factory()
+                return CallOutcome(ok=True, result=result)
             except TelegramRetryAfter as exc:
-                wait = float(getattr(exc, "retry_after", 1)) + 0.5
+                retry_after = getattr(exc, "retry_after", 1)
+                if retry_after is None:
+                    retry_after = 1
+                wait = min(float(retry_after) + 0.5, 30.0)
                 logger.warning("Telegram flood limit, ждём %.1f с", wait)
-                await asyncio.sleep(min(wait, 30.0))
-                last_exc = exc
+                last = CallOutcome(
+                    ok=False,
+                    error_type=type(exc).__name__,
+                    error_code=self._error_code(exc),
+                    detail=self._error_detail(exc),
+                )
+                if attempt < attempts - 1:
+                    await asyncio.sleep(wait)
             except (TelegramBadRequest, TelegramForbiddenError) as exc:
                 logger.info("Telegram отклонил действие: %s", exc)
-                return None
+                return CallOutcome(
+                    ok=False,
+                    error_type=type(exc).__name__,
+                    error_code=self._error_code(exc),
+                    detail=self._error_detail(exc),
+                )
             except Exception as exc:
-                last_exc = exc
-                if attempt == retries - 1:
-                    logger.warning("Ошибка Telegram API: %s", exc)
-                    return None
-                await asyncio.sleep(0.4 * (attempt + 1))
-        if last_exc:
-            logger.warning("Действие не выполнено после повторов: %s", last_exc)
-        return None
+                logger.warning("Ошибка Telegram API: %s", exc)
+                last = CallOutcome(
+                    ok=False,
+                    error_type=type(exc).__name__,
+                    error_code=self._error_code(exc),
+                    detail=self._error_detail(exc),
+                )
+                if attempt < attempts - 1:
+                    await asyncio.sleep(0.4 * (attempt + 1))
+        logger.warning("Действие не выполнено после повторов: %s", last.detail)
+        return last
+
+    async def _call(self, factory: Any, *, retries: int = 3) -> Any:
+        """Совместимая обёртка: возвращает result или None при ошибке."""
+        outcome = await self._call_outcome(factory, retries=retries)
+        return outcome.result if outcome.ok else None
 
     def _chats(self, chat_id: Any, params: dict[str, Any]) -> list[Any]:
         targets: list[Any] = [chat_id]
@@ -334,13 +423,18 @@ class TelegramExecutor:
         self, chat_id: Any, message_id: Any, params: dict[str, Any]
     ) -> dict[str, Any]:
         if not message_id or not chat_id:
-            return {"ok": False, "detail": "нет message_id"}
+            return self._failure("нет message_id")
+        failure: CallOutcome | None = None
         for target in self._chats(chat_id, params):
-            await self._call(
+            outcome = await self._call_outcome(
                 lambda t=target: self.bot.delete_message(
                     chat_id=_tg_id(t), message_id=int(message_id)
                 )
             )
+            if not outcome.ok and failure is None:
+                failure = outcome
+        if failure is not None:
+            return self._outcome_failure(failure)
         return {"ok": True}
 
     async def delete_user_messages(
@@ -348,20 +442,28 @@ class TelegramExecutor:
     ) -> dict[str, Any]:
         reply_id = params.get("reply_message_id")
         if reply_id:
-            await self.delete_message(chat_id, reply_id, params)
-            return {"ok": True}
-        return {
-            "ok": False,
-            "detail": "Telegram Bot API не позволяет удалять историю без id сообщений",
-        }
+            return await self.delete_message(chat_id, reply_id, params)
+        return self._failure("Telegram Bot API не позволяет удалять историю без id сообщений")
 
     async def delete_range(self, chat_id: Any, params: dict[str, Any]) -> dict[str, Any]:
         ids = params.get("message_ids") or []
+        failure: CallOutcome | None = None
+        failure_detail = ""
         for msg_id in ids:
-            await self.delete_message(chat_id, msg_id, params)
+            result = await self.delete_message(chat_id, msg_id, params)
+            if isinstance(result, dict) and result.get("ok") is False and failure is None:
+                failure_detail = str(result.get("detail", ""))
+                failure = CallOutcome(
+                    ok=False,
+                    error_type=str(result.get("error_type", "")),
+                    error_code=result.get("error_code"),
+                    detail=failure_detail,
+                )
+        if failure is not None:
+            return self._outcome_failure(failure)
         if ids:
             return {"ok": True}
-        return {"ok": False, "detail": "нет списка id для массового удаления"}
+        return self._failure("нет списка id для массового удаления")
 
     async def warn(self, chat_id: Any, user_id: Any, text: str, params: dict[str, Any]) -> bool:
         return True
@@ -372,14 +474,14 @@ class TelegramExecutor:
         user_id: Any,
         duration_minutes: int,
         params: dict[str, Any],
-    ) -> bool:
+    ) -> bool | dict[str, Any]:
         if not user_id:
-            return False
+            return self._failure("нет user_id")
         permissions = build_mute_permissions(params.get("mode"))
         until = maybe_duration(duration_minutes)
-        ok = False
+        failure: CallOutcome | None = None
         for target in self._chats(chat_id, params):
-            result = await self._call(
+            outcome = await self._call_outcome(
                 lambda t=target: self.bot.restrict_chat_member(
                     chat_id=_tg_id(t),
                     user_id=_tg_id(user_id),
@@ -387,24 +489,32 @@ class TelegramExecutor:
                     until_date=until,
                 )
             )
-            ok = ok or result is not None
-        return ok
+            if not outcome.ok and failure is None:
+                failure = outcome
+        if failure is not None:
+            return self._outcome_failure(failure)
+        return True
 
-    async def unmute(self, chat_id: Any, user_id: Any, params: dict[str, Any]) -> bool:
+    async def unmute(
+        self, chat_id: Any, user_id: Any, params: dict[str, Any]
+    ) -> bool | dict[str, Any]:
         if not user_id:
-            return False
+            return self._failure("нет user_id")
         permissions = build_full_permissions()
-        ok = False
+        failure: CallOutcome | None = None
         for target in self._chats(chat_id, params):
-            result = await self._call(
+            outcome = await self._call_outcome(
                 lambda t=target: self.bot.restrict_chat_member(
                     chat_id=_tg_id(t),
                     user_id=_tg_id(user_id),
                     permissions=permissions,
                 )
             )
-            ok = ok or result is not None
-        return ok
+            if not outcome.ok and failure is None:
+                failure = outcome
+        if failure is not None:
+            return self._outcome_failure(failure)
+        return True
 
     async def ban(
         self,
@@ -413,53 +523,69 @@ class TelegramExecutor:
         delete_last_minutes: int | None,
         text: str,
         params: dict[str, Any],
-    ) -> bool:
+    ) -> bool | dict[str, Any]:
         if not user_id:
-            return False
+            return self._failure("нет user_id")
         revoke = bool(delete_last_minutes)
-        ok = False
+        failure: CallOutcome | None = None
         for target in self._chats(chat_id, params):
-            result = await self._call(
+            outcome = await self._call_outcome(
                 lambda t=target: self.bot.ban_chat_member(
                     chat_id=_tg_id(t),
                     user_id=_tg_id(user_id),
                     revoke_messages=revoke,
                 )
             )
-            ok = ok or result is not None
-        return ok
+            if not outcome.ok and failure is None:
+                failure = outcome
+        if failure is not None:
+            return self._outcome_failure(failure)
+        return True
 
-    async def unban(self, chat_id: Any, user_id: Any, params: dict[str, Any]) -> bool:
+    async def unban(
+        self, chat_id: Any, user_id: Any, params: dict[str, Any]
+    ) -> bool | dict[str, Any]:
         if not user_id:
-            return False
-        ok = False
+            return self._failure("нет user_id")
+        failure: CallOutcome | None = None
         for target in self._chats(chat_id, params):
-            result = await self._call(
+            outcome = await self._call_outcome(
                 lambda t=target: self.bot.unban_chat_member(
                     chat_id=_tg_id(t), user_id=_tg_id(user_id), only_if_banned=True
                 )
             )
-            ok = ok or result is not None
-        return ok
+            if not outcome.ok and failure is None:
+                failure = outcome
+        if failure is not None:
+            return self._outcome_failure(failure)
+        return True
 
-    async def kick(self, chat_id: Any, user_id: Any, text: str, params: dict[str, Any]) -> bool:
+    async def kick(
+        self, chat_id: Any, user_id: Any, text: str, params: dict[str, Any]
+    ) -> bool | dict[str, Any]:
         if not user_id:
-            return False
-        ok = False
+            return self._failure("нет user_id")
+        failure: CallOutcome | None = None
         for target in self._chats(chat_id, params):
-            banned = await self._call(
+            banned = await self._call_outcome(
                 lambda t=target: self.bot.ban_chat_member(
                     chat_id=_tg_id(t), user_id=_tg_id(user_id), revoke_messages=False
                 )
             )
-            if banned is not None:
-                await self._call(
-                    lambda t=target: self.bot.unban_chat_member(
-                        chat_id=_tg_id(t), user_id=_tg_id(user_id), only_if_banned=True
-                    )
+            if not banned.ok:
+                if failure is None:
+                    failure = banned
+                continue
+            unbanned = await self._call_outcome(
+                lambda t=target: self.bot.unban_chat_member(
+                    chat_id=_tg_id(t), user_id=_tg_id(user_id), only_if_banned=True
                 )
-                ok = True
-        return ok
+            )
+            if not unbanned.ok and failure is None:
+                failure = unbanned
+        if failure is not None:
+            return self._outcome_failure(failure)
+        return True
 
     async def reply(
         self,
@@ -467,11 +593,11 @@ class TelegramExecutor:
         text: str,
         reply_to_message_id: Any,
         params: dict[str, Any],
-    ) -> bool:
+    ) -> bool | dict[str, Any]:
         if not text:
-            return False
-        ok = False
+            return self._failure("пустой текст")
         reply_id = reply_to_message_id or params.get("reply_message_id")
+        failure: CallOutcome | None = None
         for target in self._chats(chat_id, params):
             kwargs: dict[str, Any] = {"chat_id": _tg_id(target), "text": text[:4096]}
             if reply_id:
@@ -479,46 +605,60 @@ class TelegramExecutor:
 
                 with contextlib.suppress(TypeError, ValueError):
                     kwargs["reply_to_message_id"] = int(reply_id)
-            result = await self._call(lambda kw=kwargs: self.bot.send_message(**kw))
-            ok = ok or result is not None
-        return ok
+            outcome = await self._call_outcome(lambda kw=kwargs: self.bot.send_message(**kw))
+            if not outcome.ok and failure is None:
+                failure = outcome
+        if failure is not None:
+            return self._outcome_failure(failure)
+        return True
 
-    async def notify(self, chat_id: Any, text: str, params: dict[str, Any]) -> bool:
+    async def notify(
+        self, chat_id: Any, text: str, params: dict[str, Any]
+    ) -> bool | dict[str, Any]:
         target = params.get("log_chat_id") or chat_id
         if not target:
-            return False
-        ok = False
+            return self._failure("нет чата для уведомления")
+        failure: CallOutcome | None = None
         for chat in self._chats(target, params):
             kwargs: dict[str, Any] = {"chat_id": _tg_id(chat), "text": (text or "")[:4096]}
             if params.get("review") and params.get("incident_id"):
                 kwargs["reply_markup"] = build_review_keyboard(params["incident_id"])
-            result = await self._call(lambda kw=kwargs: self.bot.send_message(**kw))
-            ok = ok or result is not None
-        return ok
+            outcome = await self._call_outcome(lambda kw=kwargs: self.bot.send_message(**kw))
+            if not outcome.ok and failure is None:
+                failure = outcome
+        if failure is not None:
+            return self._outcome_failure(failure)
+        return True
 
-    async def restrict_chat(self, chat_id: Any, params: dict[str, Any]) -> bool:
+    async def restrict_chat(self, chat_id: Any, params: dict[str, Any]) -> bool | dict[str, Any]:
         from aiogram.types import ChatPermissions
 
         readonly = ChatPermissions(can_send_messages=False)
-        ok = False
+        failure: CallOutcome | None = None
         for target in self._chats(chat_id, params):
-            result = await self._call(
+            outcome = await self._call_outcome(
                 lambda t=target: self.bot.set_chat_permissions(
                     chat_id=_tg_id(t), permissions=readonly
                 )
             )
-            ok = ok or result is not None
-        return ok
+            if not outcome.ok and failure is None:
+                failure = outcome
+        if failure is not None:
+            return self._outcome_failure(failure)
+        return True
 
-    async def unrestrict_chat(self, chat_id: Any, params: dict[str, Any]) -> bool:
+    async def unrestrict_chat(self, chat_id: Any, params: dict[str, Any]) -> bool | dict[str, Any]:
         full = build_full_permissions()
-        ok = False
+        failure: CallOutcome | None = None
         for target in self._chats(chat_id, params):
-            result = await self._call(
+            outcome = await self._call_outcome(
                 lambda t=target: self.bot.set_chat_permissions(chat_id=_tg_id(t), permissions=full)
             )
-            ok = ok or result is not None
-        return ok
+            if not outcome.ok and failure is None:
+                failure = outcome
+        if failure is not None:
+            return self._outcome_failure(failure)
+        return True
 
     async def pin(
         self,
@@ -526,56 +666,71 @@ class TelegramExecutor:
         message_id: Any,
         text: str = "",
         params: dict[str, Any] | None = None,
-    ) -> bool:
+    ) -> bool | dict[str, Any]:
         params = params or {}
         if not message_id:
-            return False
-        ok = False
+            return self._failure("нет message_id")
+        failure: CallOutcome | None = None
         for target in self._chats(chat_id, params):
-            result = await self._call(
+            outcome = await self._call_outcome(
                 lambda t=target: self.bot.pin_chat_message(
                     chat_id=_tg_id(t), message_id=int(message_id), disable_notification=False
                 )
             )
-            ok = ok or result is not None
-        return ok
+            if not outcome.ok and failure is None:
+                failure = outcome
+        if failure is not None:
+            return self._outcome_failure(failure)
+        return True
 
-    async def unpin(self, chat_id: Any, message_id: Any, params: dict[str, Any]) -> bool:
-        ok = False
+    async def unpin(
+        self, chat_id: Any, message_id: Any, params: dict[str, Any]
+    ) -> bool | dict[str, Any]:
+        failure: CallOutcome | None = None
         for target in self._chats(chat_id, params):
             kwargs: dict[str, Any] = {"chat_id": _tg_id(target)}
             if message_id:
                 kwargs["message_id"] = int(message_id)
-            result = await self._call(lambda kw=kwargs: self.bot.unpin_chat_message(**kw))
-            ok = ok or result is not None
-        return ok
+            outcome = await self._call_outcome(lambda kw=kwargs: self.bot.unpin_chat_message(**kw))
+            if not outcome.ok and failure is None:
+                failure = outcome
+        if failure is not None:
+            return self._outcome_failure(failure)
+        return True
 
     async def answer_callback(
         self, chat_id: Any, callback_id: Any, text: str, params: dict[str, Any]
-    ) -> bool:
+    ) -> bool | dict[str, Any]:
         if not callback_id:
             return True
-        result = await self._call(
+        outcome = await self._call_outcome(
             lambda: self.bot.answer_callback_query(
                 callback_query_id=str(callback_id), text=(text or "")[:200]
             )
         )
-        return result is not None or True
+        if not outcome.ok:
+            return self._outcome_failure(outcome)
+        return True
 
     async def reload_admins(self, chat_id: Any, params: dict[str, Any]) -> dict[str, Any]:
-        admins = await self._call(lambda: self.bot.get_chat_administrators(chat_id=_tg_id(chat_id)))
+        outcome = await self._call_outcome(
+            lambda: self.bot.get_chat_administrators(chat_id=_tg_id(chat_id))
+        )
+        if not outcome.ok:
+            return self._outcome_failure(outcome, "не удалось получить админов")
+        admins = outcome.result
         if not admins:
-            return {"ok": False, "detail": "не удалось получить админов"}
+            return self._failure("не удалось получить админов")
         return {"ok": True, "detail": f"админов: {len(admins)}"}
 
     async def kick_new(self, chat_id: Any, params: dict[str, Any], **_: Any) -> dict[str, Any]:
-        return {"ok": False, "detail": "Telegram Bot API не даёт список новых участников"}
+        return self._failure("Telegram Bot API не даёт список новых участников")
 
     async def kick_active(self, chat_id: Any, params: dict[str, Any], **_: Any) -> dict[str, Any]:
-        return {"ok": False, "detail": "Telegram Bot API не даёт список активных участников"}
+        return self._failure("Telegram Bot API не даёт список активных участников")
 
     async def kick_deleted(self, chat_id: Any, params: dict[str, Any], **_: Any) -> dict[str, Any]:
-        return {"ok": False, "detail": "Telegram Bot API не проверяет удалённые аккаунты списком"}
+        return self._failure("Telegram Bot API не проверяет удалённые аккаунты списком")
 
 
 class CachedAdminChecker:
@@ -617,11 +772,10 @@ class CachedAdminChecker:
 
 
 async def is_chat_admin(bot: Any, chat_id: Any, user_id: Any) -> bool:
-    from aiogram.exceptions import TelegramAPIError
-
     try:
         member = await bot.get_chat_member(chat_id=_tg_id(chat_id), user_id=_tg_id(user_id))
-    except TelegramAPIError:
+    except Exception as exc:
+        logger.info("Не удалось проверить админа чата %s: %s", chat_id, exc)
         return False
     status = str(getattr(member, "status", ""))
     return (
@@ -638,11 +792,9 @@ async def is_chat_admin(bot: Any, chat_id: Any, user_id: Any) -> bool:
 
 
 async def admin_rights_report(bot: Any, chat_id: Any) -> str:
-    from aiogram.exceptions import TelegramAPIError
-
     try:
         member = await bot.get_chat_member(chat_id=_tg_id(chat_id), user_id=bot.id)
-    except TelegramAPIError as exc:
+    except Exception as exc:
         return f"Не удалось проверить права бота: {exc}"
     status = str(getattr(member, "status", "unknown"))
     can_delete = getattr(member, "can_delete_messages", False)

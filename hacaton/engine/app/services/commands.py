@@ -95,7 +95,7 @@ async def _resolve_target(session: AsyncSession, chat: Chat, req: CommandRequest
         for row in rows:
             if (row.username or "").lower() == username:
                 return row.platform_user_id
-        return username
+        return None
     return None
 
 
@@ -225,6 +225,8 @@ async def handle_command(
     if cmd == "mode":
         if not req.args:
             return CommandResult(text=f"Режим чата: {chat.mode} (off / review / auto)")
+        if not _is_admin(req, settings):
+            return _error("Недостаточно прав: изменять режим могут только администраторы чата.")
         value = req.args[0].lower()
         if value in {"off", "выкл", "выключить"}:
             chat.mode = "off"
@@ -297,6 +299,10 @@ async def handle_command(
     if cmd == "rules":
         text = str(req.meta.get("text") or " ".join(req.args)).strip()
         if text:
+            if not _is_admin(req, settings):
+                return _error(
+                    "Недостаточно прав: изменять правила могут только администраторы чата."
+                )
             settings.rules_text = text
             await session.flush()
             await _bump_policy(session, chat, settings)
@@ -434,6 +440,12 @@ async def handle_command(
         return CommandResult(text="Топ по сообщениям:\n" + "\n".join(lines))
 
     target_id = await _resolve_target(session, chat, req)
+    if req.target.username and target_id is None:
+        username = req.target.username.lstrip("@")
+        return _error(
+            f"Пользователь @{username} не найден в чате: "
+            "используйте ответ на сообщение или числовой id."
+        )
     reason = _reason(req)
     if (
         cmd

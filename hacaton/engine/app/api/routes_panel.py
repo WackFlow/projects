@@ -26,6 +26,7 @@ from app.core.events import CheckRequest, CheckResponse
 from app.core.security import encrypt_secret, hash_token, new_token
 from app.db import get_db
 from app.models.entities import (
+    ActionExecution,
     ApiKey,
     AuditLog,
     BlacklistEntry,
@@ -490,6 +491,52 @@ async def list_incidents_panel(
         }
 
     return {"items": [item(r) for r in rows], "total": total}
+
+
+@router.get("/incidents/{incident_id}/executions")
+async def list_incident_executions(
+    incident_id: int,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    incident = await session.get(Incident, incident_id)
+    if incident is None or incident.org_id != ctx.org.id:
+        raise HTTPException(status_code=404, detail="Инцидент не найден")
+    rows = list(
+        (
+            await session.execute(
+                select(ActionExecution)
+                .where(
+                    ActionExecution.org_id == ctx.org.id,
+                    ActionExecution.incident_id == incident_id,
+                )
+                .order_by(ActionExecution.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "incident_id": incident_id,
+        "items": [
+            {
+                "id": row.id,
+                "chat_id": row.chat_id,
+                "platform": row.platform,
+                "external_chat_id": row.external_chat_id,
+                "message_id": row.message_id,
+                "action_type": row.action_type,
+                "verdict": row.verdict,
+                "attempt": row.attempt,
+                "result": row.result,
+                "ok": row.ok,
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ],
+    }
 
 
 @router.delete("/incidents/{incident_id}")

@@ -15,6 +15,8 @@ class ActionResult:
     action_type: str
     ok: bool
     detail: str = ""
+    error_type: str = ""
+    error_code: int | None = None
 
 
 METHODS: dict[str, str] = {
@@ -115,8 +117,36 @@ async def execute_actions(
             if isinstance(outcome, ActionResult):
                 results.append(outcome)
             elif outcome is False or (isinstance(outcome, dict) and outcome.get("ok") is False):
-                detail = outcome.get("detail", "") if isinstance(outcome, dict) else "не выполнено"
-                results.append(ActionResult(action_type, False, str(detail)))
+                if isinstance(outcome, dict):
+                    detail = str(outcome.get("detail", "") or "не выполнено")
+                    error_type = str(outcome.get("error_type", "") or "")
+                    raw_code = outcome.get("error_code")
+                    error_code: int | None
+                    try:
+                        error_code = int(raw_code) if raw_code is not None else None
+                    except (TypeError, ValueError):
+                        error_code = None
+                else:
+                    detail = "не выполнено"
+                    error_type = ""
+                    error_code = None
+                results.append(
+                    ActionResult(
+                        action_type,
+                        False,
+                        detail,
+                        error_type=error_type,
+                        error_code=error_code,
+                    )
+                )
+            elif isinstance(outcome, dict) and outcome.get("ok") is True:
+                results.append(
+                    ActionResult(
+                        action_type,
+                        True,
+                        str(outcome.get("detail", "") or ""),
+                    )
+                )
             else:
                 results.append(ActionResult(action_type, True))
         except Exception as exc:

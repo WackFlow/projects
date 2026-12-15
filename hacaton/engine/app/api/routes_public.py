@@ -355,8 +355,10 @@ async def internal_link_chat(
     from app.models.entities import AuthToken
 
     code = payload.code.strip().upper()
-    stmt = select(AuthToken).where(
-        AuthToken.token_hash == hash_token(code), AuthToken.kind == "chat_link"
+    stmt = (
+        select(AuthToken)
+        .where(AuthToken.token_hash == hash_token(code), AuthToken.kind == "chat_link")
+        .with_for_update()
     )
     token = (await session.execute(stmt)).scalar_one_or_none()
     if token is None or token.used_at is not None or token.expires_at <= datetime.now(UTC):

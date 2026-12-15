@@ -81,6 +81,9 @@ class EngineClient:
     async def send_command(self, command: dict[str, Any]) -> dict[str, Any]:
         return await self._post("/internal/commands", command)
 
+    async def report_action_results(self, items: list[dict[str, Any]]) -> dict[str, Any]:
+        return await self._post("/internal/action-results", {"items": items})
+
     async def link_chat(
         self,
         *,
