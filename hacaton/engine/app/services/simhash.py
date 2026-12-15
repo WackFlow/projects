@@ -80,6 +80,9 @@ async def assign_simhash_cluster(
     matched_size = 0
     for key in keys:
         entries = await scoped.get_list(key)
+        # Count only current members of the selected cluster, not a historical
+        # running total. The same records may also be present in the network list.
+        sizes: dict[str, int] = {}
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
@@ -90,13 +93,14 @@ async def assign_simhash_cluster(
                 continue
             if timestamp - entry_ts > window:
                 continue
-            if hamming_distance(value, entry_hash) <= radius:
-                cluster_id = str(entry.get("c") or "")
-                if cluster_id:
-                    matched_cluster = cluster_id
-                    matched_size = max(matched_size, int(entry.get("n") or 1) + 1)
-                    break
+            cluster_id = str(entry.get("c") or "")
+            if not cluster_id:
+                continue
+            sizes[cluster_id] = sizes.get(cluster_id, 0) + 1
+            if matched_cluster is None and hamming_distance(value, entry_hash) <= radius:
+                matched_cluster = cluster_id
         if matched_cluster:
+            matched_size = sizes[matched_cluster] + 1
             break
 
     cluster_id = matched_cluster or f"sim-{org_id}-{hash_hex[:10]}"

@@ -81,7 +81,10 @@ async def claim(session: AsyncSession, chat: Chat, keys: list[str]) -> EventResp
                 )
             )
             await savepoint.rollback()
-            return EventResponse(**(result or {}), trace={"L0": {"duplicate": True}})
+            replay = EventResponse(**(result or {}), trace={"L0": {"duplicate": True}})
+            if replay.dry_run:
+                replay.trace["dry_run"] = True
+            return replay
     await savepoint.commit()
     # Two-int advisory keys use a separate namespace from the chat lock above.
     slot = await session.scalar(
@@ -101,7 +104,15 @@ async def finish(session: AsyncSession, keys: list[str], result: EventResponse) 
     if keys:
         # No message content, traces, action payloads or usernames in durable receipts.
         summary = result.model_dump(
-            include={"verdict", "action", "score", "category", "categories", "incident_id"}
+            include={
+                "verdict",
+                "action",
+                "score",
+                "category",
+                "categories",
+                "incident_id",
+                "dry_run",
+            }
         )
         await session.execute(
             update(IngressReceipt).where(IngressReceipt.key.in_(keys)).values(result=summary)

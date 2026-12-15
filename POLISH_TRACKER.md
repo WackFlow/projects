@@ -1,0 +1,25 @@
+# EasyContur overnight release QA
+
+## CURRENT_PASS
+
+Pass 2. Local branch `overnight-polish` from `main` = `release-phase8-green` = `88ab047`. Resume by reading this file and `git log -n 5 --oneline`. Use the first unchecked item. No push, merge, live services, credentials or deployment. Preserve unrelated root AGENTS.md.
+
+- [x] Pass 1: populated 0008 -> head -> 0008 -> head and functional integration. Full verification 8/8 exit 0 including repository scan, workspace 483 passed/1 skipped, 0 type errors. Historical Column.copy deprecation: 98 warnings.
+- [ ] Pass 2: synthetic concurrency and failure handling. Verify, scan, commit. Offensive red-team and bypass testing not performed.
+- [ ] Pass 3: offline moderation quality, clean holdout, profile and benchmark. Verify, scan, commit.
+- [ ] Pass 4: local browser QA, release materials and briefing. Verify, scan, commit.
+
+Each gate: isolated `ws check` from hacaton, synchronous `pwsh -NoProfile -File W:\projects\hacaton\verify.ps1` without skips, `ws scan W:\projects`, staged diff check. Never overlap PostgreSQL suites.
+
+## FINDINGS_LOG
+
+- P1 fixed: protected incident and audit envelopes included in rotation with bounded streaming, dry-run and original-value checks. Synthetic DSR export after retiring old key passed; mocked connection, not a production rotation drill.
+
+- P1 fixed: shadow threshold decisions suppress execution and mark incidents, replay retains dry_run, Redis JSON writes now pair with GET, rolling SimHash counts active members. All seven integration and twelve related tests passed. Wipe inline contract retained; actual duplicate dispatch unconfirmed.
+- P1: transaction-local tenant context, not database RLS; existing maintenance/bot/superadmin tests exercise separate flows. Explicit SPA/Space origins and DSR key overlap passed offline. Wildcard cross-site cookie flows not established. Rotation script omits protected incident/audit envelopes.
+
+- P1: fresh 0001 uses current ORM metadata, so test derives and checks the 0008 schema by downgrade before seeding. Populated 22 synthetic rows in 11 tables; head -> 0008 -> head after seeding, API reads and committed incident PATCH passed locally. No migration fix indicated.
+- P1 candidates: early raid/flood decisions in shadow, missing replay flag, duplicate-author Redis representation, SimHash counts, inline versus persisted wipe dispatch. Confirm with focused tests before patching.
+- P1 reproductions: 6 failed, 1 passed. Flood, duplicate and join thresholds returned live decisions in shadow; replay lost dry_run; Redis missed the third distinct author; cluster size stalled at two. Shared Telegram/VK budget test passed.
+
+- Baseline: corrected four inaccurate column type annotations without changing SQL, formatted three files. Workspace 473 passed/1 skipped, zero type errors. Full verification 8/8 exit 0, two browser flows, four Biome warnings. Repository scan clean. Pre-existing unrelated working-tree change: root AGENTS.md.

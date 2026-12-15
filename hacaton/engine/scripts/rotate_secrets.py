@@ -1,8 +1,8 @@
 """Ротация Fernet-секретов БД при смене primary-ключа ключницы.
 
 Перед запуском задайте SECRET_KEY_RING — новый ключ первым (primary), старые
-после него через запятую. Скрипт перешифрует все известные *_enc колонки в
-формат primary-ключа; при --dry-run только покажет количество кандидатов.
+после него через запятую. Скрипт перешифрует известные *_enc колонки и
+зашифрованные поля инцидентов и аудита; --dry-run только считает кандидатов.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.pool import NullPool
 
 ENGINE_ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +23,7 @@ if str(ENGINE_ROOT) not in sys.path:
 from app.config import get_settings, verification_mode  # noqa: E402
 from app.core.security import rotate_secret  # noqa: E402
 from app.db import sync_db_url  # noqa: E402
+from app.services.stats import SENSITIVE_PREFIX  # noqa: E402
 
 ENCRYPTED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("organizations", "id", "llm_api_key_enc"),
@@ -44,6 +45,74 @@ def _database_url() -> str:
             raise RuntimeError("DATABASE_URL must be set explicitly during verification")
         url = get_settings().database_url
     return sync_db_url(url)
+
+
+def _rotate_envelopes(conn: Connection, *, dry_run: bool) -> dict[str, int]:
+    # Stream a fixed snapshot per table; match both partition keys and the original
+    # stored value so a concurrent edit cannot be overwritten by a stale rotation.
+    counts = {"incidents.text": 0, "audit_log.details": 0}
+    incidents = text(
+        "SELECT id, created_at, text FROM incidents WHERE text LIKE :pattern"
+    ).execution_options(yield_per=250)
+    update_incident = text(
+        "UPDATE incidents SET text = :value "
+        "WHERE id = :id AND created_at = :created AND text = :original"
+    )
+    with conn.execute(incidents, {"pattern": SENSITIVE_PREFIX + "%"}) as rows:
+        for row_id, created, original in rows:
+            if not isinstance(original, str) or not original.startswith(SENSITIVE_PREFIX):
+                continue
+            token = original.removeprefix(SENSITIVE_PREFIX)
+            rotated = rotate_secret(token) if token.isascii() else ""
+            if not rotated or rotated == token:
+                continue
+            if dry_run:
+                counts["incidents.text"] += 1
+                continue
+            result = conn.execute(
+                update_incident,
+                {
+                    "id": row_id,
+                    "created": created,
+                    "original": original,
+                    "value": SENSITIVE_PREFIX + rotated,
+                },
+            )
+            counts["incidents.text"] += result.rowcount
+
+    audits = text(
+        "SELECT id, created_at, CAST(details AS text) FROM audit_log "
+        "WHERE (details ->> '_encrypted') IS NOT NULL"
+    ).execution_options(yield_per=250)
+    update_audit = text(
+        "UPDATE audit_log SET details = CAST(:value AS json) "
+        "WHERE id = :id AND created_at = :created AND CAST(details AS text) = :original"
+    )
+    with conn.execute(audits) as rows:
+        for row_id, created, original in rows:
+            details = json.loads(original)
+            if not isinstance(details, dict) or set(details) != {"_encrypted"}:
+                continue
+            token = details["_encrypted"]
+            if not isinstance(token, str) or not token.isascii():
+                continue
+            rotated = rotate_secret(token)
+            if not rotated or rotated == token:
+                continue
+            if dry_run:
+                counts["audit_log.details"] += 1
+                continue
+            result = conn.execute(
+                update_audit,
+                {
+                    "id": row_id,
+                    "created": created,
+                    "original": original,
+                    "value": json.dumps({"_encrypted": rotated}),
+                },
+            )
+            counts["audit_log.details"] += result.rowcount
+    return counts
 
 
 def rotate_all(*, dry_run: bool = False, url: str | None = None) -> dict[str, object]:
@@ -93,6 +162,7 @@ def rotate_all(*, dry_run: bool = False, url: str | None = None) -> dict[str, ob
                             {"value": json.dumps(new_value, ensure_ascii=False), "key": key},
                         )
             stats["platform_settings.llm.api_key_enc"] = platform_rotated
+            stats.update(_rotate_envelopes(conn, dry_run=dry_run))
     finally:
         engine.dispose()
     return {"dry_run": dry_run, "rotated": stats}

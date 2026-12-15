@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.cache.base import Cache, get_cache, get_context_cache
+from app.cache.keys import ScopedCache
 from app.config import get_settings
 from app.core.events import Action, Event, EventResponse
 from app.core.security import decrypt_secret, hash_token
@@ -280,8 +281,9 @@ async def _check_raid_duplicate(
         return False
     digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
     key = f"dup:{digest}"
-    entries = await cache.get_list(key)
-    updated: list[Any] = [e for e in entries if isinstance(e, dict)]
+    # This is a JSON value written with SET, not a Redis list.
+    entries = await cache.get(key)
+    updated = [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
     if not any(e.get("u") == user_id for e in updated):
         updated.append({"u": user_id, "t": int(time.time())})
     await cache.set(key, updated, 180)
@@ -348,6 +350,7 @@ def _duplicate_from_incident(incident: Incident, started: float) -> EventRespons
         actions=[],
         verdict=incident.verdict,
         action=incident.verdict,
+        dry_run=incident.dry_run,
         incident_id=incident.id,
         score=incident.score,
         category=incident.category,
@@ -654,13 +657,20 @@ async def handle_event(
     if duplicate is not None:
         return duplicate
     brand = await get_brand_name(session)
-    result = await _process_event(session, event, chat, cache, brand, started)
+    shadow_mode = bool(chat.shadow_mode or (org is not None and org.shadow_mode))
+    result = await _process_event(session, event, chat, cache, brand, started, shadow_mode)
     await ingress.finish(session, keys, result)
     return result
 
 
 async def _process_event(
-    session: AsyncSession, event: Event, chat: Chat, cache: Cache, brand: str, started: float
+    session: AsyncSession,
+    event: Event,
+    chat: Chat,
+    cache: Cache,
+    brand: str,
+    started: float,
+    shadow_mode: bool,
 ) -> EventResponse:
     settings = ensure_settings(chat)
     if event.chat.title and chat.title != event.chat.title:
@@ -678,7 +688,14 @@ async def _process_event(
                 layer="L0",
                 trace={"L0": {"skipped": "chat_member_status", "status": event.member_status}},
             )
-        return await _handle_join(session, chat, settings, event, cache, brand, started)
+        joined = await _handle_join(
+            session, chat, settings, event, cache, brand, started, shadow_mode
+        )
+        if shadow_mode:
+            joined.actions = []
+            joined.dry_run = True
+            joined.trace["dry_run"] = True
+        return joined
     if event.type == "chat_join_request":
         return await _handle_join_request(session, chat, settings, event, cache, brand, started)
     if event.type == "leave":
@@ -787,10 +804,11 @@ async def _process_event(
         antiraid = settings.antiraid or {}
         antiraid_enabled = bool(antiraid.get("enabled", False))
         threshold = int(antiraid.get("messages_per_10s", 10) or 10)
-        rate = await scoped.incr(f"rate:{user.id}", 10) if antiraid_enabled else 0
+        raid_cache = ScopedCache(scoped, "shadow") if shadow_mode else scoped
+        rate = await raid_cache.incr(f"rate:{user.id}", 10) if antiraid_enabled else 0
         rate_count = rate if antiraid_enabled else None
         if antiraid_enabled and rate > threshold:
-            trace = {"L0": {"rate": rate, "flood": True, "threshold": threshold}}
+            trace: dict[str, Any] = {"L0": {"rate": rate, "flood": True, "threshold": threshold}}
             actions = [
                 Action(type="delete_message", message_id=message.id),
                 Action(
@@ -804,6 +822,9 @@ async def _process_event(
                     text=f"🚨 Флуд от {user.username or user.id}: ограничение 10 минут.",
                 ),
             ]
+            if shadow_mode:
+                actions = []
+                trace["dry_run"] = True
             incident = await create_incident(
                 session,
                 org_id=chat.org_id,
@@ -816,7 +837,8 @@ async def _process_event(
                 username=user.username,
                 text=message.text,
                 verdict="block",
-                action_taken="mute",
+                action_taken="" if shadow_mode else "mute",
+                dry_run=shadow_mode,
                 category=Category.SPAM.value,
                 categories=[Category.SPAM.value],
                 score=90,
@@ -837,11 +859,13 @@ async def _process_event(
                     "incident_id": incident.id,
                     "category": Category.SPAM.value,
                     "verdict": "block",
+                    "dry_run": shadow_mode,
                 },
                 network_id=chat.network_id,
             )
             response = EventResponse(
                 actions=actions,
+                dry_run=shadow_mode,
                 verdict="block",
                 action="block",
                 incident_id=incident.id,
@@ -856,7 +880,7 @@ async def _process_event(
             return response
 
         if antiraid_enabled and await _check_raid_duplicate(
-            scoped, user.id, message.text, antiraid
+            raid_cache, user.id, message.text, antiraid
         ):
             trace = {"L0": {"raid_duplicate": True}}
             actions = [
@@ -871,6 +895,9 @@ async def _process_event(
                     text=f"🚨 Рейд в чате {chat.title or chat.external_id}: одинаковые сообщения.",
                 ),
             ]
+            if shadow_mode:
+                actions = []
+                trace["dry_run"] = True
             incident, duplicate = await _create_incident_once(
                 session,
                 message_revision=revision,
@@ -883,7 +910,8 @@ async def _process_event(
                 username=user.username,
                 text=message.text,
                 verdict="block",
-                action_taken="restrict_chat",
+                action_taken="" if shadow_mode else "restrict_chat",
+                dry_run=shadow_mode,
                 category=Category.SPAM.value,
                 categories=[Category.SPAM.value],
                 score=92,
@@ -907,12 +935,14 @@ async def _process_event(
                     "chat_id": chat.external_id,
                     "verdict": "block",
                     "type": "duplicate_messages",
+                    "dry_run": shadow_mode,
                     "score": 92,
                 },
                 network_id=chat.network_id,
             )
             response = EventResponse(
                 actions=actions,
+                dry_run=shadow_mode,
                 verdict="block",
                 action="block",
                 incident_id=incident.id,
@@ -1036,8 +1066,6 @@ async def _process_event(
         l0_trace["behavior"] = behavior_summary
     trace["L0"] = l0_trace
     cluster_new = 1 if simhash_result is not None and not simhash_result.matched else 0
-    shadow_org = await session.get(Organization, chat.org_id)
-    shadow_mode = bool(chat.shadow_mode or (shadow_org is not None and shadow_org.shadow_mode))
 
     if shadow_mode:
         trace["dry_run"] = True
@@ -1506,6 +1534,7 @@ async def _handle_join(
     cache: Cache,
     brand: str,
     started: float,
+    shadow_mode: bool,
 ) -> EventResponse:
     if event.user is None:
         return EventResponse(layer="L0")
@@ -1532,6 +1561,8 @@ async def _handle_join(
             latency_ms=int((time.perf_counter() - started) * 1000),
         )
     scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
+    if shadow_mode:
+        scoped = ScopedCache(scoped, "shadow")
     join_seen_key = f"join_seen:{event.user.id}"
     if await scoped.get(join_seen_key):
         return EventResponse(
@@ -1585,7 +1616,8 @@ async def _handle_join(
                 text=f"🛡️ Режим атаки: {event.user.username or event.user.id} удалён при входе.",
             ),
         ]
-        audience_event.status = "blocked"
+        if not shadow_mode:
+            audience_event.status = "blocked"
         await session.flush()
         return EventResponse(
             actions=actions,
@@ -1610,7 +1642,8 @@ async def _handle_join(
                 text=f"🌙 Ночной режим: {event.user.username or event.user.id} удалён при входе.",
             ),
         ]
-        audience_event.status = "blocked"
+        if not shadow_mode:
+            audience_event.status = "blocked"
         await session.flush()
         return EventResponse(
             actions=actions,
@@ -1640,7 +1673,8 @@ async def _handle_join(
                 text=f"🚨 Анти-рейд активен: {event.user.username or event.user.id} удалён при входе.",
             ),
         ]
-        audience_event.status = "blocked"
+        if not shadow_mode:
+            audience_event.status = "blocked"
         await session.flush()
         return EventResponse(
             actions=actions,
@@ -1670,7 +1704,7 @@ async def _handle_join(
                     text=f"🚨 Рейд в чате {chat.title or chat.external_id}: {joins} входов за минуту.",
                 ),
             ]
-            trace = {
+            trace: dict[str, Any] = {
                 "L0": {
                     "joins_per_minute": joins,
                     "antiraid": True,
@@ -1678,6 +1712,9 @@ async def _handle_join(
                     **_risk_trace(risk),
                 }
             }
+            if shadow_mode:
+                actions = []
+                trace["dry_run"] = True
             incident = await create_incident(
                 session,
                 org_id=chat.org_id,
@@ -1690,7 +1727,8 @@ async def _handle_join(
                 username=event.user.username,
                 text="",
                 verdict="block",
-                action_taken="restrict_chat",
+                action_taken="" if shadow_mode else "restrict_chat",
+                dry_run=shadow_mode,
                 category=Category.SPAM.value,
                 categories=[Category.SPAM.value],
                 score=95,
@@ -1711,10 +1749,12 @@ async def _handle_join(
                     "chat_id": chat.external_id,
                     "verdict": "block",
                     "type": "join_flood",
+                    "dry_run": shadow_mode,
                 },
                 network_id=chat.network_id,
             )
-            audience_event.status = "raid"
+            if not shadow_mode:
+                audience_event.status = "raid"
             await session.flush()
             return EventResponse(
                 actions=actions,
@@ -1748,6 +1788,9 @@ async def _handle_join(
                 ),
             ]
             trace = {"L0": {"face_control": True, "blocked": True, **_risk_trace(risk)}}
+            if shadow_mode:
+                actions = []
+                trace["dry_run"] = True
             incident = await create_incident(
                 session,
                 org_id=chat.org_id,
@@ -1760,7 +1803,8 @@ async def _handle_join(
                 username=event.user.username,
                 text="",
                 verdict="block",
-                action_taken="kick",
+                action_taken="" if shadow_mode else "kick",
+                dry_run=shadow_mode,
                 category=Category.SPAM.value,
                 categories=[Category.SPAM.value],
                 score=risk.score,
@@ -1780,11 +1824,13 @@ async def _handle_join(
                     "chat_id": chat.external_id,
                     "verdict": "block",
                     "source": "face_control",
+                    "dry_run": shadow_mode,
                     "risk_score": risk.score,
                 },
                 network_id=chat.network_id,
             )
-            audience_event.status = "blocked"
+            if not shadow_mode:
+                audience_event.status = "blocked"
             await session.flush()
             return EventResponse(
                 actions=actions,
@@ -1800,6 +1846,12 @@ async def _handle_join(
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
         if risk.band == "medium" and fc.get("captcha_enabled", False):
+            if shadow_mode:
+                return EventResponse(
+                    layer="L0",
+                    score=risk.score,
+                    trace={"L0": {"captcha_required": True, **_risk_trace(risk)}},
+                )
             try:
                 timeout = max(1, int(fc.get("captcha_timeout_seconds", 120) or 120))
             except (TypeError, ValueError):
