@@ -9,19 +9,36 @@ from typing import Any
 import httpx
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.cache.base import MemoryCache, RedisCache
 from app.core.circuit_breaker import CircuitBreaker, CircuitState, reset_circuit_breakers
-from app.core.events import ChatInfo, Event, MessageInfo, UserInfo
+from app.core.events import ChatInfo, Event, EventResponse, MessageInfo, UserInfo
 from app.db import get_session_factory
-from app.models.entities import ActionExecution, Chat, Incident, Organization
+from app.models.entities import (
+    ActionExecution,
+    Chat,
+    Incident,
+    IngressReceipt,
+    Organization,
+    PolicyVersion,
+)
 from app.services import analysis_service
-from app.services.action_outbox import claim_actions, complete_action_result
+from app.services.action_outbox import (
+    OutboxConflictError,
+    claim_actions,
+    complete_action_result,
+    requeue_dead_action,
+)
 from app.services.audience_service import enqueue_action
-from app.services.event_service import handle_event
+from app.services.auth_service import issue_token
+from app.services.event_service import get_or_create_chat, handle_event, load_chat
 from app.services.llm_client import JudgeAttempt, judge_message_detailed
+from app.services.readiness_service import check_readiness
 from app.services.settings import LLMConfig
+from tests.conftest import INTERNAL_HEADERS, TEST_DB, approve_test_org
 
 
 class _FakeClock:
@@ -368,3 +385,192 @@ async def test_replica_contention_deduplicates_ingress_and_claims_actions_once(
         rows = list((await session.execute(select(ActionExecution))).scalars().all())
         assert all(row.status == "in_progress" for row in rows)
         assert all(row.attempts == 1 for row in rows)
+
+
+@pytest.fixture
+async def local_chat(client: AsyncClient) -> Chat:
+    async with get_session_factory().begin() as session:
+        org = Organization(name="Local", slug="local", status="approved")
+        session.add(org)
+        await session.flush()
+        return await get_or_create_chat(session, "telegram", "-71101", "Local", org.id)
+
+
+async def test_same_message_edit_burst_deduplicates_per_revision(local_chat: Chat) -> None:
+    async def edit(update: int, revision: int) -> EventResponse:
+        event = Event(
+            type="edit",
+            platform="telegram",
+            update_id=str(update),
+            chat=ChatInfo(platform="telegram", external_id=local_chat.external_id),
+            user=UserInfo(id="71201"),
+            message=MessageInfo(id="88", text=f"Meeting room {revision}"),
+        )
+        async with get_session_factory().begin() as session:
+            return await handle_event(session, event)
+
+    async with asyncio.timeout(10):
+        results = await asyncio.gather(edit(1, 1), edit(2, 2), edit(3, 1), edit(4, 2))
+        for original, replay in zip(results[:2], results[2:], strict=True):
+            assert original.verdict == replay.verdict == "allow"
+            assert (
+                sum(bool(r.trace.get("L0", {}).get("duplicate")) for r in (original, replay)) == 1
+            )
+        async with get_session_factory()() as session:
+            # Each accepted revision owns one update receipt and one content receipt.
+            assert await session.scalar(select(func.count()).select_from(IngressReceipt)) == 4
+
+
+async def test_link_and_policy_update_preserve_both_changes(client: AsyncClient) -> None:
+    registered = await client.post(
+        "/api/panel/auth/register",
+        json={
+            "email": "local@example.com",
+            "password": "synthetic-pass-123",
+            "name": "Local",
+            "org_name": "Local team",
+        },
+    )
+    assert registered.status_code == 200
+    org_id = registered.json()["org"]["id"]
+    await approve_test_org(org_id)
+    async with get_session_factory().begin() as session:
+        chat = await get_or_create_chat(session, "telegram", "-71102", "Initial", org_id)
+        code = await issue_token(session, kind="chat_link", org_id=org_id, short=True)
+        version = chat.policy_version
+
+    async with asyncio.timeout(10):
+        linked, patched = await asyncio.gather(
+            client.post(
+                "/internal/link-chat",
+                headers=INTERNAL_HEADERS,
+                json={"code": code, "external_chat_id": chat.external_id, "title": "Linked"},
+            ),
+            client.patch(
+                f"/api/panel/chats/{chat.id}",
+                headers={"Authorization": f"Bearer {registered.json()['token']}"},
+                json={"settings": {"rules_text": "Local meeting rules"}},
+            ),
+        )
+        assert linked.status_code == patched.status_code == 200
+        assert linked.json()["chat_id"] == chat.id
+        async with get_session_factory()() as session:
+            saved = await load_chat(session, "telegram", chat.external_id)
+            assert saved and saved.org_id == org_id and saved.title == "Linked"
+            assert saved.settings and saved.settings.rules_text == "Local meeting rules"
+            assert saved.policy_version == version + 1
+            versions = await session.scalars(
+                select(PolicyVersion.version)
+                .where(PolicyVersion.chat_id == chat.id)
+                .order_by(PolicyVersion.version)
+            )
+            assert versions.all() == [version, version + 1]
+
+
+async def test_concurrent_dead_letter_requeue_has_one_effect(local_chat: Chat) -> None:
+    factory = get_session_factory()
+    now = datetime.now(UTC)
+    async with factory.begin() as session:
+        row = await enqueue_action(
+            session,
+            org_id=local_chat.org_id,
+            chat=local_chat,
+            action_type="reply",
+            action_payload={"type": "reply", "text": "Local"},
+            chat_external_id=local_chat.external_id,
+            verdict={"source": "local"},
+        )
+        row.status, row.dead_at, row.attempts = "dead", now, row.max_attempts
+        row.diagnostics = {"dead_reason": "attempts_exhausted"}
+
+    async def retry() -> str:
+        async with factory.begin() as session:
+            try:
+                return (
+                    await requeue_dead_action(session, row.id, org_id=local_chat.org_id, now=now)
+                ).status
+            except OutboxConflictError:
+                return "conflict"
+
+    async with asyncio.timeout(10):
+        assert sorted(await asyncio.gather(retry(), retry())) == ["conflict", "pending"]
+        async with factory.begin() as session:
+            saved = (await session.scalars(select(ActionExecution))).one()
+            assert saved.dead_at is None and saved.attempts == 0
+            assert saved.diagnostics["requeue_count"] == 1
+            assert saved.diagnostics["previous_dead_reason"] == "attempts_exhausted"
+            claimed = await claim_actions(session, limit=2, now=now)
+            assert [(a.id, a.idempotency_key) for a in claimed] == [(row.id, row.idempotency_key)]
+            assert not await claim_actions(session, limit=2, now=now)
+
+
+async def test_fake_judge_recovers_without_caching_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    async def fake_post(_client: AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        request = httpx.Request("POST", url)
+        if calls == 1:
+            return httpx.Response(200, request=request, content=b"{")
+        if calls == 3:
+            raise httpx.ReadTimeout("synthetic timeout")
+        content = "{" if calls == 2 else '{"verdict":"allow","risk_score":1}'
+        return httpx.Response(
+            200, request=request, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    monkeypatch.setattr(AsyncClient, "post", fake_post)
+    config = LLMConfig(
+        provider="nanogpt",
+        base_url="https://93.184.216.34/v1",
+        model="fake",
+        api_key="synthetic",
+        max_tokens=100,
+        timeout_seconds=0.5,
+        enabled=True,
+        daily_limit=10,
+    )
+    cache = MemoryCache()
+
+    async def judge() -> JudgeAttempt:
+        return await judge_message_detailed(
+            text="Local meeting", rules_text="", context=[], config=config, cache=cache, org_id=1
+        )
+
+    async with asyncio.timeout(10):
+        for status in ("invalid_json", "invalid_json", "timeout"):
+            failed = await judge()
+            assert failed.called and failed.status == status and failed.decision is None
+        recovered = await judge()
+        assert (
+            recovered.status == "ok"
+            and recovered.decision
+            and recovered.decision.verdict == "allow"
+        )
+        cached = await judge()
+        assert cached.cached and not cached.called and cached.decision == recovered.decision
+        assert calls == 4
+
+
+async def test_private_pool_and_cancelled_query_recover(client: AsyncClient) -> None:
+    engine = create_async_engine(TEST_DB, pool_size=1, max_overflow=0, pool_timeout=0.05)
+    try:
+        async with asyncio.timeout(10):
+            async with engine.connect(), AsyncSession(engine) as probe:
+                unavailable = await check_readiness(probe)
+                assert not unavailable["ready"]
+                assert unavailable["checks"]["database"]["error"] == "TimeoutError"
+            async with AsyncSession(engine) as session:
+                await session.execute(text("SET LOCAL statement_timeout = '25ms'"))
+                with pytest.raises(DBAPIError) as cancelled:
+                    await session.execute(text("SELECT pg_sleep(0.2)"))
+                assert getattr(cancelled.value.orig, "sqlstate", None) == "57014"
+                await session.rollback()
+            async with AsyncSession(engine) as probe:
+                recovered = await check_readiness(probe)
+                assert recovered["checks"]["database"]["ok"] is True
+    finally:
+        await engine.dispose()

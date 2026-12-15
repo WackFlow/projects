@@ -2,16 +2,18 @@
 
 ## CURRENT_PASS
 
-Pass 2. Local branch `overnight-polish` from `main` = `release-phase8-green` = `88ab047`. Resume by reading this file and `git log -n 5 --oneline`. Use the first unchecked item. No push, merge, live services, credentials or deployment. Preserve unrelated root AGENTS.md.
+Pass 3. Local branch `overnight-polish` from `main` = `release-phase8-green` = `88ab047`. Resume by reading this file and `git log -n 5 --oneline`. Use the first unchecked item. No push, merge, live services, credentials or deployment. Preserve unrelated root AGENTS.md.
 
 - [x] Pass 1: populated 0008 -> head -> 0008 -> head and functional integration. Full verification 8/8 exit 0 including repository scan, workspace 483 passed/1 skipped, 0 type errors. Historical Column.copy deprecation: 98 warnings.
-- [ ] Pass 2: synthetic concurrency and failure handling. Verify, scan, commit. Offensive red-team and bypass testing not performed.
+- [x] Pass 2 (reliability only): synthetic concurrency and failure handling. Full verification 8/8 exit 0 including scan, workspace 488 passed/1 skipped, 0 type errors. Offensive red-team and bypass testing not performed.
 - [ ] Pass 3: offline moderation quality, clean holdout, profile and benchmark. Verify, scan, commit.
 - [ ] Pass 4: local browser QA, release materials and briefing. Verify, scan, commit.
 
 Each gate: isolated `ws check` from hacaton, synchronous `pwsh -NoProfile -File W:\projects\hacaton\verify.ps1` without skips, `ws scan W:\projects`, staged diff check. Never overlap PostgreSQL suites.
 
 ## FINDINGS_LOG
+
+- P2: 9/9 focused resilience tests passed. Added five bounded scenarios for edit revisions, concurrent link/policy writes, one effective dead-letter requeue, mocked provider faults/recovery and isolated pool recovery. No production defect reproduced. No route-by-route vulnerability or bypass audit; do not infer security clearance.
 
 - P1 fixed: protected incident and audit envelopes included in rotation with bounded streaming, dry-run and original-value checks. Synthetic DSR export after retiring old key passed; mocked connection, not a production rotation drill.
 
