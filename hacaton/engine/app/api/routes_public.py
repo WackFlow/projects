@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import optional_api_key, rate_limit, require_api_key, require_internal
-from app.cache.base import get_cache
+from app.cache.base import Cache, get_cache
 from app.config import get_settings
 from app.core.events import (
     CheckRequest,
@@ -20,13 +20,103 @@ from app.core.events import (
     Event,
     EventResponse,
 )
+from app.core.security import hash_token
 from app.db import get_db
-from app.services.analysis_service import check_request
+from app.models.entities import Organization
+from app.pipeline.base import as_dict
+from app.services.analysis_service import AnalysisOutcome, analyze_text, check_request
 from app.services.commands import handle_command
-from app.services.event_service import get_or_create_chat, handle_event, load_chat
+from app.services.event_service import (
+    ChatOwnershipError,
+    DemoIngestError,
+    ensure_settings,
+    get_or_create_chat,
+    handle_event,
+    load_chat,
+)
 from app.services.settings import get_brand_name, is_approval_required
 
 router = APIRouter()
+
+
+def _outcome_to_response(outcome: AnalysisOutcome) -> CheckResponse:
+    return CheckResponse(
+        verdict=outcome.action,
+        action=outcome.action,
+        score=outcome.score,
+        category=outcome.category,
+        categories=outcome.categories,
+        explanation=outcome.explanation,
+        findings=[as_dict(f) for f in outcome.findings],
+        trace=outcome.trace,
+        layers=outcome.layers,
+        llm_used=outcome.llm_used,
+        tokens_saved=outcome.tokens_saved,
+        latency_ms=outcome.latency_ms,
+        requires_manual_review=outcome.requires_manual_review,
+        llm_called=outcome.llm_called,
+        llm_cached=outcome.llm_cached,
+        llm_skipped=outcome.llm_skipped,
+        llm_failed=outcome.llm_failed,
+        llm_failure_reason=outcome.llm_failure_reason,
+        prompt_tokens=outcome.prompt_tokens,
+        completion_tokens=outcome.completion_tokens,
+        cost_micros=outcome.cost_micros,
+    )
+
+
+async def run_policy_check(
+    session: AsyncSession,
+    req: CheckRequest,
+    *,
+    org_id: int | None = None,
+    review_threshold: int | None = None,
+    block_threshold: int | None = None,
+    custom_rules_text: str | None = None,
+    rules_text: str | None = None,
+    stop_words: list[str] | None = None,
+    enabled_categories: set[str] | None = None,
+    link_policy: dict[str, Any] | None = None,
+    chat_id: int | None = None,
+    policy_version: int | None = None,
+    context: list[str] | None = None,
+    cache: Cache | None = None,
+) -> CheckResponse:
+    if enabled_categories is None:
+        return await check_request(
+            session,
+            req,
+            org_id=org_id,
+            review_threshold=review_threshold,
+            block_threshold=block_threshold,
+            custom_rules_text=custom_rules_text,
+            rules_text=rules_text,
+            stop_words=stop_words,
+            link_policy=link_policy,
+            chat_id=chat_id,
+            policy_version=policy_version,
+            context=context,
+            cache=cache,
+        )
+    outcome = await analyze_text(
+        session,
+        text=req.text,
+        urls=tuple(req.urls),
+        review_threshold=review_threshold if review_threshold is not None else req.review_threshold,
+        block_threshold=block_threshold if block_threshold is not None else req.block_threshold,
+        custom_rules_text=custom_rules_text if custom_rules_text is not None else req.rules_text,
+        rules_text=rules_text or "",
+        stop_words=stop_words if stop_words is not None else req.stop_words,
+        enabled_categories=enabled_categories,
+        link_policy=link_policy,
+        org_id=org_id,
+        use_llm=req.use_llm,
+        cache=cache,
+        chat_id=chat_id,
+        policy_version=policy_version,
+        context=context,
+    )
+    return _outcome_to_response(outcome)
 
 
 class HealthResponse(BaseModel):
@@ -75,27 +165,40 @@ async def api_check(
         if org_id is not None
         else settings.rate_limit_anonymous_per_minute
     )
-    await rate_limit(request, limit)
+    raw_key = request.headers.get("X-API-Key")
+    identity = f"key:{hash_token(raw_key)}" if org_id is not None and raw_key else None
+    await rate_limit(request, limit, identity=identity)
     cache = get_cache()
+    response: CheckResponse
     if org_id is not None:
-        # Проверяем, есть ли переопределения чата по external id
+        # Переопределения берём только из чата, принадлежащего организации ключа.
+        chat_override = None
         if payload.chat_id:
             chat = await load_chat(session, payload.platform, payload.chat_id)
             if chat is not None and chat.org_id == org_id:
-                st = chat.settings
-                if st is not None:
-                    return await check_request(
-                        session,
-                        payload,
-                        org_id=org_id,
-                        review_threshold=st.review_threshold,
-                        block_threshold=st.block_threshold,
-                        custom_rules_text=st.custom_rules_text,
-                        stop_words=list(st.stop_words or []) + payload.stop_words,
-                        cache=cache,
-                    )
-        return await check_request(session, payload, org_id=org_id, cache=cache)
-    return await check_request(session, payload, cache=cache)
+                chat_override = chat
+        if chat_override is not None:
+            st = chat_override.settings or ensure_settings(chat_override)
+            response = await run_policy_check(
+                session,
+                payload,
+                org_id=org_id,
+                review_threshold=st.review_threshold,
+                block_threshold=st.block_threshold,
+                custom_rules_text=st.custom_rules_text,
+                rules_text=st.rules_text or "",
+                stop_words=list(st.stop_words or []) + list(payload.stop_words or []),
+                enabled_categories=set(st.enabled_categories or []) or None,
+                link_policy=dict(st.link_policy or {}),
+                chat_id=chat_override.id,
+                policy_version=chat_override.policy_version,
+                cache=cache,
+            )
+        else:
+            response = await run_policy_check(session, payload, org_id=org_id, cache=cache)
+        await session.commit()
+        return response
+    return await run_policy_check(session, payload, cache=cache)
 
 
 @router.post("/api/v1/ingest", response_model=EventResponse)
@@ -104,7 +207,20 @@ async def api_ingest(
     org_id: int = Depends(require_api_key),
     session: AsyncSession = Depends(get_db),
 ) -> EventResponse:
-    response = await handle_event(session, event, org_id_for_ingest=org_id)
+    try:
+        response = await handle_event(session, event, org_id_for_ingest=org_id)
+    except DemoIngestError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=403,
+            detail=str(exc) or "Приём событий для демо-организации запрещён",
+        ) from exc
+    except ChatOwnershipError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc) or "Чат принадлежит другой организации",
+        ) from exc
     await session.commit()
     return response
 
@@ -116,7 +232,27 @@ async def internal_events(
     event: Event,
     session: AsyncSession = Depends(get_db),
 ) -> EventResponse:
-    response = await handle_event(session, event)
+    existing_chat = await load_chat(session, event.platform, event.chat.external_id)
+    if existing_chat is not None:
+        existing_org = await session.get(Organization, existing_chat.org_id)
+        if existing_org is not None and existing_org.is_demo:
+            raise HTTPException(
+                status_code=403, detail="Приём событий для демо-организации запрещён"
+            )
+    try:
+        response = await handle_event(session, event)
+    except DemoIngestError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=403,
+            detail=str(exc) or "Приём событий для демо-организации запрещён",
+        ) from exc
+    except ChatOwnershipError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc) or "Чат принадлежит другой организации",
+        ) from exc
     await session.commit()
     return response
 
@@ -131,7 +267,25 @@ async def internal_events_for_org(
     session: AsyncSession = Depends(get_db),
     org_id: int = Query(default=0, ge=0),
 ) -> EventResponse:
-    response = await handle_event(session, event, org_id_for_ingest=org_id or None)
+    org = await session.get(Organization, org_id) if org_id else None
+    if org is None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    if org.is_demo:
+        raise HTTPException(status_code=403, detail="Приём событий для демо-организации запрещён")
+    try:
+        response = await handle_event(session, event, org_id_for_ingest=org.id)
+    except DemoIngestError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=403,
+            detail=str(exc) or "Приём событий для демо-организации запрещён",
+        ) from exc
+    except ChatOwnershipError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc) or "Чат принадлежит другой организации",
+        ) from exc
     await session.commit()
     return response
 
@@ -164,6 +318,11 @@ async def internal_ensure_chat(
     org = await session.get(Organization, payload.org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Организация не найдена")
+    if org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может подключать чаты")
+    existing_chat = await load_chat(session, payload.platform, payload.external_chat_id)
+    if existing_chat is not None and existing_chat.org_id != org.id:
+        raise HTTPException(status_code=409, detail="Чат уже подключён к другой организации")
     chat = await get_or_create_chat(
         session, payload.platform, payload.external_chat_id, payload.title, org.id
     )
@@ -205,6 +364,11 @@ async def internal_link_chat(
     org_id = token.org_id
     if org_id is None:
         raise HTTPException(status_code=400, detail="Код не привязан к организации")
+    org = await session.get(Organization, org_id)
+    if org is None:
+        raise HTTPException(status_code=400, detail="Организация не найдена")
+    if org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может подключать чаты")
     existing = await load_chat(session, payload.platform, payload.external_chat_id)
     if existing is not None and existing.org_id != org_id:
         raise HTTPException(status_code=409, detail="Чат уже подключён к другой организации")

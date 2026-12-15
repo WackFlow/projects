@@ -565,7 +565,7 @@ def assert_safe_outbound_url(url: str, *, resolve_dns: bool = True) -> str:
             raise UnsafeUrlError("хост не разрешился")
         for info in infos:
             sockaddr = info[4]
-            address = sockaddr[0]
+            address = str(sockaddr[0])
             try:
                 ip = ipaddress.ip_address(address.split("%", 1)[0])
             except ValueError as exc:

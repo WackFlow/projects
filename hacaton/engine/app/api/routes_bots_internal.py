@@ -21,6 +21,7 @@ from app.services.auth_service import (
     user_primary_org,
 )
 from app.services.event_service import ensure_settings, load_chat
+from app.services.policy_service import bump_policy_version
 from app.services.settings import get_brand_name, is_approval_required
 from app.services.stats import audit, today_str
 
@@ -137,6 +138,8 @@ async def config_chat_link_code(
     org, _ = await user_primary_org(session, user)
     if org is None:
         raise HTTPException(status_code=404, detail="Нет организации")
+    if org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может подключать чаты")
     code = await issue_token(
         session, kind="chat_link", org_id=org.id, ttl_seconds=86400, prefix="", short=True
     )
@@ -238,6 +241,7 @@ async def config_chat_settings(
         st.custom_rules_text = payload.custom_rules_text[:4000]
     if payload.stop_words is not None:
         st.stop_words = [w.strip().lower() for w in payload.stop_words if w.strip()][:200]
+    await bump_policy_version(session, chat, st, created_by_user_id=None)
     await audit(
         session,
         org_id=org.id,
@@ -252,6 +256,7 @@ async def config_chat_settings(
         "mode": chat.mode,
         "review_threshold": st.review_threshold,
         "block_threshold": st.block_threshold,
+        "policy_version": chat.policy_version,
     }
 
 
@@ -394,6 +399,8 @@ async def support_appeal(
     org: Organization | None = None
     if user is not None:
         org, _ = await user_primary_org(session, user)
+    if org is not None and incident.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Инцидент не найден")
     ticket = Ticket(
         org_id=incident.org_id,
         chat_id=incident.chat_id,

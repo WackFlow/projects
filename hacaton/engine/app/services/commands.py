@@ -20,8 +20,14 @@ from app.models.entities import (
 )
 from app.services.analysis_service import analyze_text
 from app.services.event_service import ensure_settings, load_chat
+from app.services.policy_service import bump_policy_version
 from app.services.settings import get_brand_name
 from app.services.stats import audit
+
+
+async def _bump_policy(session: AsyncSession, chat: Chat, settings: ChatSettings) -> None:
+    await bump_policy_version(session, chat, settings, created_by_user_id=None)
+
 
 PUBLIC_COMMANDS = {
     "ping",
@@ -229,6 +235,7 @@ async def handle_command(
         else:
             return _error("Режим должен быть off, review или auto.")
         await session.flush()
+        await _bump_policy(session, chat, settings)
         await audit(
             session,
             org_id=chat.org_id,
@@ -241,10 +248,12 @@ async def handle_command(
     if cmd == "on":
         chat.mode = "auto"
         await session.flush()
+        await _bump_policy(session, chat, settings)
         return CommandResult(text="Модерация включена в режиме auto.")
     if cmd == "off":
         chat.mode = "off"
         await session.flush()
+        await _bump_policy(session, chat, settings)
         return CommandResult(text="Модерация выключена.")
     if cmd == "threshold":
         if len(req.args) == 1 and req.args[0].isdigit():
@@ -258,6 +267,7 @@ async def handle_command(
             settings.review_threshold = review
             settings.block_threshold = block
             await session.flush()
+            await _bump_policy(session, chat, settings)
             return CommandResult(text=f"Пороги обновлены: review={review}, block={block}.")
         return CommandResult(
             text=f"Текущие пороги: review={settings.review_threshold}, block={settings.block_threshold}. "
@@ -289,6 +299,7 @@ async def handle_command(
         if text:
             settings.rules_text = text
             await session.flush()
+            await _bump_policy(session, chat, settings)
             return CommandResult(text="Правила чата сохранены.")
         return CommandResult(text=settings.rules_text or "Правила чата не заданы.")
     if cmd == "welcome":
@@ -296,6 +307,7 @@ async def handle_command(
         if text:
             settings.welcome_text = text
             await session.flush()
+            await _bump_policy(session, chat, settings)
             return CommandResult(text="Приветствие сохранено.")
         return CommandResult(text=settings.welcome_text or "Приветствие не задано.")
     if cmd == "report":
@@ -366,13 +378,13 @@ async def handle_command(
         if not req.args:
             return _error("Использование: setlog <chat_id>")
         chat.log_chat_id = req.args[0]
-        chat.log_chat_id = req.args[0]
         await session.flush()
+        await _bump_policy(session, chat, settings)
         return CommandResult(text=f"Журнал модерации будет отправляться в чат {req.args[0]}.")
     if cmd == "dellog":
         chat.log_chat_id = None
-        chat.log_chat_id = None
         await session.flush()
+        await _bump_policy(session, chat, settings)
         return CommandResult(text="Журнал модерации отключён.")
     if cmd == "testlog":
         return CommandResult(
@@ -664,6 +676,7 @@ async def handle_command(
             values = [v for v in values if v != value]
         settings.whitelist = values
         await session.flush()
+        await _bump_policy(session, chat, settings)
         return CommandResult(
             text=f"{'Добавлен в' if cmd == 'addwl' else 'Удалён из'} белый список: {value}."
         )
@@ -682,6 +695,7 @@ async def handle_command(
             admins = [a for a in admins if a != value]
         settings.admins = admins
         await session.flush()
+        await _bump_policy(session, chat, settings)
         return CommandResult(text=f"Список админов бота обновлён ({len(admins)}).")
     if cmd == "reload_admins":
         return CommandResult(
@@ -701,12 +715,14 @@ async def handle_command(
                 words.append(word)
             settings.stop_words = words
             await session.flush()
+            await _bump_policy(session, chat, settings)
             return CommandResult(text=f"Стоп-слово добавлено: {word}")
         if action in {"del", "remove", "удалить"} and len(req.args) >= 2:
             word = " ".join(req.args[1:]).lower()
             words = [w for w in words if w != word]
             settings.stop_words = words
             await session.flush()
+            await _bump_policy(session, chat, settings)
             return CommandResult(text=f"Стоп-слово удалено: {word}")
         return CommandResult(text=STOP_WORDS_HELP)
     if cmd == "dm":
@@ -744,6 +760,7 @@ async def handle_command(
     if cmd == "kickall":
         settings.lockdown = True
         await session.flush()
+        await _bump_policy(session, chat, settings)
         return CommandResult(
             text="🚨 Режим атаки включён: новые участники не смогут войти, подозрительные будут удаляться.",
             actions=[Action(type="restrict_chat", params={"lockdown": True})],
@@ -751,6 +768,7 @@ async def handle_command(
     if cmd == "kickalloff":
         settings.lockdown = False
         await session.flush()
+        await _bump_policy(session, chat, settings)
         return CommandResult(
             text="Режим атаки выключен.",
             actions=[Action(type="unrestrict_chat", params={"lockdown": False})],
@@ -803,12 +821,14 @@ async def handle_command(
             data.pop("autokick_days", None)
             settings.antiraid = data
             await session.flush()
+            await _bump_policy(session, chat, settings)
             return CommandResult(text="Автокик выключен.")
         days = int(req.args[0]) if req.args[0].isdigit() else 30
         data = dict(settings.antiraid or {})
         data["autokick_days"] = days
         settings.antiraid = data
         await session.flush()
+        await _bump_policy(session, chat, settings)
         return CommandResult(text=f"Автокик неактивных настроен на {days} дн.")
 
     if cmd in {"gban", "gunban", "gmute", "gunmute", "gkick"}:

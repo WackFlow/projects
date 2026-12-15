@@ -75,6 +75,15 @@ class EventResponse(BaseModel):
     latency_ms: int = 0
     llm_used: bool = False
     tokens_saved: int = 0
+    requires_manual_review: bool = False
+    llm_called: bool = False
+    llm_cached: bool = False
+    llm_skipped: bool = False
+    llm_failed: bool = False
+    llm_failure_reason: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost_micros: int = 0
 
 
 class CheckRequest(BaseModel):
@@ -103,6 +112,15 @@ class CheckResponse(BaseModel):
     llm_used: bool = False
     tokens_saved: int = 0
     latency_ms: int = 0
+    requires_manual_review: bool = False
+    llm_called: bool = False
+    llm_cached: bool = False
+    llm_skipped: bool = False
+    llm_failed: bool = False
+    llm_failure_reason: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost_micros: int = 0
 
 
 class CommandTarget(BaseModel):

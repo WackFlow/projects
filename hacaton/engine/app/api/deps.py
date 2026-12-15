@@ -27,28 +27,61 @@ async def require_internal(
         )
 
 
+def _api_key_has_scope(scopes: list[str] | None, required: str) -> bool:
+    values = {"check", "ingest"} if scopes is None else {str(item) for item in scopes}
+    return "*" in values or required in values
+
+
+async def _lookup_api_key(session: AsyncSession, raw_key: str) -> ApiKey | None:
+    stmt = select(ApiKey).where(
+        ApiKey.key_hash == hash_token(raw_key),
+        ApiKey.revoked_at.is_(None),
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
 async def optional_api_key(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     session: AsyncSession = Depends(get_db),
 ) -> int | None:
+    """Проверить X-API-Key для /api/v1/check (scope check или *)."""
     if not x_api_key:
         return None
-    key_hash = hash_token(x_api_key)
-    stmt = select(ApiKey).where(ApiKey.key_hash == key_hash, ApiKey.revoked_at.is_(None))
-    row = (await session.execute(stmt)).scalar_one_or_none()
+    row = await _lookup_api_key(session, x_api_key)
     if row is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный API-ключ")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный или отозванный API-ключ"
+        )
+    if not _api_key_has_scope(row.scopes, "check"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав API-ключа"
+        )
     row.last_used_at = datetime.now(UTC)
     await session.flush()
     return row.org_id
 
 
-async def require_api_key(org_id: int | None = Depends(optional_api_key)) -> int:
-    if org_id is None:
+async def require_api_key(
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    session: AsyncSession = Depends(get_db),
+) -> int:
+    """Проверить X-API-Key для /api/v1/ingest (scope ingest или *)."""
+    if not x_api_key:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Нужен заголовок X-API-Key"
         )
-    return org_id
+    row = await _lookup_api_key(session, x_api_key)
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный или отозванный API-ключ"
+        )
+    if not _api_key_has_scope(row.scopes, "ingest"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав API-ключа"
+        )
+    row.last_used_at = datetime.now(UTC)
+    await session.flush()
+    return row.org_id
 
 
 @dataclass(slots=True)
@@ -93,11 +126,11 @@ async def require_superadmin(ctx: AuthContext = Depends(get_auth_context)) -> Au
     return ctx
 
 
-async def rate_limit(request: Request, limit: int) -> None:
+async def rate_limit(request: Request, limit: int, *, identity: str | None = None) -> None:
     from app.cache.base import get_cache
 
     cache = get_cache()
-    client = request.client.host if request.client else "unknown"
+    client = identity or (request.client.host if request.client else "unknown")
     key = f"ratelimit:{client}:{datetime.now(UTC).strftime('%Y%m%d%H%M')}"
     count = await cache.incr(key, 120)
     if count > limit:

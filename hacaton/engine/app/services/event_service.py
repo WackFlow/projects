@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -17,18 +18,28 @@ from app.models.entities import (
     Chat,
     ChatSettings,
     Incident,
+    Organization,
     Strike,
     UserActivity,
 )
 from app.pipeline.base import Category, as_dict
 from app.pipeline.normalize import normalize_text
 from app.services.analysis_service import AnalysisOutcome, analyze_text
+from app.services.policy_service import create_initial_policy_version
 from app.services.stats import bump_daily_stat, create_incident, dispatch_webhooks
 
 CONNECT_HINT = (
     "Этот чат ещё не подключён к платформе. Добавьте бота-конфигуратора, чтобы зарегистрировать "
     "организацию, или подключите чат командой /link <код> из панели."
 )
+
+
+class ChatOwnershipError(Exception):
+    """Чат принадлежит другой организации или организация недоступна."""
+
+
+class DemoIngestError(ChatOwnershipError):
+    """Приём событий для демо-организации запрещён."""
 
 
 async def load_chat(session: AsyncSession, platform: str, external_id: str) -> Chat | None:
@@ -47,12 +58,19 @@ async def get_or_create_chat(
     if chat is not None:
         if title and chat.title != title:
             chat.title = title
+        settings = ensure_settings(chat)
+        await session.flush()
+        await create_initial_policy_version(session, chat, settings)
+        await session.flush()
         return chat
     chat = Chat(org_id=org_id, platform=platform, external_id=str(external_id), title=title)
     session.add(chat)
     await session.flush()
-    chat.settings = ChatSettings(chat_id=chat.id)
-    session.add(chat.settings)
+    chat_settings = ChatSettings(chat_id=chat.id)
+    chat.settings = chat_settings
+    session.add(chat_settings)
+    await session.flush()
+    await create_initial_policy_version(session, chat, chat_settings)
     await session.flush()
     return chat
 
@@ -165,7 +183,6 @@ def _pick_stage(matrix: list[dict[str, Any]], strike_number: int) -> dict[str, A
 
 async def _check_raid_duplicate(
     cache: Cache,
-    chat_id: int,
     user_id: str,
     text: str,
     antiraid: dict[str, Any],
@@ -176,7 +193,7 @@ async def _check_raid_duplicate(
     if len(normalized) < 12:
         return False
     digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
-    key = f"dup:{chat_id}:{digest}"
+    key = f"dup:{digest}"
     entries = await cache.get_list(key)
     updated: list[Any] = [e for e in entries if isinstance(e, dict)]
     if not any(e.get("u") == user_id for e in updated):
@@ -184,6 +201,144 @@ async def _check_raid_duplicate(
     await cache.set(key, updated, 180)
     threshold = int(antiraid.get("duplicate_threshold", 3))
     return len({e.get("u") for e in updated}) >= threshold
+
+
+def _llm_response_kwargs(outcome: AnalysisOutcome) -> dict[str, Any]:
+    return {
+        "requires_manual_review": outcome.requires_manual_review,
+        "llm_called": outcome.llm_called,
+        "llm_cached": outcome.llm_cached,
+        "llm_skipped": outcome.llm_skipped,
+        "llm_failed": outcome.llm_failed,
+        "llm_failure_reason": outcome.llm_failure_reason,
+        "prompt_tokens": outcome.prompt_tokens,
+        "completion_tokens": outcome.completion_tokens,
+        "cost_micros": outcome.cost_micros,
+        "llm_used": outcome.llm_used,
+        "tokens_saved": outcome.tokens_saved,
+    }
+
+
+def _stat_kwargs(outcome: AnalysisOutcome) -> dict[str, Any]:
+    return {
+        "llm_calls": 1 if outcome.llm_called else 0,
+        "llm_cached_calls": 1 if outcome.llm_cached else 0,
+        "llm_skipped_calls": 1 if outcome.llm_skipped else 0,
+        "llm_limit_skips": 1 if outcome.llm_status.startswith("limit_") else 0,
+        "llm_failed_calls": 1 if outcome.llm_failed else 0,
+        "llm_prompt_tokens": outcome.prompt_tokens,
+        "llm_completion_tokens": outcome.completion_tokens,
+        "llm_cost_micros": outcome.cost_micros,
+        "tokens_saved": outcome.tokens_saved,
+    }
+
+
+async def _remember_result(scoped: Cache, key: str, response: EventResponse) -> None:
+    payload = {
+        "verdict": response.verdict,
+        "action": response.action,
+        "incident_id": response.incident_id,
+        "score": response.score,
+        "category": response.category,
+        "categories": list(response.categories),
+        "layer": response.layer,
+        "explanation": response.explanation,
+        "trace": response.trace,
+    }
+    await scoped.set(key, payload, 86400)
+
+
+def _duplicate_from_cached(cached: dict[str, Any], started: float) -> EventResponse:
+    trace = dict(cached.get("trace") or {})
+    l0 = dict(trace.get("L0") or {})
+    l0["duplicate"] = True
+    trace["L0"] = l0
+    raw_categories = cached.get("categories") or []
+    return EventResponse(
+        actions=[],
+        verdict=str(cached.get("verdict", "allow")),
+        action=str(cached.get("action", "allow")),
+        incident_id=cached.get("incident_id"),
+        score=int(cached.get("score", 0) or 0),
+        category=cached.get("category"),
+        categories=[str(c) for c in raw_categories],
+        layer="L0",
+        explanation=str(cached.get("explanation", "") or ""),
+        trace=trace,
+        latency_ms=int((time.perf_counter() - started) * 1000),
+    )
+
+
+def _duplicate_from_incident(incident: Incident, started: float) -> EventResponse:
+    trace = dict(incident.trace or {})
+    l0 = dict(trace.get("L0") or {})
+    l0["duplicate"] = True
+    trace["L0"] = l0
+    return EventResponse(
+        actions=[],
+        verdict=incident.verdict,
+        action=incident.verdict,
+        incident_id=incident.id,
+        score=incident.score,
+        category=incident.category,
+        categories=list(incident.categories or []),
+        layer="L0",
+        explanation="Сообщение уже обработано (повторная доставка)",
+        trace=trace,
+        latency_ms=int((time.perf_counter() - started) * 1000),
+    )
+
+
+async def _find_existing_incident(
+    session: AsyncSession,
+    *,
+    chat_id: int | None,
+    platform: str,
+    message_id: str | None,
+    message_revision: str | None,
+) -> Incident | None:
+    if not chat_id or not message_id or not message_revision:
+        return None
+    stmt = select(Incident).where(
+        Incident.chat_id == chat_id,
+        Incident.platform == platform,
+        Incident.message_id == message_id,
+        Incident.message_revision == message_revision,
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def _create_incident_once(
+    session: AsyncSession,
+    *,
+    message_revision: str | None,
+    **kwargs: Any,
+) -> tuple[Incident, bool]:
+    existing = await _find_existing_incident(
+        session,
+        chat_id=kwargs.get("chat_id"),
+        platform=str(kwargs.get("platform", "telegram")),
+        message_id=kwargs.get("message_id"),
+        message_revision=message_revision,
+    )
+    if existing is not None:
+        return existing, True
+    kwargs["message_revision"] = message_revision
+    try:
+        async with session.begin_nested():
+            incident = await create_incident(session, **kwargs)
+        return incident, False
+    except IntegrityError:
+        existing = await _find_existing_incident(
+            session,
+            chat_id=kwargs.get("chat_id"),
+            platform=str(kwargs.get("platform", "telegram")),
+            message_id=kwargs.get("message_id"),
+            message_revision=message_revision,
+        )
+        if existing is not None:
+            return existing, True
+        raise
 
 
 async def handle_event(
@@ -197,8 +352,16 @@ async def handle_event(
 
     started = time.perf_counter()
     cache = cache or get_cache()
+    if org_id_for_ingest is not None:
+        org = await session.get(Organization, org_id_for_ingest)
+        if org is None:
+            raise ChatOwnershipError("Организация не найдена")
+        if org.is_demo:
+            raise DemoIngestError("Приём событий для демо-организации запрещён")
     brand = await get_brand_name(session)
     chat = await load_chat(session, event.platform, event.chat.external_id)
+    if chat is not None and org_id_for_ingest is not None and chat.org_id != org_id_for_ingest:
+        raise ChatOwnershipError("Чат уже подключён к другой организации")
     if chat is None:
         if org_id_for_ingest is not None:
             chat = await get_or_create_chat(
@@ -222,6 +385,8 @@ async def handle_event(
     settings = ensure_settings(chat)
     if event.chat.title and chat.title != event.chat.title:
         chat.title = event.chat.title
+    await session.flush()
+    await create_initial_policy_version(session, chat, settings)
 
     if event.type == "join":
         return await _handle_join(session, chat, settings, event, cache, brand, started)
@@ -244,28 +409,47 @@ async def handle_event(
     user = event.user
     message = event.message
     if user.is_bot:
-        return EventResponse(layer="L0", trace={"L0": {"skipped": "bot"}})
+        return EventResponse(layer="L0", trace={"L0": {"skipped": "bot", "bot": True}})
     if _is_privileged(chat, settings, user.id, user.username, user.is_admin):
-        return EventResponse(layer="L0", trace={"L0": {"skipped": "privileged"}})
+        return EventResponse(
+            layer="L0",
+            trace={"L0": {"skipped": "privileged", "privileged": True}},
+        )
     immunity_key = f"un:{chat.id}:{user.id}"
     if await cache.get(immunity_key):
-        return EventResponse(layer="L0", trace={"L0": {"skipped": "immunity"}})
-
-    message_key = str(message.id or hashlib.sha256(message.text.encode("utf-8")).hexdigest()[:16])
-    dedup_key = f"dedup:{chat.id}:{event.type}:{message_key}"
-    if await cache.get(dedup_key):
-        return EventResponse(layer="L0", trace={"L0": {"skipped": "dedup"}})
-    await cache.set(dedup_key, 1, 60)
+        return EventResponse(
+            layer="L0",
+            trace={"L0": {"skipped": "immunity", "immunity": True}},
+        )
 
     if chat.mode == "off":
         if event.type == "message":
             await _update_activity(session, chat, user.id, user.username, is_message=True)
-        return EventResponse(layer="L0", trace={"L0": {"skipped": "mode_off"}})
+        return EventResponse(
+            layer="L0",
+            trace={"L0": {"skipped": "mode_off", "mode_off": True}},
+        )
 
+    scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
+    revision = hashlib.sha256(normalize_text(message.text).encode("utf-8")).hexdigest()[:32]
+    message_id = (
+        str(message.id)
+        if message.id
+        else f"hash:{hashlib.sha256(message.text.encode('utf-8')).hexdigest()[:16]}:{user.id}"
+    )
+    dedup_key = f"l0:dedup:{event.type}:{message_id}:{revision}"
+    cached_result = await scoped.get(dedup_key)
+    if isinstance(cached_result, dict):
+        return _duplicate_from_cached(cached_result, started)
+
+    rate_count: int | None = None
     if event.type == "message":
-        rate_key = f"rate:{chat.id}:{user.id}"
-        rate = await cache.incr(rate_key, 10)
-        if rate > 10:
+        antiraid = settings.antiraid or {}
+        threshold = int(antiraid.get("messages_per_10s", 10) or 10)
+        rate = await scoped.incr(f"rate:{user.id}", 10)
+        rate_count = rate
+        if rate > threshold:
+            trace = {"L0": {"rate": rate, "flood": True, "threshold": threshold}}
             actions = [
                 Action(type="delete_message", message_id=message.id),
                 Action(
@@ -285,7 +469,8 @@ async def handle_event(
                 chat_id=chat.id,
                 platform=chat.platform,
                 external_chat_id=chat.external_id,
-                message_id=message.id,
+                message_id=message_id,
+                message_revision=None,
                 platform_user_id=user.id,
                 username=user.username,
                 text=message.text,
@@ -295,7 +480,7 @@ async def handle_event(
                 categories=[Category.SPAM.value],
                 score=90,
                 findings=[],
-                trace={"L0": {"flood": rate}},
+                trace=trace,
                 actions=[a.model_dump() for a in actions],
                 source=event.type,
                 status="auto",
@@ -313,7 +498,7 @@ async def handle_event(
                     "verdict": "block",
                 },
             )
-            return EventResponse(
+            response = EventResponse(
                 actions=actions,
                 verdict="block",
                 action="block",
@@ -323,11 +508,14 @@ async def handle_event(
                 categories=[Category.SPAM.value],
                 layer="L0",
                 explanation="Флуд",
+                trace=trace,
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
+            await _remember_result(scoped, dedup_key, response)
+            return response
 
-        antiraid = settings.antiraid or {}
-        if await _check_raid_duplicate(cache, chat.id, user.id, message.text, antiraid):
+        if await _check_raid_duplicate(scoped, user.id, message.text, antiraid):
+            trace = {"L0": {"raid_duplicate": True}}
             actions = [
                 Action(type="delete_message", message_id=message.id),
                 Action(
@@ -340,13 +528,14 @@ async def handle_event(
                     text=f"🚨 Рейд в чате {chat.title or chat.external_id}: одинаковые сообщения.",
                 ),
             ]
-            incident = await create_incident(
+            incident, duplicate = await _create_incident_once(
                 session,
+                message_revision=revision,
                 org_id=chat.org_id,
                 chat_id=chat.id,
                 platform=chat.platform,
                 external_chat_id=chat.external_id,
-                message_id=message.id,
+                message_id=message_id,
                 platform_user_id=user.id,
                 username=user.username,
                 text=message.text,
@@ -356,15 +545,17 @@ async def handle_event(
                 categories=[Category.SPAM.value],
                 score=92,
                 findings=[],
-                trace={"L0": {"raid_duplicate": True}},
+                trace=trace,
                 actions=[a.model_dump() for a in actions],
                 source="raid",
                 status="auto",
             )
+            if duplicate:
+                return _duplicate_from_incident(incident, started)
             await bump_daily_stat(
                 session, chat=chat, messages=1, incidents=1, category=Category.SPAM.value
             )
-            return EventResponse(
+            response = EventResponse(
                 actions=actions,
                 verdict="block",
                 action="block",
@@ -374,24 +565,25 @@ async def handle_event(
                 categories=[Category.SPAM.value],
                 layer="L0",
                 explanation="Рейд: одинаковые сообщения",
+                trace=trace,
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
+            await _remember_result(scoped, dedup_key, response)
+            return response
 
         await _update_activity(session, chat, user.id, user.username, is_message=True)
 
-    context_key = f"chatbuf:{chat.id}"
-    context_list = await cache.get_list(context_key)
+    context_list = await scoped.get_list("chatbuf")
     context = [str(item.get("text", "")) for item in context_list if isinstance(item, dict)][-5:]
     if event.type == "message":
-        await cache.push_bounded(
-            context_key,
+        await scoped.push_bounded(
+            "chatbuf",
             {"id": message.id, "u": user.id, "text": message.text[:500]},
             max_len=20,
             ttl_seconds=172800,
         )
-        user_buf_key = f"msgs:{chat.id}:{user.id}"
-        await cache.push_bounded(
-            user_buf_key,
+        await scoped.push_bounded(
+            f"msgs:{user.id}",
             {"id": message.id, "text": message.text[:500], "ts": int(time.time())},
             max_len=50,
             ttl_seconds=172800,
@@ -404,13 +596,106 @@ async def handle_event(
         review_threshold=settings.review_threshold,
         block_threshold=settings.block_threshold,
         custom_rules_text=settings.custom_rules_text,
+        rules_text=settings.rules_text or "",
         stop_words=list(settings.stop_words or []),
         enabled_categories=set(settings.enabled_categories or []) or None,
+        link_policy=dict(settings.link_policy or {}),
         org_id=chat.org_id,
         network_id=chat.network_id,
         cache=cache,
         context=context,
+        chat_id=chat.id,
+        policy_version=chat.policy_version,
     )
+    trace = dict(outcome.trace or {})
+    l0_trace = dict(trace.get("L0") or {})
+    l0_trace["normal"] = True
+    if rate_count is not None:
+        l0_trace["rate"] = rate_count
+    trace["L0"] = l0_trace
+
+    if outcome.requires_manual_review:
+        actions: list[Action] = []
+        incident, duplicate = await _create_incident_once(
+            session,
+            message_revision=revision,
+            org_id=chat.org_id,
+            chat_id=chat.id,
+            platform=chat.platform,
+            external_chat_id=chat.external_id,
+            message_id=message_id,
+            platform_user_id=user.id,
+            username=user.username,
+            text=message.text,
+            verdict="review",
+            action_taken="queued_review",
+            category=outcome.category,
+            categories=outcome.categories,
+            score=outcome.score,
+            findings=[as_dict(f) for f in outcome.findings],
+            trace=trace,
+            actions=[],
+            source=event.type,
+            status="review",
+        )
+        if duplicate:
+            return _duplicate_from_incident(incident, started)
+        notice = _review_notice(incident, outcome, brand)
+        actions.append(
+            Action(
+                type="notify",
+                text=notice,
+                params={
+                    "incident_id": incident.id,
+                    "review": True,
+                    "log_chat_id": chat.log_chat_id,
+                },
+            )
+        )
+        incident.actions = [a.model_dump() for a in actions]
+        await session.flush()
+        await bump_daily_stat(
+            session,
+            chat=chat,
+            messages=1 if event.type == "message" else 0,
+            incidents=1,
+            category=outcome.category,
+            **_stat_kwargs(outcome),
+        )
+        await dispatch_webhooks(
+            session,
+            org_id=chat.org_id,
+            event="incident",
+            payload={
+                "incident_id": incident.id,
+                "chat_id": chat.external_id,
+                "platform": chat.platform,
+                "verdict": "review",
+                "category": outcome.category,
+                "categories": outcome.categories,
+                "score": outcome.score,
+                "action_taken": "queued_review",
+                "message_id": message_id,
+                "user_id": user.id,
+                "username": user.username,
+            },
+        )
+        response = EventResponse(
+            actions=actions,
+            verdict="review",
+            action="review",
+            incident_id=incident.id,
+            score=outcome.score,
+            category=outcome.category,
+            categories=outcome.categories,
+            layer=outcome.layer,
+            explanation=outcome.explanation,
+            trace=trace,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            **_llm_response_kwargs(outcome),
+        )
+        await _remember_result(scoped, dedup_key, response)
+        return response
 
     if outcome.action == "allow":
         if event.type == "message":
@@ -418,10 +703,9 @@ async def handle_event(
                 session,
                 chat=chat,
                 messages=1,
-                llm_calls=1 if outcome.llm_used else 0,
-                tokens_saved=outcome.tokens_saved,
+                **_stat_kwargs(outcome),
             )
-        return EventResponse(
+        response = EventResponse(
             verdict="allow",
             action="allow",
             score=outcome.score,
@@ -429,15 +713,16 @@ async def handle_event(
             categories=outcome.categories,
             layer=outcome.layer,
             explanation=outcome.explanation,
-            trace=outcome.trace,
-            llm_used=outcome.llm_used,
-            tokens_saved=outcome.tokens_saved,
+            trace=trace,
             latency_ms=int((time.perf_counter() - started) * 1000),
+            **_llm_response_kwargs(outcome),
         )
+        await _remember_result(scoped, dedup_key, response)
+        return response
 
     forced_block = outcome.verdict is not None and outcome.verdict.forced
     high_risk = outcome.score >= settings.block_threshold or forced_block
-    actions: list[Action] = []
+    actions = []
     action_taken = ""
     verdict_label = "review"
 
@@ -445,13 +730,14 @@ async def handle_event(
         verdict_label = "quarantine" if high_risk else "review"
         if high_risk and message.id:
             actions.append(Action(type="delete_message", message_id=message.id))
-        incident = await create_incident(
+        incident, duplicate = await _create_incident_once(
             session,
+            message_revision=revision,
             org_id=chat.org_id,
             chat_id=chat.id,
             platform=chat.platform,
             external_chat_id=chat.external_id,
-            message_id=message.id,
+            message_id=message_id,
             platform_user_id=user.id,
             username=user.username,
             text=message.text,
@@ -461,11 +747,13 @@ async def handle_event(
             categories=outcome.categories,
             score=outcome.score,
             findings=[as_dict(f) for f in outcome.findings],
-            trace=outcome.trace,
+            trace=trace,
             actions=[],
             source=event.type,
             status="review",
         )
+        if duplicate:
+            return _duplicate_from_incident(incident, started)
         notice = _review_notice(incident, outcome, brand)
         notify_action = Action(
             type="notify",
@@ -538,13 +826,14 @@ async def handle_event(
         else:
             stage_action = "delete"
 
-        incident = await create_incident(
+        incident, duplicate = await _create_incident_once(
             session,
+            message_revision=revision,
             org_id=chat.org_id,
             chat_id=chat.id,
             platform=chat.platform,
             external_chat_id=chat.external_id,
-            message_id=message.id,
+            message_id=message_id,
             platform_user_id=user.id,
             username=user.username,
             text=message.text,
@@ -554,11 +843,13 @@ async def handle_event(
             categories=outcome.categories,
             score=outcome.score,
             findings=[as_dict(f) for f in outcome.findings],
-            trace=outcome.trace,
+            trace=trace,
             actions=[],
             source=event.type,
             status="auto",
         )
+        if duplicate:
+            return _duplicate_from_incident(incident, started)
         expires = None
         if stage_action == "mute" and stage.get("minutes"):
             expires = datetime.now(UTC) + timedelta(minutes=int(stage["minutes"]))
@@ -602,9 +893,8 @@ async def handle_event(
         chat=chat,
         messages=1 if event.type == "message" else 0,
         incidents=1,
-        llm_calls=1 if outcome.llm_used else 0,
-        tokens_saved=outcome.tokens_saved,
         category=outcome.category,
+        **_stat_kwargs(outcome),
     )
     await dispatch_webhooks(
         session,
@@ -619,12 +909,12 @@ async def handle_event(
             "categories": outcome.categories,
             "score": outcome.score,
             "action_taken": action_taken,
-            "message_id": message.id,
+            "message_id": message_id,
             "user_id": user.id,
             "username": user.username,
         },
     )
-    return EventResponse(
+    response = EventResponse(
         actions=actions,
         verdict=verdict_label,
         action=verdict_label,
@@ -634,11 +924,12 @@ async def handle_event(
         categories=outcome.categories,
         layer=outcome.layer,
         explanation=outcome.explanation,
-        trace=outcome.trace,
+        trace=trace,
         latency_ms=int((time.perf_counter() - started) * 1000),
-        llm_used=outcome.llm_used,
-        tokens_saved=outcome.tokens_saved,
+        **_llm_response_kwargs(outcome),
     )
+    await _remember_result(scoped, dedup_key, response)
+    return response
 
 
 async def _handle_join(
@@ -674,11 +965,13 @@ async def _handle_join(
             action="block",
             layer="L0",
             explanation="Режим атаки (lockdown)",
+            trace={"L0": {"lockdown": True}},
             latency_ms=int((time.perf_counter() - started) * 1000),
         )
     antiraid = settings.antiraid or {}
     if antiraid.get("enabled", True):
-        joins = await cache.incr(f"joins:{chat.id}", 60)
+        scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
+        joins = await scoped.incr("joins", 60)
         if joins >= int(antiraid.get("joins_per_minute", 10)):
             actions.append(
                 Action(
@@ -693,6 +986,8 @@ async def _handle_join(
                 chat_id=chat.id,
                 platform=chat.platform,
                 external_chat_id=chat.external_id,
+                message_id=None,
+                message_revision=None,
                 platform_user_id=event.user.id,
                 username=event.user.username,
                 text="",
@@ -724,6 +1019,7 @@ async def _handle_join(
                 categories=[Category.SPAM.value],
                 layer="L0",
                 explanation="Рейд: всплеск вступлений",
+                trace={"L0": {"joins_per_minute": joins}},
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
     if settings.welcome_text:

@@ -10,11 +10,13 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -42,7 +44,14 @@ class Organization(Base):
     llm_model: Mapped[str | None] = mapped_column(String(120))
     llm_api_key_enc: Mapped[str | None] = mapped_column(Text)
     llm_daily_limit: Mapped[int | None] = mapped_column(Integer)
+    llm_max_tokens: Mapped[int | None] = mapped_column(Integer)
+    llm_timeout_seconds: Mapped[float | None] = mapped_column(Float)
     llm_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    incident_retention_days: Mapped[int] = mapped_column(
+        Integer, default=30, server_default=text("30")
+    )
+    llm_daily_token_limit: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     vk_group_id: Mapped[str | None] = mapped_column(String(60))
     vk_group_token_enc: Mapped[str | None] = mapped_column(Text)
     max_bot_token_enc: Mapped[str | None] = mapped_column(Text)
@@ -104,6 +113,7 @@ class Chat(Base):
     status: Mapped[str] = mapped_column(String(20), default="active")
     network_id: Mapped[int | None] = mapped_column(ForeignKey("networks.id", ondelete="SET NULL"))
     log_chat_id: Mapped[str | None] = mapped_column(String(120))
+    policy_version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -164,8 +174,34 @@ class ChatSettings(Base):
     chat: Mapped[Chat] = relationship(back_populates="settings")
 
 
+class PolicyVersion(Base):
+    __tablename__ = "policy_versions"
+    __table_args__ = (UniqueConstraint("chat_id", "version", name="uq_policy_chat_version"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    chat_id: Mapped[int] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Incident(Base):
     __tablename__ = "incidents"
+    __table_args__ = (
+        UniqueConstraint(
+            "chat_id",
+            "platform",
+            "message_id",
+            "message_revision",
+            name="uq_incident_chat_message_revision",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     org_id: Mapped[int] = mapped_column(
@@ -175,6 +211,7 @@ class Incident(Base):
     platform: Mapped[str] = mapped_column(String(30), default="telegram")
     external_chat_id: Mapped[str] = mapped_column(String(120), default="")
     message_id: Mapped[str | None] = mapped_column(String(120))
+    message_revision: Mapped[str | None] = mapped_column(String(64), index=True)
     platform_user_id: Mapped[str | None] = mapped_column(String(120))
     username: Mapped[str | None] = mapped_column(String(120))
     text: Mapped[str] = mapped_column(Text, default="")
@@ -188,6 +225,7 @@ class Incident(Base):
     actions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     source: Mapped[str] = mapped_column(String(20), default="new")
     status: Mapped[str] = mapped_column(String(20), default="auto")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True
     )
@@ -339,7 +377,37 @@ class ChatDailyStat(Base):
     incidents_total: Mapped[int] = mapped_column(Integer, default=0)
     llm_calls: Mapped[int] = mapped_column(Integer, default=0)
     tokens_saved: Mapped[int] = mapped_column(Integer, default=0)
+    llm_cached_calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_skipped_calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_limit_skips: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_failed_calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_completion_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_cost_micros: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     categories: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)
+
+
+class LlmUsageDaily(Base):
+    __tablename__ = "llm_usage_daily"
+    __table_args__ = (UniqueConstraint("org_id", "day", name="uq_llm_usage_org_day"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    day: Mapped[str] = mapped_column(String(10))
+    llm_calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_cached_calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_skipped_calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_limit_skips: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_failed_calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_completion_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    llm_cost_micros: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    tokens_saved: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class AuthToken(Base):

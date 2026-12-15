@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from app.pipeline.base import AnalysisInput, Category, Finding, Verdict, aggregate
 from app.pipeline.links_detector import detect_links
@@ -50,6 +51,7 @@ def analyze_l1(
     extra_deny_domains: frozenset[str] = frozenset(),
     extra_deny_channels: frozenset[str] = frozenset(),
     extra_deny_invites: frozenset[str] = frozenset(),
+    link_policy: dict[str, Any] | None = None,
     rules_dir: str | None = None,
 ) -> L1Result:
     link_lists = lists or load_link_lists()
@@ -66,6 +68,7 @@ def analyze_l1(
             extra_deny_domains=extra_deny_domains,
             extra_deny_channels=extra_deny_channels,
             extra_deny_invites=extra_deny_invites,
+            link_policy=link_policy,
         )
     )
     findings.extend(detect_custom_stop_words(message.text, message.stop_words))

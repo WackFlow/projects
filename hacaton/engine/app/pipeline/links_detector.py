@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from app.pipeline.base import Category, Finding, score_to_severity
 from app.pipeline.links import (
@@ -325,8 +326,12 @@ def detect_links(
     extra_deny_domains: frozenset[str] = frozenset(),
     extra_deny_channels: frozenset[str] = frozenset(),
     extra_deny_invites: frozenset[str] = frozenset(),
+    link_policy: dict[str, Any] | None = None,
 ) -> list[Finding]:
     link_lists = lists or load_link_lists()
+    policy = link_policy or {}
+    allow_invites = bool(policy.get("allow_invites", False))
+    deny_shorteners = bool(policy.get("deny_shorteners", True))
     extraction = extract_links(text, urls)
     context = analyze_context(text)
     factor = context_multiplier(context, "links", Category.PHISHING)
@@ -378,7 +383,7 @@ def detect_links(
                     ),
                     invite_hash,
                 )
-            else:
+            elif not allow_invites:
                 add(
                     _finding(
                         "link_telegram_invite",
@@ -551,7 +556,7 @@ def detect_links(
             )
             continue
 
-        if link.is_shortener:
+        if link.is_shortener and deny_shorteners:
             add(
                 _finding(
                     "link_shortener",

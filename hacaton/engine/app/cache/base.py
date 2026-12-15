@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import time
 from typing import Any, Protocol
 
+from app.cache.keys import ScopedCache, cache_scope
 from app.config import get_settings
 
 
@@ -17,12 +19,15 @@ class Cache(Protocol):
     async def incr(self, key: str, ttl_seconds: int = 60) -> int: ...
     async def push_bounded(self, key: str, item: Any, max_len: int, ttl_seconds: int) -> None: ...
     async def get_list(self, key: str) -> list[Any]: ...
+    def scope(self, *, org_id: int | None = None, chat_id: int | None = None) -> Cache: ...
     async def close(self) -> None: ...
 
 
 class MemoryCache:
+    """Кеш в памяти процесса с JSON-сериализацией, как у Redis."""
+
     def __init__(self) -> None:
-        self._values: dict[str, tuple[Any, float]] = {}
+        self._values: dict[str, tuple[str, float]] = {}
         self._lock = asyncio.Lock()
 
     def _purge(self, key: str) -> None:
@@ -33,10 +38,14 @@ class MemoryCache:
     async def get(self, key: str) -> Any | None:
         self._purge(key)
         entry = self._values.get(key)
-        return None if entry is None else entry[0]
+        return None if entry is None else json.loads(entry[0])
 
     async def set(self, key: str, value: Any, ttl_seconds: int = 3600) -> None:
-        self._values[key] = (value, time.monotonic() + ttl_seconds)
+        if ttl_seconds <= 0:
+            self._values.pop(key, None)
+            return
+        encoded = json.dumps(value, ensure_ascii=False)
+        self._values[key] = (encoded, time.monotonic() + ttl_seconds)
 
     async def delete(self, key: str) -> None:
         self._values.pop(key, None)
@@ -45,30 +54,42 @@ class MemoryCache:
         async with self._lock:
             self._purge(key)
             entry = self._values.get(key)
-            if entry is None:
-                value = 1
-                expires = time.monotonic() + ttl_seconds
-            else:
-                value = int(entry[0]) + 1
-                expires = entry[1]
-            self._values[key] = (value, expires)
+            value = 1 if entry is None else int(json.loads(entry[0])) + 1
+            if ttl_seconds <= 0:
+                self._values.pop(key, None)
+                return value
+            expires = time.monotonic() + ttl_seconds if entry is None else entry[1]
+            self._values[key] = (json.dumps(value, ensure_ascii=False), expires)
             return value
 
     async def push_bounded(self, key: str, item: Any, max_len: int, ttl_seconds: int) -> None:
         async with self._lock:
+            if max_len <= 0 or ttl_seconds <= 0:
+                self._values.pop(key, None)
+                return
             self._purge(key)
             entry = self._values.get(key)
-            items: list[Any] = list(entry[0]) if entry is not None else []
+            items: list[Any] = []
+            if entry is not None:
+                decoded = json.loads(entry[0])
+                if isinstance(decoded, list):
+                    items = decoded
             items.append(item)
             if len(items) > max_len:
                 items = items[-max_len:]
-            expires = time.monotonic() + ttl_seconds
-            self._values[key] = (items, expires)
+            encoded = json.dumps(items, ensure_ascii=False)
+            self._values[key] = (encoded, time.monotonic() + ttl_seconds)
 
     async def get_list(self, key: str) -> list[Any]:
         self._purge(key)
         entry = self._values.get(key)
-        return list(entry[0]) if entry is not None else []
+        if entry is None:
+            return []
+        decoded = json.loads(entry[0])
+        return decoded if isinstance(decoded, list) else []
+
+    def scope(self, *, org_id: int | None = None, chat_id: int | None = None) -> Cache:
+        return ScopedCache(self, cache_scope(org_id=org_id, chat_id=chat_id))
 
     async def clear(self) -> None:
         self._values.clear()
@@ -78,10 +99,14 @@ class MemoryCache:
 
 
 class RedisCache:
-    def __init__(self, url: str) -> None:
-        from redis.asyncio import Redis
+    """Кеш в Redis с теми же правилами TTL и сериализации, что и MemoryCache."""
 
-        self._client: Any = Redis.from_url(url, decode_responses=True)
+    def __init__(self, url: str = "", client: Any | None = None) -> None:
+        if client is None:
+            from redis.asyncio import Redis
+
+            client = Redis.from_url(url, decode_responses=True)
+        self._client: Any = client
 
     async def get(self, key: str) -> Any | None:
         raw = await self._client.get(key)
@@ -93,6 +118,9 @@ class RedisCache:
             return raw
 
     async def set(self, key: str, value: Any, ttl_seconds: int = 3600) -> None:
+        if ttl_seconds <= 0:
+            await self.delete(key)
+            return
         await self._client.set(key, json.dumps(value, ensure_ascii=False), ex=ttl_seconds)
 
     async def delete(self, key: str) -> None:
@@ -100,12 +128,19 @@ class RedisCache:
 
     async def incr(self, key: str, ttl_seconds: int = 60) -> int:
         value = int(await self._client.incr(key))
+        if ttl_seconds <= 0:
+            await self._client.delete(key)
+            return value
         if value == 1:
             await self._client.expire(key, ttl_seconds)
         return value
 
     async def push_bounded(self, key: str, item: Any, max_len: int, ttl_seconds: int) -> None:
-        await self._client.rpush(key, json.dumps(item, ensure_ascii=False))
+        if max_len <= 0 or ttl_seconds <= 0:
+            await self.delete(key)
+            return
+        payload = json.dumps(item, ensure_ascii=False)
+        await self._client.rpush(key, payload)
         await self._client.ltrim(key, -max_len, -1)
         await self._client.expire(key, ttl_seconds)
 
@@ -119,8 +154,15 @@ class RedisCache:
                 result.append(raw)
         return result
 
+    def scope(self, *, org_id: int | None = None, chat_id: int | None = None) -> Cache:
+        return ScopedCache(self, cache_scope(org_id=org_id, chat_id=chat_id))
+
     async def close(self) -> None:
-        await self._client.aclose()
+        close_method = getattr(self._client, "aclose", None) or getattr(self._client, "close", None)
+        if close_method is not None:
+            result = close_method()
+            if inspect.isawaitable(result):
+                await result
 
 
 _cache: Cache | None = None

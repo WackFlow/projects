@@ -456,7 +456,8 @@ def _content_lemmas(word: str) -> frozenset[tuple[str, str]]:
     lemmas: set[tuple[str, str]] = set()
     for parse in parses:
         tag = parse.tag
-        group = TERM_LEMMA_GROUPS.get(tag.POS)
+        pos = str(tag.POS) if tag.POS is not None else ""
+        group = TERM_LEMMA_GROUPS.get(pos)
         if not group or "Apro" in tag:
             continue
         lemmas.add((group, parse.normal_form.replace("ё", "е")))

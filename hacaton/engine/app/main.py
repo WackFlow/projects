@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,14 +13,39 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import routes_bots_internal, routes_panel, routes_public
 from app.cache.base import get_cache
 from app.config import get_settings
-from app.db import close_db
+from app.db import close_db, get_session_factory
+from app.services.stats import purge_expired_incidents
+
+logger = logging.getLogger(__name__)
+PURGE_INTERVAL_SECONDS = 300
+
+
+async def _retention_purge_loop() -> None:
+    while True:
+        await asyncio.sleep(PURGE_INTERVAL_SECONDS)
+        try:
+            async with get_session_factory()() as session:
+                deleted = await purge_expired_incidents(session)
+                await session.commit()
+            if deleted:
+                logger.info("Retention purge удалил просроченных инцидентов: %s", deleted)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Не удалось выполнить retention purge инцидентов", exc_info=True)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    yield
-    await close_db()
-    await get_cache().close()
+    purge_task = asyncio.create_task(_retention_purge_loop())
+    try:
+        yield
+    finally:
+        purge_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await purge_task
+        await close_db()
+        await get_cache().close()
 
 
 def create_app() -> FastAPI:

@@ -74,6 +74,32 @@ async def create_organization(session: AsyncSession, user: User, name: str) -> O
     return org
 
 
+async def create_demo_session(
+    session: AsyncSession,
+) -> tuple[User, Organization, str]:
+    """Создать изолированную демо-организацию, отдельного пользователя и сессию."""
+    slug = await _unique_slug(session, new_token("demo-")[:16])
+    user = User(email=None, password_hash=None, name="Демо-пользователь")
+    session.add(user)
+    await session.flush()
+    org = Organization(
+        name="Демо-организация",
+        slug=slug,
+        status="demo",
+        owner_user_id=user.id,
+        is_demo=True,
+        incident_retention_days=1,
+        llm_enabled=False,
+        llm_daily_token_limit=0,
+    )
+    session.add(org)
+    await session.flush()
+    session.add(Membership(org_id=org.id, user_id=user.id, role="owner"))
+    await session.flush()
+    token = await create_session(session, user.id)
+    return user, org, token
+
+
 async def register_email(
     session: AsyncSession,
     *,

@@ -19,7 +19,10 @@ from app.api.deps import (
     require_org,
     require_superadmin,
 )
+from app.api.routes_public import run_policy_check
+from app.cache.base import get_cache
 from app.config import get_settings
+from app.core.events import CheckRequest, CheckResponse
 from app.core.security import encrypt_secret, hash_token, new_token
 from app.db import get_db
 from app.models.entities import (
@@ -39,6 +42,7 @@ from app.models.entities import (
 )
 from app.services.auth_service import (
     consume_token,
+    create_demo_session,
     create_session,
     ensure_telegram_user,
     login_email,
@@ -47,6 +51,7 @@ from app.services.auth_service import (
     verify_telegram_login,
 )
 from app.services.event_service import ensure_settings
+from app.services.policy_service import bump_policy_version, list_policy_versions
 from app.services.settings import (
     get_brand_name,
     get_llm_config,
@@ -101,6 +106,24 @@ async def auth_register(
         "token": token,
         "user": {"id": user.id, "email": user.email, "name": user.name},
         "org": {"id": org.id, "name": org.name, "slug": org.slug, "status": org.status},
+    }
+
+
+@router.post("/auth/demo")
+async def auth_demo(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    user, org, token = await create_demo_session(session)
+    await audit(session, org_id=org.id, actor_user_id=user.id, action="auth.demo")
+    await session.commit()
+    return {
+        "token": token,
+        "user": {"id": user.id, "name": user.name, "email": None},
+        "org": {
+            "id": org.id,
+            "name": org.name,
+            "slug": org.slug,
+            "status": org.status,
+            "is_demo": True,
+        },
     }
 
 
@@ -204,7 +227,13 @@ async def me(
             "is_superadmin": ctx.user.is_superadmin,
         },
         "org": (
-            {"id": ctx.org.id, "name": ctx.org.name, "slug": ctx.org.slug, "status": ctx.org.status}
+            {
+                "id": ctx.org.id,
+                "name": ctx.org.name,
+                "slug": ctx.org.slug,
+                "status": ctx.org.status,
+                "is_demo": bool(ctx.org.is_demo),
+            }
             if ctx.org
             else None
         ),
@@ -237,6 +266,7 @@ def _chat_dict(chat: Chat) -> dict[str, Any]:
         "status": chat.status,
         "network_id": chat.network_id,
         "log_chat_id": chat.log_chat_id,
+        "policy_version": chat.policy_version,
         "created_at": chat.created_at.isoformat(),
         "settings": {
             "review_threshold": st.review_threshold,
@@ -303,10 +333,12 @@ async def patch_chat(
     st = ensure_settings(chat)
     if payload.title is not None:
         chat.title = payload.title[:300]
+    policy_changed = False
     if payload.mode is not None:
         if payload.mode not in {"off", "review", "auto"}:
             raise HTTPException(status_code=400, detail="Режим: off, review или auto")
         chat.mode = payload.mode
+        policy_changed = True
     if payload.log_chat_id is not None:
         chat.log_chat_id = payload.log_chat_id or None
     if payload.network_id is not None:
@@ -336,10 +368,13 @@ async def patch_chat(
         if key == "custom_rules_text" and isinstance(value, str) and len(value) > 4000:
             raise HTTPException(status_code=400, detail="Слишком длинные правила")
         setattr(st, key, value)
+        policy_changed = True
     if st.review_threshold > st.block_threshold:
         raise HTTPException(
             status_code=400, detail="review_threshold не может быть больше block_threshold"
         )
+    if policy_changed:
+        await bump_policy_version(session, chat, st, created_by_user_id=ctx.user.id)
     await audit(
         session,
         org_id=ctx.org.id if ctx.org else None,
@@ -351,16 +386,41 @@ async def patch_chat(
     return _chat_dict(chat)
 
 
+@router.get("/chats/{chat_id}/policies")
+async def get_chat_policies(
+    chat_id: int,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    chat = await _owned_chat(session, ctx, chat_id)
+    versions = await list_policy_versions(session, chat.id)
+    return {
+        "items": [
+            {
+                "id": item.id,
+                "version": item.version,
+                "config": item.config,
+                "created_at": item.created_at.isoformat(),
+                "created_by_user_id": item.created_by_user_id,
+            }
+            for item in versions
+        ]
+    }
+
+
 @router.post("/chats/{chat_id}/link-code")
 async def create_chat_link_code(
     chat_id: int,
     ctx: AuthContext = Depends(require_editor),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может подключать чаты")
     await _owned_chat(session, ctx, chat_id)
     from app.services.auth_service import issue_token
 
-    assert ctx.org is not None
     code = await issue_token(
         session, kind="chat_link", org_id=ctx.org.id, ttl_seconds=86400, short=True
     )
@@ -424,10 +484,36 @@ async def list_incidents_panel(
             "actions": row.actions,
             "source": row.source,
             "status": row.status,
+            "message_revision": row.message_revision,
+            "expires_at": row.expires_at.isoformat() if row.expires_at else None,
             "created_at": row.created_at.isoformat(),
         }
 
     return {"items": [item(r) for r in rows], "total": total}
+
+
+@router.delete("/incidents/{incident_id}")
+async def delete_incident(
+    incident_id: int,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    incident = await session.get(Incident, incident_id)
+    if incident is None or incident.org_id != ctx.org.id:
+        raise HTTPException(status_code=404, detail="Инцидент не найден")
+    await session.delete(incident)
+    await session.flush()
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="incident.delete",
+        details={"incident_id": incident_id},
+    )
+    await session.commit()
+    return {"ok": True, "id": incident_id}
 
 
 class IncidentPatch(BaseModel):
@@ -500,17 +586,49 @@ async def panel_stats(
     categories: dict[str, int] = {}
     by_day: dict[str, dict[str, int]] = {}
     messages = incidents = llm_calls = tokens_saved = 0
+    llm_cached_calls = llm_skipped_calls = llm_limit_skips = llm_failed_calls = 0
+    llm_prompt_tokens = llm_completion_tokens = llm_cost_micros = 0
     for row in rows:
         messages += row.messages_total
         incidents += row.incidents_total
         llm_calls += row.llm_calls
         tokens_saved += row.tokens_saved
+        llm_cached_calls += row.llm_cached_calls
+        llm_skipped_calls += row.llm_skipped_calls
+        llm_limit_skips += row.llm_limit_skips
+        llm_failed_calls += row.llm_failed_calls
+        llm_prompt_tokens += row.llm_prompt_tokens
+        llm_completion_tokens += row.llm_completion_tokens
+        llm_cost_micros += row.llm_cost_micros
         for cat, value in (row.categories or {}).items():
             categories[cat] = categories.get(cat, 0) + int(value)
-        day = by_day.setdefault(row.day, {"messages": 0, "incidents": 0, "tokens_saved": 0})
+        day = by_day.setdefault(
+            row.day,
+            {
+                "messages": 0,
+                "incidents": 0,
+                "llm_calls": 0,
+                "tokens_saved": 0,
+                "llm_cached_calls": 0,
+                "llm_skipped_calls": 0,
+                "llm_limit_skips": 0,
+                "llm_failed_calls": 0,
+                "llm_prompt_tokens": 0,
+                "llm_completion_tokens": 0,
+                "llm_cost_micros": 0,
+            },
+        )
         day["messages"] += row.messages_total
         day["incidents"] += row.incidents_total
+        day["llm_calls"] += row.llm_calls
         day["tokens_saved"] += row.tokens_saved
+        day["llm_cached_calls"] += row.llm_cached_calls
+        day["llm_skipped_calls"] += row.llm_skipped_calls
+        day["llm_limit_skips"] += row.llm_limit_skips
+        day["llm_failed_calls"] += row.llm_failed_calls
+        day["llm_prompt_tokens"] += row.llm_prompt_tokens
+        day["llm_completion_tokens"] += row.llm_completion_tokens
+        day["llm_cost_micros"] += row.llm_cost_micros
     total_incidents = int(
         (
             await session.execute(
@@ -571,6 +689,13 @@ async def panel_stats(
         "incidents_total": incidents,
         "all_time_incidents": total_incidents,
         "llm_calls": llm_calls,
+        "llm_cached_calls": llm_cached_calls,
+        "llm_skipped_calls": llm_skipped_calls,
+        "llm_limit_skips": llm_limit_skips,
+        "llm_failed_calls": llm_failed_calls,
+        "llm_prompt_tokens": llm_prompt_tokens,
+        "llm_completion_tokens": llm_completion_tokens,
+        "llm_cost_micros": llm_cost_micros,
         "tokens_saved": tokens_saved,
         "categories": categories,
         "by_day": by_day,
@@ -584,6 +709,7 @@ async def panel_stats(
 
 class ApiKeyCreate(BaseModel):
     name: str = ""
+    scopes: list[str] | None = None
 
 
 @router.get("/api-keys")
@@ -622,13 +748,23 @@ async def create_api_key(
     ctx: AuthContext = Depends(require_editor),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    assert ctx.org is not None
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может создавать API-ключи")
+    scopes = ["check", "ingest"]
+    if payload.scopes is not None:
+        allowed_scopes = {"check", "ingest", "*"}
+        if any(scope not in allowed_scopes for scope in payload.scopes):
+            raise HTTPException(status_code=400, detail="scope: check, ingest или *")
+        scopes = list(payload.scopes)
     raw = "cs_" + secrets.token_urlsafe(24)
     row = ApiKey(
         org_id=ctx.org.id,
         name=payload.name[:200] or "Ключ",
         key_prefix=raw[:10],
         key_hash=hash_token(raw),
+        scopes=scopes,
     )
     session.add(row)
     await session.flush()
@@ -637,10 +773,16 @@ async def create_api_key(
         org_id=ctx.org.id,
         actor_user_id=ctx.user.id,
         action="api_key.create",
-        details={"api_key_id": row.id, "prefix": row.key_prefix},
+        details={"api_key_id": row.id, "prefix": row.key_prefix, "scopes": scopes},
     )
     await session.commit()
-    return {"id": row.id, "name": row.name, "api_key": raw, "prefix": row.key_prefix}
+    return {
+        "id": row.id,
+        "name": row.name,
+        "api_key": raw,
+        "prefix": row.key_prefix,
+        "scopes": row.scopes,
+    }
 
 
 @router.delete("/api-keys/{key_id}")
@@ -651,6 +793,8 @@ async def revoke_api_key(
 ) -> dict[str, Any]:
     if ctx.org is None:
         raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может отзывать API-ключи")
     row = await session.get(ApiKey, key_id)
     if row is None or row.org_id != ctx.org.id:
         raise HTTPException(status_code=404, detail="Ключ не найден")
@@ -678,6 +822,9 @@ class LLMSettingsPayload(BaseModel):
     timeout_seconds: float | None = Field(default=None, ge=1, le=120)
     enabled: bool | None = None
     daily_limit: int | None = Field(default=None, ge=0, le=1000000)
+    daily_token_limit: int | None = Field(default=None, ge=0, le=1000000000)
+    input_cost_per_million_micros: int | None = Field(default=None, ge=0)
+    output_cost_per_million_micros: int | None = Field(default=None, ge=0)
     reset: bool = False
 
 
@@ -688,13 +835,14 @@ async def _effective_llm_dict(session: AsyncSession, org_id: int | None) -> dict
         "base_url": cfg.base_url,
         "model": cfg.model,
         "api_key_configured": bool(cfg.api_key),
-        "api_key_masked": ("•" * 8 + cfg.api_key[-4:])
-        if len(cfg.api_key) > 4
-        else ("•" * len(cfg.api_key)),
+        "api_key_masked": "••••••••" if cfg.api_key else "",
         "max_tokens": cfg.max_tokens,
         "timeout_seconds": cfg.timeout_seconds,
         "enabled": cfg.enabled,
         "daily_limit": cfg.daily_limit,
+        "daily_token_limit": cfg.daily_token_limit,
+        "input_cost_per_million_micros": cfg.input_cost_per_million_micros,
+        "output_cost_per_million_micros": cfg.output_cost_per_million_micros,
     }
 
 
@@ -708,7 +856,15 @@ async def get_llm_panel(
     return {
         "effective": await _effective_llm_dict(session, org.id),
         "has_org_override": bool(
-            org.llm_base_url or org.llm_model or org.llm_api_key_enc or org.llm_provider
+            org.llm_base_url
+            or org.llm_model
+            or org.llm_api_key_enc
+            or org.llm_provider
+            or org.llm_daily_limit is not None
+            or (org.llm_daily_token_limit or 0) > 0
+            or org.llm_max_tokens is not None
+            or org.llm_timeout_seconds is not None
+            or not org.llm_enabled
         ),
     }
 
@@ -723,12 +879,19 @@ async def put_llm_panel(
         raise HTTPException(status_code=403, detail="Нет организации")
     org = await session.get(Organization, ctx.org.id)
     assert org is not None
+    if org.is_demo:
+        raise HTTPException(
+            status_code=403, detail="Демо-организация не может изменять настройки LLM"
+        )
     if payload.reset:
         org.llm_provider = None
         org.llm_base_url = None
         org.llm_model = None
         org.llm_api_key_enc = None
         org.llm_daily_limit = None
+        org.llm_daily_token_limit = 0
+        org.llm_max_tokens = None
+        org.llm_timeout_seconds = None
         org.llm_enabled = True
     else:
         if payload.provider is not None:
@@ -737,10 +900,16 @@ async def put_llm_panel(
             org.llm_base_url = payload.base_url.strip() or None
         if payload.model is not None:
             org.llm_model = payload.model.strip() or None
-        if payload.api_key:
+        if payload.api_key and payload.api_key.strip():
             org.llm_api_key_enc = encrypt_secret(payload.api_key.strip())
         if payload.daily_limit is not None:
             org.llm_daily_limit = payload.daily_limit
+        if payload.daily_token_limit is not None:
+            org.llm_daily_token_limit = payload.daily_token_limit
+        if payload.max_tokens is not None:
+            org.llm_max_tokens = payload.max_tokens
+        if payload.timeout_seconds is not None:
+            org.llm_timeout_seconds = payload.timeout_seconds
         if payload.enabled is not None:
             org.llm_enabled = payload.enabled
     await audit(
@@ -752,6 +921,100 @@ async def put_llm_panel(
     )
     await session.commit()
     return {"effective": await _effective_llm_dict(session, org.id)}
+
+
+# ---------------- Playground ----------------
+
+
+class PlaygroundCheckRequest(BaseModel):
+    text: str = Field(min_length=0, max_length=8000)
+    urls: list[str] = Field(default_factory=list, max_length=20)
+    chat_id: str | int | None = None
+    platform: str = "telegram"
+    use_llm: bool = True
+    review_threshold: int | None = Field(default=None, ge=0, le=100)
+    block_threshold: int | None = Field(default=None, ge=0, le=100)
+    rules_text: str = Field(default="", max_length=4000)
+    stop_words: list[str] = Field(default_factory=list, max_length=100)
+
+
+async def _find_org_chat(
+    session: AsyncSession, org_id: int, raw_chat_id: str | int, platform: str
+) -> Chat | None:
+    chats = list(
+        (
+            await session.execute(
+                select(Chat)
+                .options(selectinload(Chat.settings))
+                .where(Chat.org_id == org_id)
+                .order_by(Chat.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    target = str(raw_chat_id)
+    for chat in chats:
+        if chat.platform == platform and chat.external_id == target:
+            return chat
+    for chat in chats:
+        if str(chat.id) == target:
+            return chat
+    return None
+
+
+@router.post("/playground/check", response_model=CheckResponse)
+async def playground_check(
+    payload: PlaygroundCheckRequest,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> CheckResponse:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    review_threshold = payload.review_threshold if payload.review_threshold is not None else 40
+    block_threshold = payload.block_threshold if payload.block_threshold is not None else 70
+    if review_threshold > block_threshold:
+        raise HTTPException(
+            status_code=400, detail="review_threshold не может быть больше block_threshold"
+        )
+    chat: Chat | None = None
+    if payload.chat_id is not None:
+        chat = await _find_org_chat(session, ctx.org.id, payload.chat_id, payload.platform)
+        if chat is None:
+            raise HTTPException(status_code=404, detail="Чат не найден")
+    req = CheckRequest(
+        text=payload.text,
+        urls=payload.urls,
+        chat_id=chat.external_id if chat is not None else None,
+        platform=payload.platform,
+        rules_text=payload.rules_text,
+        stop_words=payload.stop_words,
+        review_threshold=review_threshold,
+        block_threshold=block_threshold,
+        use_llm=payload.use_llm,
+    )
+    cache = get_cache()
+    if chat is not None:
+        st = chat.settings or ensure_settings(chat)
+        response = await run_policy_check(
+            session,
+            req,
+            org_id=ctx.org.id,
+            review_threshold=st.review_threshold,
+            block_threshold=st.block_threshold,
+            custom_rules_text=st.custom_rules_text,
+            rules_text=st.rules_text or "",
+            stop_words=list(st.stop_words or []) + list(payload.stop_words or []),
+            enabled_categories=set(st.enabled_categories or []) or None,
+            link_policy=dict(st.link_policy or {}),
+            chat_id=chat.id,
+            policy_version=chat.policy_version,
+            cache=cache,
+        )
+    else:
+        response = await run_policy_check(session, req, org_id=ctx.org.id, cache=cache)
+    await session.commit()
+    return response
 
 
 # ---------------- Webhooks, audit, tickets, privacy ----------------
@@ -791,7 +1054,10 @@ async def create_webhook(
     ctx: AuthContext = Depends(require_editor),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    assert ctx.org is not None
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может создавать вебхуки")
     if not payload.url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="URL должен начинаться с http:// или https://")
     secret = payload.secret or new_token("whsec_")
@@ -973,6 +1239,8 @@ async def put_integrations(
 ) -> dict[str, Any]:
     if ctx.org is None:
         raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может изменять интеграции")
     org = await session.get(Organization, ctx.org.id)
     assert org is not None
     if payload.vk_group_id is not None:
@@ -1022,6 +1290,7 @@ async def superadmin_orgs(
                 "name": org.name,
                 "slug": org.slug,
                 "status": org.status,
+                "is_demo": bool(org.is_demo),
                 "owner_user_id": org.owner_user_id,
                 "chats_count": chats_count,
                 "members_count": members_count,
@@ -1134,30 +1403,39 @@ async def put_superadmin_llm(
     ctx: AuthContext = Depends(require_superadmin),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    data = await get_setting(session, "llm", {})
-    if payload.provider is not None:
-        data["provider"] = payload.provider
-    if payload.base_url is not None:
-        data["base_url"] = payload.base_url
-    if payload.model is not None:
-        data["model"] = payload.model
-    if payload.api_key:
-        data["api_key_enc"] = encrypt_secret(payload.api_key)
-    if payload.max_tokens is not None:
-        data["max_tokens"] = payload.max_tokens
-    if payload.timeout_seconds is not None:
-        data["timeout_seconds"] = payload.timeout_seconds
-    if payload.enabled is not None:
-        data["enabled"] = payload.enabled
-    if payload.daily_limit is not None:
-        data["daily_limit"] = payload.daily_limit
+    if payload.reset:
+        data: dict[str, Any] = {}
+    else:
+        data = await get_setting(session, "llm", {})
+        if payload.provider is not None:
+            data["provider"] = payload.provider
+        if payload.base_url is not None:
+            data["base_url"] = payload.base_url
+        if payload.model is not None:
+            data["model"] = payload.model
+        if payload.api_key and payload.api_key.strip():
+            data["api_key_enc"] = encrypt_secret(payload.api_key.strip())
+        if payload.max_tokens is not None:
+            data["max_tokens"] = payload.max_tokens
+        if payload.timeout_seconds is not None:
+            data["timeout_seconds"] = payload.timeout_seconds
+        if payload.enabled is not None:
+            data["enabled"] = payload.enabled
+        if payload.daily_limit is not None:
+            data["daily_limit"] = payload.daily_limit
+        if payload.daily_token_limit is not None:
+            data["daily_token_limit"] = payload.daily_token_limit
+        if payload.input_cost_per_million_micros is not None:
+            data["input_cost_per_million_micros"] = payload.input_cost_per_million_micros
+        if payload.output_cost_per_million_micros is not None:
+            data["output_cost_per_million_micros"] = payload.output_cost_per_million_micros
     await set_setting(session, "llm", data)
     await audit(
         session,
         org_id=None,
         actor_user_id=ctx.user.id,
         action="superadmin.llm_update",
-        details={"model": payload.model},
+        details={"model": payload.model, "reset": payload.reset},
     )
     await session.commit()
     return {"effective": await _effective_llm_dict(session, None)}
@@ -1208,9 +1486,20 @@ async def add_blacklist(
 ) -> dict[str, Any]:
     if payload.kind not in {"domain", "channel", "invite", "user"}:
         raise HTTPException(status_code=400, detail="kind: domain, channel, invite или user")
+    scope = payload.scope or "platform"
+    if scope not in {"platform", "org"}:
+        raise HTTPException(status_code=400, detail="scope: platform или org")
+    if scope == "platform" and payload.org_id is not None:
+        raise HTTPException(status_code=400, detail="platform scope не должен содержать org_id")
+    if scope == "org":
+        if payload.org_id is None:
+            raise HTTPException(status_code=400, detail="org scope требует org_id")
+        org = await session.get(Organization, payload.org_id)
+        if org is None:
+            raise HTTPException(status_code=404, detail="Организация не найдена")
     row = BlacklistEntry(
-        scope="platform",
-        org_id=payload.org_id,
+        scope=scope,
+        org_id=payload.org_id if scope == "org" else None,
         kind=payload.kind,
         value=payload.value.strip().lower(),
         reason=payload.reason,
@@ -1219,13 +1508,19 @@ async def add_blacklist(
     await session.flush()
     await audit(
         session,
-        org_id=None,
+        org_id=row.org_id,
         actor_user_id=ctx.user.id,
         action="superadmin.blacklist_add",
-        details={"id": row.id, "value": row.value},
+        details={"id": row.id, "value": row.value, "scope": scope, "org_id": row.org_id},
     )
     await session.commit()
-    return {"id": row.id, "kind": row.kind, "value": row.value}
+    return {
+        "id": row.id,
+        "kind": row.kind,
+        "value": row.value,
+        "scope": row.scope,
+        "org_id": row.org_id,
+    }
 
 
 @router.delete("/superadmin/blacklist/{entry_id}")
