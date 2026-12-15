@@ -29,7 +29,7 @@ _TEST_DB_RAW = os.environ.get("TEST_DATABASE_URL") or _DEFAULT_TEST_DB
 os.environ["TEST_DATABASE_URL"] = _TEST_DB_RAW
 os.environ["DATABASE_URL"] = _TEST_DB_RAW
 
-from app.cache.base import MemoryCache, set_cache  # noqa: E402
+from app.cache.base import MemoryCache, set_cache, set_context_cache  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.db import get_session_factory, normalize_db_url, set_engine_for_tests  # noqa: E402
 from app.main import create_app  # noqa: E402
@@ -76,9 +76,11 @@ async def client() -> AsyncIterator[AsyncClient]:
         await conn.run_sync(Base.metadata.create_all)
     set_engine_for_tests(engine)
     set_cache(MemoryCache())
+    set_context_cache(MemoryCache())
     application = create_app()
     transport = ASGITransport(app=application)
     async with AsyncClient(transport=transport, base_url="http://test") as http_client:
         yield http_client
     await engine.dispose()
     set_cache(None)
+    set_context_cache(None)

@@ -8,27 +8,44 @@ import hmac
 import secrets
 import time
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from app.config import get_settings
 
 
-def _fernet() -> Fernet:
-    digest = hashlib.sha256(get_settings().secret_key.encode("utf-8")).digest()
+def _fernet_for_key(secret: str) -> Fernet:
+    digest = hashlib.sha256(secret.encode("utf-8")).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def _keyring() -> MultiFernet:
+    keys = get_settings().secret_key_ring_list
+    if not keys:
+        keys = ["dev-secret-key-change-me-please-32b=="]
+    return MultiFernet([_fernet_for_key(key) for key in keys])
 
 
 def encrypt_secret(value: str) -> str:
     if not value:
         return ""
-    return _fernet().encrypt(value.encode("utf-8")).decode("ascii")
+    return _keyring().encrypt(value.encode("utf-8")).decode("ascii")
 
 
 def decrypt_secret(value: str) -> str:
     if not value:
         return ""
     try:
-        return _fernet().decrypt(value.encode("ascii")).decode("utf-8")
+        return _keyring().decrypt(value.encode("ascii")).decode("utf-8")
+    except InvalidToken:
+        return ""
+
+
+def rotate_secret(value: str) -> str:
+    """Перешифровать значение под primary-ключом keyring; недействительное вернуть пустым."""
+    if not value:
+        return ""
+    try:
+        return _keyring().rotate(value.encode("ascii")).decode("ascii")
     except InvalidToken:
         return ""
 

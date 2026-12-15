@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.core.auth_policy import validate_password_strength
 from app.core.security import hash_password, hash_token, new_token, verify_password
 from app.models.entities import (
     AuthSession,
@@ -82,25 +83,87 @@ def profile_payload(user: User) -> dict[str, Any]:
     }
 
 
-async def create_session(session: AsyncSession, user_id: int, days: int = 30) -> str:
+async def create_session(
+    session: AsyncSession,
+    user_id: int,
+    days: int | None = None,
+    *,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> str:
+    ttl_days = int(days if days is not None else get_settings().session_ttl_days)
     token = new_token("sess_")
+    now = datetime.now(UTC)
     session.add(
         AuthSession(
             token_hash=hash_token(token),
             user_id=user_id,
-            expires_at=datetime.now(UTC) + timedelta(days=days),
+            expires_at=now + timedelta(days=ttl_days),
+            ip_address=ip_address,
+            user_agent=user_agent,
+            last_seen_at=now,
         )
     )
     await session.flush()
     return token
 
 
-async def get_user_by_session(session: AsyncSession, token: str) -> User | None:
+async def get_session_by_token(session: AsyncSession, token: str) -> AuthSession | None:
     stmt = select(AuthSession).where(AuthSession.token_hash == hash_token(token))
-    auth = (await session.execute(stmt)).scalar_one_or_none()
-    if auth is None or auth.expires_at <= datetime.now(UTC):
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get_user_by_session(session: AsyncSession, token: str) -> User | None:
+    auth = await get_session_by_token(session, token)
+    if auth is None or auth.revoked_at is not None:
         return None
+    now = datetime.now(UTC)
+    if auth.expires_at <= now:
+        return None
+    ttl = timedelta(days=max(1, int(get_settings().session_ttl_days)))
+    # Sliding expiry: продлеваем сессию при активности, но не чаще раза в минуту.
+    if (
+        auth.last_seen_at is None
+        or (now - auth.last_seen_at).total_seconds() >= 60
+        or auth.expires_at - now < ttl / 2
+    ):
+        auth.last_seen_at = now
+        auth.expires_at = now + ttl
+        await session.flush()
+        await session.commit()
     return await session.get(User, auth.user_id)
+
+
+async def revoke_session_row(session: AsyncSession, row: AuthSession) -> None:
+    if row.revoked_at is None:
+        row.revoked_at = datetime.now(UTC)
+    await session.flush()
+
+
+async def revoke_all_user_sessions(
+    session: AsyncSession, user_id: int, *, exclude_session_id: int | None = None
+) -> int:
+    rows = list(
+        (
+            await session.execute(
+                select(AuthSession).where(
+                    AuthSession.user_id == user_id,
+                    AuthSession.revoked_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    now = datetime.now(UTC)
+    count = 0
+    for row in rows:
+        if exclude_session_id is not None and row.id == exclude_session_id:
+            continue
+        row.revoked_at = now
+        count += 1
+    await session.flush()
+    return count
 
 
 async def create_organization(
@@ -129,6 +192,9 @@ async def create_organization(
 
 async def create_demo_session(
     session: AsyncSession,
+    *,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
 ) -> tuple[User, Organization, str]:
     """Создать изолированную демо-организацию, отдельного пользователя и сессию."""
     slug = await _unique_slug(session, new_token("demo-")[:16])
@@ -150,7 +216,7 @@ async def create_demo_session(
     session.add(Membership(org_id=org.id, user_id=user.id, role="owner"))
     await session.flush()
     user.active_org_id = org.id
-    token = await create_session(session, user.id)
+    token = await create_session(session, user.id, ip_address=ip_address, user_agent=user_agent)
     return user, org, token
 
 
@@ -161,10 +227,13 @@ async def register_email(
     password: str,
     name: str,
     org_name: str,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
 ) -> tuple[User, Organization, str] | None:
     email = email.strip().lower()
-    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(password) < 8:
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         return None
+    validate_password_strength(password, email=email)
     existing = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if existing is not None:
         return None
@@ -175,16 +244,25 @@ async def register_email(
     await session.flush()
     org = await create_organization(session, user, org_name)
     user.active_org_id = org.id
-    token = await create_session(session, user.id)
+    token = await create_session(session, user.id, ip_address=ip_address, user_agent=user_agent)
     return user, org, token
 
 
-async def login_email(session: AsyncSession, email: str, password: str) -> tuple[User, str] | None:
-    email = email.strip().lower()
-    user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
+async def authenticate_email(session: AsyncSession, email: str, password: str) -> User | None:
+    normalized = email.strip().lower()
+    user = (
+        await session.execute(select(User).where(User.email == normalized))
+    ).scalar_one_or_none()
     if user is None or not user.password_hash or not verify_password(password, user.password_hash):
         return None
     user.is_superadmin = user_is_superadmin(user)
+    return user
+
+
+async def login_email(session: AsyncSession, email: str, password: str) -> tuple[User, str] | None:
+    user = await authenticate_email(session, email, password)
+    if user is None:
+        return None
     token = await create_session(session, user.id)
     return user, token
 

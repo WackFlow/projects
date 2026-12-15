@@ -116,6 +116,8 @@ docker compose exec -T redis redis-cli --scan --pattern '*'
 
 Ожидается `RedisCache True` и ненулевой `DBSIZE` (ключи rate-limit/кеша). Для персистентности Redis включён AOF (`--appendonly yes`) и volume `redis_data`.
 
+Контекст LLM/PII хранится отдельно в эфемерном `redis_context` (без AOF/save и без volume, `CONTEXT_REDIS_URL=redis://redis_context:6379/0`, `CONTEXT_CACHE_TTL_SECONDS=1800`): при рестарте он теряется, что соответствует принципу минимизации данных. Проверка: `docker compose exec -T engine python -c "from app.cache.base import get_context_cache, RedisCache; print isinstance(get_context_cache(), RedisCache)"`.
+
 ## 6. Бэкап PostgreSQL
 
 Разовая резервная копия (файл создаётся на сервере, вне репозитория):

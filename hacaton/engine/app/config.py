@@ -103,6 +103,28 @@ class Settings(BaseSettings):
     default_max_chats: int = 100
     default_max_events_per_minute: int = 600
     default_max_webhooks: int = 20
+    secret_key_ring: str = ""
+    session_cookie_secure: bool = True
+    session_ttl_days: int = 30
+    login_max_attempts: int = 10
+    login_lockout_seconds: int = 900
+    context_cache_ttl_seconds: int = 1800
+    context_redis_url: str = ""
+    anonymous_check_per_ip_daily_limit: int = 200
+    anonymous_check_global_daily_limit: int = 5000
+    demo_per_ip_daily_limit: int = 5
+    demo_per_ip_minute_limit: int = 6
+    llm_allowed_local_endpoints: str = ""
+    require_superadmin_totp: bool = False
+    encrypt_sensitive_data: bool = False
+    api_key_default_expiry_days: int = 0
+
+    @property
+    def secret_key_ring_list(self) -> list[str]:
+        raw = [item.strip() for item in self.secret_key_ring.split(",") if item.strip()]
+        if raw:
+            return raw
+        return [self.secret_key] if self.secret_key else []
 
     @property
     def public_link_base(self) -> str:

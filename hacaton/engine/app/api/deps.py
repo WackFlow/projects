@@ -12,6 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.core.security import hash_token
+from app.core.session_security import (
+    MUTATING_METHODS,
+    extract_session_token,
+    validate_cookie_mutation,
+    validate_request_origin,
+)
 from app.db import get_db, set_tenant_context
 from app.models.entities import ApiKey, Organization, User
 from app.services.auth_service import get_user_by_session, is_superadmin_telegram, user_primary_org
@@ -33,14 +39,37 @@ def _api_key_has_scope(scopes: list[str] | None, required: str) -> bool:
 
 
 async def _lookup_api_key(session: AsyncSession, raw_key: str) -> ApiKey | None:
+    now = datetime.now(UTC)
     stmt = select(ApiKey).where(
         ApiKey.key_hash == hash_token(raw_key),
         ApiKey.revoked_at.is_(None),
     )
     row = (await session.execute(stmt)).scalar_one_or_none()
     if row is not None:
+        if row.expires_at is not None and row.expires_at <= now:
+            return None
         require_approved(await session.get(Organization, row.org_id))
     return row
+
+
+async def _enforce_api_key_request(request: Request, row: ApiKey) -> None:
+    from app.cache.base import get_cache
+
+    now = datetime.now(UTC)
+    limit = int(row.per_minute_limit or 0)
+    if limit <= 0:
+        limit = int(get_settings().rate_limit_api_key_per_minute)
+    if limit > 0:
+        bucket = now.strftime("%Y%m%d%H%M")
+        cache = get_cache()
+        count = await cache.incr(f"ratelimit:apikey:{row.id}:{bucket}", 120)
+        if count > limit:
+            raise HTTPException(
+                status_code=429,
+                detail="Слишком много запросов по API-ключу",
+                headers={"Retry-After": "60"},
+            )
+    row.last_used_at = now
 
 
 def require_approved(org: Organization | None) -> None:
@@ -49,6 +78,7 @@ def require_approved(org: Organization | None) -> None:
 
 
 async def optional_api_key(
+    request: Request,
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     session: AsyncSession = Depends(get_db),
 ) -> int | None:
@@ -64,13 +94,14 @@ async def optional_api_key(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав API-ключа"
         )
-    row.last_used_at = datetime.now(UTC)
+    await _enforce_api_key_request(request, row)
     await session.flush()
     await set_tenant_context(session, row.org_id)
     return row.org_id
 
 
 async def require_api_key(
+    request: Request,
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     session: AsyncSession = Depends(get_db),
 ) -> int:
@@ -88,7 +119,7 @@ async def require_api_key(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав API-ключа"
         )
-    row.last_used_at = datetime.now(UTC)
+    await _enforce_api_key_request(request, row)
     await session.flush()
     await set_tenant_context(session, row.org_id)
     return row.org_id
@@ -105,10 +136,13 @@ async def get_auth_context(
     request: Request,
     session: AsyncSession = Depends(get_db),
 ) -> AuthContext:
-    header = request.headers.get("Authorization", "")
-    if not header.lower().startswith("bearer "):
+    token, source = extract_session_token(request)
+    if not token or source is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Нужна авторизация")
-    token = header[7:].strip()
+    if source == "cookie":
+        validate_cookie_mutation(request)
+    elif request.method.upper() in MUTATING_METHODS:
+        validate_request_origin(request, required=False)
     user = await get_user_by_session(session, token)
     if user is None:
         raise HTTPException(
@@ -123,14 +157,13 @@ async def optional_auth_context(
     request: Request,
     session: AsyncSession = Depends(get_db),
 ) -> AuthContext | None:
-    header = request.headers.get("Authorization")
-    if not header:
+    token, source = extract_session_token(request)
+    if not token or source is None:
         return None
-    if not header.lower().startswith("bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Сессия недействительна"
-        )
-    token = header[7:].strip()
+    if source == "cookie":
+        validate_cookie_mutation(request)
+    elif request.method.upper() in MUTATING_METHODS:
+        validate_request_origin(request, required=False)
     user = await get_user_by_session(session, token)
     if user is None:
         raise HTTPException(

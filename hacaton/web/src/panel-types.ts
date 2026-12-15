@@ -18,6 +18,7 @@ export interface MeData {
     username?: string | null;
     telegram_verified?: boolean;
     is_superadmin?: boolean;
+    totp_enabled?: boolean;
   };
   org: OrgInfo | null;
   role: string;

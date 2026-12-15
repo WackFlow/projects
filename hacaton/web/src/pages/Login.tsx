@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ApiError,
-  getToken,
+  api,
   loginDemo,
   loginEmail,
   loginMagic,
@@ -26,6 +26,7 @@ export function Login() {
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [totpCode, setTotpCode] = useState("");
   const [name, setName] = useState("");
   const [orgName, setOrgName] = useState("");
   const [emailError, setEmailError] = useState("");
@@ -82,7 +83,15 @@ export function Login() {
 
   useEffect(() => {
     if (searchParams.get("token")) return;
-    if (getToken()) navigate("/app/overview", { replace: true });
+    let cancelled = false;
+    api("/api/panel/me", { skipAuth: true })
+      .then(() => {
+        if (!cancelled) navigate("/app/overview", { replace: true });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, [searchParams, navigate]);
 
   async function onEmailSubmit(event: FormEvent) {
@@ -92,7 +101,7 @@ export function Login() {
     try {
       const response =
         mode === "login"
-          ? await loginEmail(email, password)
+          ? await loginEmail(email, password, totpCode.trim() || undefined)
           : await registerEmail({
               email,
               password,
@@ -225,18 +234,37 @@ export function Login() {
             </div>
             <div className="form-row">
               <label className="field-label" htmlFor="login-password">
-                Пароль (не короче 8 символов)
+                Пароль (не короче 10 символов)
               </label>
               <input
                 id="login-password"
                 type="password"
                 required
-                minLength={8}
+                minLength={10}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
                 autoComplete={mode === "login" ? "current-password" : "new-password"}
               />
             </div>
+            {mode === "login" && (
+              <div className="form-row">
+                <label className="field-label" htmlFor="login-totp">
+                  Код 2FA (если включён)
+                </label>
+                <input
+                  id="login-totp"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={totpCode}
+                  onChange={(event) =>
+                    setTotpCode(event.target.value.replace(/\D/g, "").slice(0, 6))
+                  }
+                  autoComplete="one-time-code"
+                  placeholder="000000"
+                />
+              </div>
+            )}
 
             {mode === "register" && (
               <>

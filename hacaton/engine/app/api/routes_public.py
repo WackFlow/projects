@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -169,16 +170,38 @@ async def api_check(
     session: AsyncSession = Depends(get_db),
 ) -> CheckResponse:
     settings = get_settings()
-    limit = (
-        settings.rate_limit_api_key_per_minute
-        if org_id is not None
-        else settings.rate_limit_anonymous_per_minute
-    )
-    raw_key = request.headers.get("X-API-Key")
-    identity = f"key:{hash_token(raw_key)}" if org_id is not None and raw_key else None
-    await rate_limit(request, limit, identity=identity)
     cache = get_cache()
     response: CheckResponse
+    if org_id is not None:
+        raw_key = request.headers.get("X-API-Key")
+        identity = f"key:{hash_token(raw_key)}" if raw_key else None
+        _ = identity
+    else:
+        await rate_limit(request, settings.rate_limit_anonymous_per_minute)
+        from app.core.auth_policy import client_metadata
+
+        client_ip = client_metadata(request)[0] or "unknown"
+        day = datetime.now(UTC).strftime("%Y-%m-%d")
+        per_ip = int(settings.anonymous_check_per_ip_daily_limit or 0)
+        global_limit = int(settings.anonymous_check_global_daily_limit or 0)
+        if per_ip > 0:
+            ip_count = await cache.incr(f"anon:check:ip:{client_ip}:{day}", 90000)
+            if ip_count > per_ip:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Дневной лимит анонимных проверок с этого IP исчерпан",
+                    headers={"Retry-After": "3600"},
+                )
+        if global_limit > 0:
+            global_count = await cache.incr(f"anon:check:global:{day}", 90000)
+            if global_count > global_limit:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Общий дневной лимит анонимных проверок исчерпан",
+                    headers={"Retry-After": "3600"},
+                )
+        # Анонимные проверки — строго детерминированные, без вызовов LLM.
+        payload = payload.model_copy(update={"use_llm": False})
     if org_id is not None:
         # Переопределения берём только из чата, принадлежащего организации ключа.
         chat_override = None

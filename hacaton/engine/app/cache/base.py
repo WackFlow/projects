@@ -256,6 +256,7 @@ class RedisCache:
 
 
 _cache: Cache | None = None
+_context_cache: Cache | None = None
 
 
 def get_cache() -> Cache:
@@ -269,3 +270,19 @@ def get_cache() -> Cache:
 def set_cache(cache: Cache | None) -> None:
     global _cache
     _cache = cache
+
+
+def get_context_cache() -> Cache:
+    """Эфемерный кеш контекста (отдельный Redis без AOF/save или MemoryCache)."""
+    global _context_cache
+    if _context_cache is None:
+        settings = get_settings()
+        _context_cache = (
+            RedisCache(settings.context_redis_url) if settings.context_redis_url else MemoryCache()
+        )
+    return _context_cache
+
+
+def set_context_cache(cache: Cache | None) -> None:
+    global _context_cache
+    _context_cache = cache

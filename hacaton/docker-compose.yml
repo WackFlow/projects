@@ -41,6 +41,19 @@ services:
       - backend
     logging: *default-logging
 
+  redis_context:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - backend
+    logging: *default-logging
+
   migrate:
     build:
       context: .
@@ -72,6 +85,8 @@ services:
       ENGINE_PORT: 8000
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-chat_shield}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      CONTEXT_REDIS_URL: ${CONTEXT_REDIS_URL:-redis://redis_context:6379/0}
+      SECRET_KEY_RING: ${SECRET_KEY_RING:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://easycontur.cloud-ip.cc}
       PUBLIC_URL: ${PUBLIC_BASE_URL:-https://easycontur.cloud-ip.cc}
       CORS_ORIGINS: ${CORS_ORIGINS:-https://easycontur.cloud-ip.cc}
@@ -84,6 +99,8 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      redis_context:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully

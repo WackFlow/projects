@@ -1,7 +1,17 @@
 import type { FormEvent } from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ApiError, submitTelegramCode } from "../api";
+import {
+  ApiError,
+  type AuthSessionItem,
+  disableTotp,
+  enableTotp,
+  fetchAuthSessions,
+  revokeAllAuthSessions,
+  revokeAuthSession,
+  setupTotp,
+  submitTelegramCode,
+} from "../api";
 import { AccessTab } from "../components/panel/AccessTab";
 import { formatSeconds, useTelegramDeeplink } from "../hooks/useTelegramDeeplink";
 import { useConsole } from "../layouts/ConsoleLayout";
@@ -15,6 +25,82 @@ export function Settings() {
   const [codeLoading, setCodeLoading] = useState(false);
   const [linkError, setLinkError] = useState("");
   const [linkSuccess, setLinkSuccess] = useState("");
+  const [sessions, setSessions] = useState<AuthSessionItem[]>([]);
+  const [sessionsError, setSessionsError] = useState("");
+  const [totpSecret, setTotpSecret] = useState("");
+  const [totpUri, setTotpUri] = useState("");
+  const [totpCode, setTotpCode] = useState("");
+  const [totpMessage, setTotpMessage] = useState("");
+  const totpEnabled = Boolean(me.user.totp_enabled);
+
+  async function reloadSessions() {
+    try {
+      setSessions(await fetchAuthSessions());
+      setSessionsError("");
+    } catch (err) {
+      setSessionsError(err instanceof Error ? err.message : "Не удалось загрузить сессии");
+    }
+  }
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: initial sessions load once on mount
+  useEffect(() => {
+    void reloadSessions();
+  }, []);
+
+  async function onRevokeSession(sessionId: number) {
+    try {
+      await revokeAuthSession(sessionId);
+      await reloadSessions();
+    } catch (err) {
+      setSessionsError(err instanceof Error ? err.message : "Не удалось отозвать сессию");
+    }
+  }
+
+  async function onRevokeAll() {
+    try {
+      await revokeAllAuthSessions();
+      await reloadSessions();
+    } catch (err) {
+      setSessionsError(err instanceof Error ? err.message : "Не удалось отозвать сессии");
+    }
+  }
+
+  async function onTotpSetup() {
+    setTotpMessage("");
+    try {
+      const data = await setupTotp();
+      setTotpSecret(data.secret);
+      setTotpUri(data.otpauth_uri);
+    } catch (err) {
+      setTotpMessage(err instanceof Error ? err.message : "Не удалось настроить 2FA");
+    }
+  }
+
+  async function onTotpEnable() {
+    setTotpMessage("");
+    try {
+      await enableTotp(totpCode);
+      setTotpMessage("2FA включена");
+      setTotpCode("");
+      setTotpSecret("");
+      setTotpUri("");
+      await reloadMe();
+    } catch (err) {
+      setTotpMessage(err instanceof Error ? err.message : "Неверный код 2FA");
+    }
+  }
+
+  async function onTotpDisable() {
+    setTotpMessage("");
+    try {
+      await disableTotp(totpCode);
+      setTotpMessage("2FA отключена");
+      setTotpCode("");
+      await reloadMe();
+    } catch (err) {
+      setTotpMessage(err instanceof Error ? err.message : "Неверный код 2FA");
+    }
+  }
 
   const linkDeeplink = useTelegramDeeplink({
     purpose: "link",
@@ -261,6 +347,99 @@ export function Settings() {
           )}
           {linkSuccess && <div className="success-text">{linkSuccess}</div>}
           {linkError && <div className="error-text">{linkError}</div>}
+        </div>
+      </div>
+
+      <div className="profile-grid mt-20">
+        <div className="profile-card">
+          <h2>Сессии и безопасность</h2>
+          <p className="muted" style={{ fontSize: 13 }}>
+            2FA (TOTP): {totpEnabled ? "включена" : "выключена"}. Cookie сессии HttpOnly + CSRF.
+          </p>
+          {!totpEnabled && !totpSecret && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              onClick={() => void onTotpSetup()}
+            >
+              Настроить 2FA
+            </button>
+          )}
+          {totpSecret && (
+            <div className="deeplink-box">
+              <p>Добавьте секрет в TOTP-приложение:</p>
+              <p className="mono">{totpSecret}</p>
+              <p className="mono" style={{ wordBreak: "break-all", fontSize: 12 }}>
+                {totpUri}
+              </p>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={totpCode}
+                onChange={(event) => setTotpCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                placeholder="000000"
+              />
+              <button
+                type="button"
+                className="btn btn-primary btn-small"
+                onClick={() => void onTotpEnable()}
+              >
+                Включить 2FA
+              </button>
+            </div>
+          )}
+          {totpEnabled && (
+            <div className="inline-actions">
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={totpCode}
+                onChange={(event) => setTotpCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                placeholder="000000"
+              />
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                onClick={() => void onTotpDisable()}
+              >
+                Отключить 2FA
+              </button>
+            </div>
+          )}
+          {totpMessage && <div className="muted">{totpMessage}</div>}
+
+          <h3>Активные сессии</h3>
+          {sessionsError && <div className="error-text">{sessionsError}</div>}
+          <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+            {sessions.map((item) => (
+              <li key={item.id} style={{ marginBottom: 10 }}>
+                <div className="mono" style={{ fontSize: 12 }}>
+                  #{item.id} · {item.ip_address || "unknown"}
+                </div>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  {item.user_agent || "—"} {item.current ? "· текущая" : ""}
+                </div>
+                {!item.revoked && !item.current && (
+                  <button
+                    type="button"
+                    className="btn btn-quiet btn-small"
+                    onClick={() => void onRevokeSession(item.id)}
+                  >
+                    Отозвать
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="btn btn-ghost btn-small"
+            onClick={() => void onRevokeAll()}
+          >
+            Отозвать остальные сессии
+          </button>
         </div>
       </div>
 

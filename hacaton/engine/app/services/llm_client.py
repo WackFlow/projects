@@ -16,8 +16,9 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.cache.base import Cache
 from app.core.circuit_breaker import get_circuit_breaker
+from app.core.llm_security import validate_llm_base_url
 from app.pipeline.base import Category
-from app.pipeline.links import UnsafeUrlError, assert_safe_outbound_url
+from app.pipeline.links import UnsafeUrlError
 from app.pipeline.normalize import mask_pii, normalize_text
 from app.services.settings import LLMConfig
 
@@ -93,7 +94,9 @@ def _cache_key(
     policy_version: int | None,
     context: list[str],
 ) -> str:
-    normalized_context = [normalize_text(line) for line in context if isinstance(line, str)]
+    normalized_context = [
+        mask_pii(normalize_text(line)) for line in context if isinstance(line, str)
+    ]
     raw = json.dumps(
         {
             "org_id": org_id,
@@ -219,8 +222,8 @@ async def judge_message_detailed(
 
     url = config.base_url.rstrip("/") + "/chat/completions"
     try:
-        assert_safe_outbound_url(config.base_url, resolve_dns=False)
-        assert_safe_outbound_url(url, resolve_dns=False)
+        validate_llm_base_url(config.base_url, resolve_dns=True)
+        validate_llm_base_url(url, resolve_dns=True)
     except UnsafeUrlError as exc:
         return JudgeAttempt(status="unsafe_url", error=str(exc), latency_ms=elapsed())
 
@@ -249,12 +252,20 @@ async def judge_message_detailed(
         "response_format": {"type": "json_object"},
     }
     try:
-        async with httpx.AsyncClient(timeout=config.timeout_seconds) as client:
+        async with httpx.AsyncClient(
+            timeout=config.timeout_seconds, follow_redirects=False
+        ) as client:
             response = await client.post(
                 url,
                 headers={"Authorization": f"Bearer {config.api_key}"},
                 json=payload,
             )
+            if int(getattr(response, "status_code", 200) or 0) >= 300:
+                raise httpx.HTTPStatusError(
+                    f"redirect/status {response.status_code}",
+                    request=httpx.Request("POST", url),
+                    response=response,
+                )
             response.raise_for_status()
             data = response.json()
     except httpx.TimeoutException:

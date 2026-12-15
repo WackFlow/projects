@@ -2,10 +2,10 @@
 
 ## CURRENT_STATE
 
-- Current phase: 3, starting security and privacy. Phase 2 complete and verified: PostgreSQL monthly partitions for incidents/action_executions/audit_log/webhook_deliveries/audience_events with conversion/backfill/rollback, composite/partial/BRIN EXPLAIN indexes, DB_SLOW_QUERY_MS logging, cursor pagination with legacy offsets, org chat/event-rate/webhook quotas, advisory-locked maintenance scheduler + scripts/db_maintenance.py, advisory-locked migration runner + separate Compose migrate service, and transaction-local tenant context in DB sessions.
-- Last green commit: Phase 2 checkpoint commit (see `git log -n 1 --oneline`), full synchronous `verify.ps1` exit 0 (engine 286 passed/1 skipped, vertical slice 34 passed, bots 137 passed, moderator 24 passed, web build + Space build, smoke, secret scan); Alembic `base -> head -> base -> head` cycle verified on disposable DB.
-- Current Alembic source head: `0011_db_scale`; committed head `0011_db_scale`.
-- Remaining: Phase 3-8 unchecked items below.
+- Current phase: 4, starting LLM economics. Phase 3 complete and verified: Caddy CSP/Permissions-Policy, HttpOnly/Secure/SameSite=Lax cookie sessions with Origin/Referer + double-submit CSRF, SHA-256-only sessions with IP/UA/sliding TTL/list/single+all revoke, password blocklist+complexity, login IP/account throttles, optional owner/superadmin TOTP, legacy Telegram widget disabled (410), MultiFernet keyring + scripts/rotate_secrets.py, custom LLM URL SSRF (scheme/DNS/CIDR/no-redirect/env-only local allowlist), anonymous check deterministic + daily caps, demo IP caps, API key scopes/expiry/per-key limits/rotation/revocation audit, masked ephemeral context cache TTL 1800 + separate volatile redis_context, optional Fernet encryption for incident/audit excerpts, DSR export/purge endpoints + scripts/dsr_tool.py, cross-tenant authorization matrix.
+- Last green commit: Phase 3 checkpoint commit (see `git log -n 1 --oneline`), full synchronous `verify.ps1` exit 0 (engine 299 passed/1 skipped, vertical slice 34 passed, bots 137 passed, moderator 24 passed, web build + Space build, smoke, secret scan); Alembic `base -> head -> base -> head` cycle verified on disposable DB.
+- Current Alembic source head: `0012_security_phase3`; committed head `0012_security_phase3`.
+- Remaining: Phase 4-8 unchecked items below.
 - On resumption: read this file and `git log -n 5 --oneline` first. Continue at the first unchecked item. Update after each sub-deliverable and before each commit. Do not advance without a synchronous, full `verify.ps1` exit 0 and the named phase commit. Exercise every migration both ways on a disposable DB. Never inspect `.env` or credentials, spend on live providers, or deploy remotely.
 - Preserve approval/onboarding, Playground, Demo, all three Telegram bots, VK, networks/gban, signed webhooks, BYOK analytics, and the Space build.
 
@@ -39,20 +39,20 @@
 
 ## Phase 3: security and privacy
 
-- [ ] 3.1 Caddy nosniff, DENY, strict-origin-when-cross-origin, Permissions-Policy and SPA/Space-compatible CSP.
-- [ ] 3.1 Mutating panel Origin/Referer and double-submit CSRF validation; HttpOnly/Secure/SameSite=Lax session cookies.
-- [ ] 3.1 SHA-256-only sessions, TTL/sliding expiry, IP/UA session list and single/all revoke API/UI.
-- [ ] 3.1 Password complexity/common breached-password blocklist, IP/account throttles and optional owner/superadmin TOTP.
-- [ ] 3.1 Disable legacy Telegram Login Widget; assert 404/410.
-- [ ] 3.2 MultiFernet comma-separated keyring, primary encrypt/any decrypt, `scripts/rotate_secrets.py`.
-- [ ] 3.2 Custom LLM URL SSRF protection: DNS/CIDRs, schemes, no redirects, explicit env-only local endpoint exceptions.
-- [ ] 3.2 Anonymous check/Playground deterministic-only; per-IP and global daily caps.
-- [ ] 3.2 API key scopes, expiry, last use, per-key limits, rotation and revocation audit.
-- [ ] 3.2 IP caps on demo creation/requests and demo TTL cleanup.
-- [ ] 3.3 Context limited to masked text/structural hashes, configurable `CONTEXT_CACHE_TTL_SECONDS=1800`.
-- [ ] 3.3 Volatile no-save context cache separate from persistent Redis in Compose and DEPLOY.
-- [ ] 3.3 Optional Fernet encryption for sensitive incident/audit excerpts.
-- [ ] 3.3 Authorized platform-user/org DSR export/purge endpoints and `scripts/dsr_tool.py`.
+- [x] 3.1 Caddy nosniff, DENY, strict-origin-when-cross-origin, Permissions-Policy and SPA/Space-compatible CSP.
+- [x] 3.1 Mutating panel Origin/Referer and double-submit CSRF validation; HttpOnly/Secure/SameSite=Lax session cookies.
+- [x] 3.1 SHA-256-only sessions, TTL/sliding expiry, IP/UA session list and single/all revoke API/UI.
+- [x] 3.1 Password complexity/common breached-password blocklist, IP/account throttles and optional owner/superadmin TOTP.
+- [x] 3.1 Disable legacy Telegram Login Widget; assert 404/410.
+- [x] 3.2 MultiFernet comma-separated keyring, primary encrypt/any decrypt, `scripts/rotate_secrets.py`.
+- [x] 3.2 Custom LLM URL SSRF protection: DNS/CIDRs, schemes, no redirects, explicit env-only local endpoint exceptions.
+- [x] 3.2 Anonymous check/Playground deterministic-only; per-IP and global daily caps.
+- [x] 3.2 API key scopes, expiry, last use, per-key limits, rotation and revocation audit.
+- [x] 3.2 IP caps on demo creation/requests and demo TTL cleanup.
+- [x] 3.3 Context limited to masked text/structural hashes, configurable `CONTEXT_CACHE_TTL_SECONDS=1800`.
+- [x] 3.3 Volatile no-save context cache separate from persistent Redis in Compose and DEPLOY.
+- [x] 3.3 Optional Fernet encryption for sensitive incident/audit excerpts.
+- [x] 3.3 Authorized platform-user/org DSR export/purge endpoints and `scripts/dsr_tool.py`.
 - [ ] Checkpoint: `tests/test_security_hardening.py` covers headers, CSRF/Origin, hashed/revoked sessions, brute force, 2FA, disabled widget, rotation, SSRF, anonymous guard, masked TTL, purge and cross-tenant org/chat/incident/webhook/policy/key authorization matrix.
 - [ ] Rebuild web and dist-space, update tracker, full synchronous verification; commit `security: panel CSRF/CSP/hashed sessions/2FA, MultiFernet, SSRF/IDOR guards, and 152-FZ minimization`.
 

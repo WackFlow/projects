@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import secrets
@@ -27,9 +28,22 @@ from app.api.deps import (
 from app.api.routes_public import run_policy_check
 from app.cache.base import get_cache
 from app.config import get_settings
+from app.core.auth_policy import (
+    PasswordPolicyError,
+    client_metadata,
+    generate_totp_secret,
+    totp_matched_counter,
+    totp_provisioning_uri,
+)
 from app.core.events import CheckRequest, CheckResponse
+from app.core.llm_security import validate_llm_base_url
 from app.core.pagination import CursorError, decode_cursor_int, encode_cursor
-from app.core.security import encrypt_secret, hash_token
+from app.core.security import decrypt_secret, encrypt_secret, hash_token
+from app.core.session_security import (
+    clear_auth_cookies,
+    extract_session_token,
+    issue_auth_cookies,
+)
 from app.db import get_db
 from app.models.entities import (
     DEFAULT_FACE_CONTROL,
@@ -38,6 +52,7 @@ from app.models.entities import (
     ApiKey,
     AudienceEvent,
     AuditLog,
+    AuthSession,
     AuthToken,
     BlacklistEntry,
     Chat,
@@ -55,6 +70,7 @@ from app.models.entities import (
     Webhook,
     WebhookDelivery,
 )
+from app.pipeline.links import UnsafeUrlError
 from app.services import analytics_service
 from app.services.action_outbox import outbox_summary
 from app.services.analytics_service import (
@@ -73,19 +89,20 @@ from app.services.audience_service import (
     rollback_preview,
 )
 from app.services.auth_service import (
+    authenticate_email,
     consume_token,
     create_demo_session,
     create_organization,
     create_session,
     decide_organization,
-    ensure_telegram_user,
+    get_session_by_token,
     issue_token,
-    login_email,
     panel_magic_link,
     register_email,
+    revoke_all_user_sessions,
+    revoke_session_row,
     user_is_superadmin,
     user_primary_org,
-    verify_telegram_login,
 )
 from app.services.chat_validation import (
     validate_content_filters as _validate_content_filters,
@@ -95,6 +112,12 @@ from app.services.chat_validation import (
 )
 from app.services.chat_validation import (
     validate_join_requests as _validate_join_requests,
+)
+from app.services.dsr_service import (
+    export_org_data,
+    export_platform_user_data,
+    purge_org_data,
+    purge_platform_user_data,
 )
 from app.services.event_service import (
     ensure_settings,
@@ -113,7 +136,13 @@ from app.services.settings import (
     get_setting,
     set_setting,
 )
-from app.services.stats import audit, delete_incident_records, dispatch_webhooks
+from app.services.stats import (
+    audit,
+    delete_incident_records,
+    dispatch_webhooks,
+    reveal_audit_details,
+    reveal_sensitive_text,
+)
 from app.services.support_service import (
     TICKET_STATUSES,
     normalize_ticket_status,
@@ -147,6 +176,7 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
+    totp_code: str | None = None
 
 
 class MagicRequest(BaseModel):
@@ -157,68 +187,201 @@ class TelegramLoginRequest(BaseModel):
     data: dict[str, Any]
 
 
+def _login_fail_keys(request: Request, email: str) -> tuple[str, str]:
+    ip = client_metadata(request)[0] or "unknown"
+    email_hash = hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()[:24]
+    return f"login:fail:ip:{ip}", f"login:fail:acct:{email_hash}"
+
+
+async def _login_throttled(cache: Any, keys: tuple[str, str]) -> bool:
+    limit = max(1, int(get_settings().login_max_attempts))
+    for key in keys:
+        try:
+            attempts = int(await cache.get(key) or 0)
+        except (TypeError, ValueError):
+            attempts = 0
+        if attempts >= limit:
+            return True
+    return False
+
+
+async def _record_login_failure(cache: Any, keys: tuple[str, str]) -> None:
+    window = max(60, int(get_settings().login_lockout_seconds))
+    for key in keys:
+        await cache.incr(key, window)
+
+
+async def _complete_login_response(
+    response: Response,
+    token: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    csrf_token = issue_auth_cookies(response, token)
+    return {**payload, "token": token, "csrf_token": csrf_token}
+
+
 @router.post("/auth/register")
 async def auth_register(
-    payload: RegisterRequest, session: AsyncSession = Depends(get_db)
+    payload: RegisterRequest,
+    request: Request,
+    response: Response,
+    session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    result = await register_email(
-        session,
-        email=payload.email,
-        password=payload.password,
-        name=payload.name,
-        org_name=payload.org_name.strip() or f"Организация {payload.name or payload.email}"[:100],
-    )
+    ip_address, user_agent = client_metadata(request)
+    try:
+        result = await register_email(
+            session,
+            email=payload.email,
+            password=payload.password,
+            name=payload.name,
+            org_name=payload.org_name.strip()
+            or f"Организация {payload.name or payload.email}"[:100],
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+    except PasswordPolicyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if result is None:
         raise HTTPException(status_code=400, detail="Некорректные данные или email уже занят")
     user, org, token = result
     await audit(session, org_id=org.id, actor_user_id=user.id, action="auth.register")
     await session.commit()
-    return {
-        "token": token,
-        "user": {"id": user.id, "email": user.email, "name": user.name},
-        "org": {
-            "id": org.id,
-            "name": org.name,
-            "slug": org.slug,
-            "status": org.status,
-            "is_demo": bool(org.is_demo),
+    return await _complete_login_response(
+        response,
+        token,
+        {
+            "user": {"id": user.id, "email": user.email, "name": user.name},
+            "org": {
+                "id": org.id,
+                "name": org.name,
+                "slug": org.slug,
+                "status": org.status,
+                "is_demo": bool(org.is_demo),
+            },
         },
-    }
+    )
 
 
 @router.post("/auth/demo")
-async def auth_demo(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    user, org, token = await create_demo_session(session)
+async def auth_demo(
+    request: Request,
+    response: Response,
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    settings = get_settings()
+    cache = get_cache()
+    ip_address, user_agent = client_metadata(request)
+    client_ip = ip_address or "unknown"
+    day = datetime.now(UTC).strftime("%Y-%m-%d")
+    minute = datetime.now(UTC).strftime("%Y%m%d%H%M")
+    daily_limit = int(settings.demo_per_ip_daily_limit or 0)
+    minute_limit = int(settings.demo_per_ip_minute_limit or 0)
+    if daily_limit > 0:
+        daily_count = await cache.incr(f"demo:create:ip:{client_ip}:{day}", 90000)
+        if daily_count > daily_limit:
+            raise HTTPException(
+                status_code=429,
+                detail="Лимит создания демо-организаций с этого IP на сегодня исчерпан",
+                headers={"Retry-After": "3600"},
+            )
+    if minute_limit > 0:
+        minute_count = await cache.incr(f"demo:create:ip:{client_ip}:{minute}", 120)
+        if minute_count > minute_limit:
+            raise HTTPException(
+                status_code=429,
+                detail="Слишком частое создание демо-организаций",
+                headers={"Retry-After": "60"},
+            )
+    user, org, token = await create_demo_session(
+        session, ip_address=ip_address, user_agent=user_agent
+    )
     await audit(session, org_id=org.id, actor_user_id=user.id, action="auth.demo")
     await session.commit()
-    return {
-        "token": token,
-        "user": {"id": user.id, "name": user.name, "email": None},
-        "org": {
-            "id": org.id,
-            "name": org.name,
-            "slug": org.slug,
-            "status": org.status,
-            "is_demo": True,
+    return await _complete_login_response(
+        response,
+        token,
+        {
+            "user": {"id": user.id, "name": user.name, "email": None},
+            "org": {
+                "id": org.id,
+                "name": org.name,
+                "slug": org.slug,
+                "status": org.status,
+                "is_demo": True,
+            },
         },
-    }
+    )
 
 
 @router.post("/auth/login")
 async def auth_login(
-    payload: LoginRequest, session: AsyncSession = Depends(get_db)
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    result = await login_email(session, payload.email, payload.password)
-    if result is None:
+    cache = get_cache()
+    fail_keys = _login_fail_keys(request, payload.email)
+    if await _login_throttled(cache, fail_keys):
+        raise HTTPException(
+            status_code=429,
+            detail="Слишком много попыток входа, попробуйте позже",
+            headers={"Retry-After": str(max(60, int(get_settings().login_lockout_seconds)))},
+        )
+    user = await authenticate_email(session, payload.email, payload.password)
+    if user is None:
+        await _record_login_failure(cache, fail_keys)
         raise HTTPException(status_code=401, detail="Неверный email или пароль")
-    user, token = result
+    if (
+        bool(get_settings().require_superadmin_totp)
+        and user_is_superadmin(user)
+        and not bool(user.totp_enabled)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Суперадмину необходимо включить двухфакторную аутентификацию",
+        )
+    if bool(user.totp_enabled):
+        code = (payload.totp_code or "").strip()
+        secret = decrypt_secret(user.totp_secret_enc or "")
+        matched_counter = totp_matched_counter(secret, code) if code else None
+        if matched_counter is None:
+            await _record_login_failure(cache, fail_keys)
+            raise HTTPException(
+                status_code=401,
+                detail="Требуется корректный код двухфакторной аутентификации",
+                headers={"X-2FA-Required": "totp"},
+            )
+        if user.totp_last_used_at is not None:
+            last_counter = int(user.totp_last_used_at.timestamp() // 30)
+            if matched_counter <= last_counter:
+                await _record_login_failure(cache, fail_keys)
+                raise HTTPException(status_code=401, detail="Код 2FA уже использован")
+        user.totp_last_used_at = datetime.fromtimestamp(matched_counter * 30 + 1, UTC)
+    ip_address, user_agent = client_metadata(request)
+    token = await create_session(session, user.id, ip_address=ip_address, user_agent=user_agent)
+    await cache.delete(fail_keys[1])
+    await audit(
+        session,
+        org_id=user.active_org_id,
+        actor_user_id=user.id,
+        action="auth.login",
+        details={"two_factor": bool(user.totp_enabled)},
+    )
     await session.commit()
-    return {"token": token, "user": {"id": user.id, "email": user.email, "name": user.name}}
+    return await _complete_login_response(
+        response,
+        token,
+        {"user": {"id": user.id, "email": user.email, "name": user.name}},
+    )
 
 
 @router.post("/auth/magic")
 async def auth_magic(
-    payload: MagicRequest, session: AsyncSession = Depends(get_db)
+    payload: MagicRequest,
+    request: Request,
+    response: Response,
+    session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     row = await consume_token(session, payload.token, "magic_login")
     if row is None or row.user_id is None:
@@ -226,47 +389,30 @@ async def auth_magic(
     user = await session.get(User, row.user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="Пользователь не найден")
-    token = await create_session(session, user.id)
+    ip_address, user_agent = client_metadata(request)
+    token = await create_session(session, user.id, ip_address=ip_address, user_agent=user_agent)
     await session.commit()
-    return {
-        "token": token,
-        "user": {
-            "id": user.id,
-            "name": user.name,
-            "email": user.email,
-            "telegram_id": user.telegram_id,
+    return await _complete_login_response(
+        response,
+        token,
+        {
+            "user": {
+                "id": user.id,
+                "name": user.name,
+                "email": user.email,
+                "telegram_id": user.telegram_id,
+            },
         },
-    }
+    )
 
 
 @router.post("/auth/telegram")
-async def auth_telegram(
-    payload: TelegramLoginRequest, session: AsyncSession = Depends(get_db)
-) -> dict[str, Any]:
-    settings = get_settings()
-    if not verify_telegram_login(payload.data, settings.telegram_config_bot_token):
-        raise HTTPException(status_code=401, detail="Подпись Telegram Login неверна")
-    tg_id = int(payload.data["id"])
-    user, org, _ = await ensure_telegram_user(
-        session,
-        telegram_id=tg_id,
-        username=payload.data.get("username"),
-        name=" ".join(
-            part for part in [payload.data.get("first_name"), payload.data.get("last_name")] if part
-        )
-        or None,
+async def auth_telegram(payload: TelegramLoginRequest) -> dict[str, Any]:
+    _ = payload
+    raise HTTPException(
+        status_code=410,
+        detail="Legacy Telegram Login Widget отключён; используйте Telegram deep-link",
     )
-    if org is None:
-        org, _role = await user_primary_org(session, user)
-    token = await create_session(session, user.id)
-    await session.commit()
-    return {
-        "token": token,
-        "user": {"id": user.id, "name": user.name, "telegram_id": user.telegram_id},
-        "org": (
-            {"id": org.id, "name": org.name, "status": org.status} if org is not None else None
-        ),
-    }
 
 
 class TelegramDeeplinkStartRequest(BaseModel):
@@ -279,6 +425,7 @@ class TelegramDeeplinkStatusRequest(BaseModel):
 
 class TelegramCodeVerifyRequest(BaseModel):
     code: str
+    totp_code: str | None = None
 
 
 @router.post("/auth/telegram/deeplink/start")
@@ -324,12 +471,13 @@ async def auth_telegram_deeplink_status(
 @router.post("/auth/telegram/code")
 async def auth_telegram_code(
     request: Request,
+    response: Response,
     payload: TelegramCodeVerifyRequest,
     ctx: AuthContext | None = Depends(optional_auth_context),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cache = get_cache()
-    client = request.client.host if request.client and request.client.host else "unknown"
+    client = client_metadata(request)[0] or "unknown"
     fail_key = f"tgcode:fail:{client}"
     attempts_raw = await cache.get(fail_key)
     try:
@@ -351,6 +499,23 @@ async def auth_telegram_code(
     await cache.delete(fail_key)
     if result["mode"] == "login":
         org = result.get("org") or {}
+        user = await session.get(User, result["user"]["id"])
+        if user is not None and bool(user.totp_enabled):
+            code = (payload.totp_code or "").strip()
+            secret = decrypt_secret(user.totp_secret_enc or "")
+            matched_counter = totp_matched_counter(secret, code) if code else None
+            if matched_counter is None:
+                await cache.incr(fail_key, 600)
+                raise HTTPException(
+                    status_code=401,
+                    detail="Требуется корректный код двухфакторной аутентификации",
+                    headers={"X-2FA-Required": "totp"},
+                )
+            if user.totp_last_used_at is not None and matched_counter <= int(
+                user.totp_last_used_at.timestamp() // 30
+            ):
+                raise HTTPException(status_code=401, detail="Код 2FA уже использован")
+            user.totp_last_used_at = datetime.fromtimestamp(matched_counter * 30 + 1, UTC)
         await audit(
             session,
             org_id=org.get("id"),
@@ -359,7 +524,12 @@ async def auth_telegram_code(
             details={"mode": "login"},
         )
         await session.commit()
-        return {"token": result["token"], "user": result["user"], "org": result["org"]}
+        token = str(result["token"])
+        return await _complete_login_response(
+            response,
+            token,
+            {"user": result["user"], "org": result["org"]},
+        )
     await audit(
         session,
         org_id=ctx.org.id if ctx is not None and ctx.org is not None else None,
@@ -389,6 +559,189 @@ async def auth_panel_link(
         "panel_link": panel_magic_link(get_settings().public_link_base, token),
         "expires_in": 300,
     }
+
+
+@router.post("/auth/logout")
+async def auth_logout(
+    request: Request,
+    response: Response,
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    token, _source = extract_session_token(request)
+    if token:
+        row = await get_session_by_token(session, token)
+        if row is not None and row.user_id == ctx.user.id:
+            await revoke_session_row(session, row)
+            await audit(
+                session,
+                org_id=ctx.org.id if ctx.org else None,
+                actor_user_id=ctx.user.id,
+                action="auth.logout",
+                details={"session_id": row.id},
+            )
+            await session.commit()
+    clear_auth_cookies(response)
+    return {"ok": True}
+
+
+@router.get("/auth/sessions")
+async def list_auth_sessions(
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    token, _source = extract_session_token(request)
+    current = await get_session_by_token(session, token) if token else None
+    rows = list(
+        (
+            await session.execute(
+                select(AuthSession)
+                .where(AuthSession.user_id == ctx.user.id)
+                .order_by(AuthSession.id.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "ip_address": row.ip_address,
+                "user_agent": row.user_agent,
+                "created_at": row.created_at.isoformat(),
+                "last_seen_at": row.last_seen_at.isoformat() if row.last_seen_at else None,
+                "expires_at": row.expires_at.isoformat(),
+                "revoked": row.revoked_at is not None,
+                "current": bool(current is not None and row.id == current.id),
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.delete("/auth/sessions/{session_id}")
+async def revoke_auth_session(
+    session_id: int,
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    row = await session.get(AuthSession, session_id)
+    if row is None or row.user_id != ctx.user.id:
+        raise HTTPException(status_code=404, detail="Сессия не найдена")
+    await revoke_session_row(session, row)
+    await audit(
+        session,
+        org_id=ctx.org.id if ctx.org else None,
+        actor_user_id=ctx.user.id,
+        action="auth.session_revoke",
+        details={"session_id": row.id},
+    )
+    await session.commit()
+    return {"ok": True, "id": row.id}
+
+
+@router.post("/auth/sessions/revoke-all")
+async def revoke_all_auth_sessions(
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    token, _source = extract_session_token(request)
+    current = await get_session_by_token(session, token) if token else None
+    revoked = await revoke_all_user_sessions(
+        session, ctx.user.id, exclude_session_id=current.id if current else None
+    )
+    await audit(
+        session,
+        org_id=ctx.org.id if ctx.org else None,
+        actor_user_id=ctx.user.id,
+        action="auth.sessions_revoke_all",
+        details={"revoked": revoked, "kept_session_id": current.id if current else None},
+    )
+    await session.commit()
+    return {"ok": True, "revoked": revoked}
+
+
+class TotpCodeRequest(BaseModel):
+    code: str
+
+
+@router.post("/auth/2fa/setup")
+async def auth_2fa_setup(
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    user = await session.get(User, ctx.user.id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+    secret = generate_totp_secret()
+    user.totp_secret_enc = encrypt_secret(secret)
+    user.totp_enabled = False
+    user.totp_last_used_at = None
+    await audit(
+        session,
+        org_id=ctx.org.id if ctx.org else None,
+        actor_user_id=user.id,
+        action="auth.2fa_setup",
+    )
+    await session.commit()
+    account = user.email or f"user-{user.id}"
+    return {
+        "secret": secret,
+        "otpauth_uri": totp_provisioning_uri(secret, account, get_settings().brand_name),
+    }
+
+
+@router.post("/auth/2fa/enable")
+async def auth_2fa_enable(
+    payload: TotpCodeRequest,
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    user = await session.get(User, ctx.user.id)
+    if user is None or not user.totp_secret_enc:
+        raise HTTPException(status_code=400, detail="Сначала выполните настройку 2FA")
+    secret = decrypt_secret(user.totp_secret_enc)
+    matched_counter = totp_matched_counter(secret, payload.code)
+    if matched_counter is None:
+        raise HTTPException(status_code=400, detail="Неверный код 2FA")
+    user.totp_enabled = True
+    user.totp_last_used_at = datetime.fromtimestamp(matched_counter * 30 + 1, UTC)
+    await audit(
+        session,
+        org_id=ctx.org.id if ctx.org else None,
+        actor_user_id=user.id,
+        action="auth.2fa_enable",
+    )
+    await session.commit()
+    return {"ok": True, "enabled": True}
+
+
+@router.post("/auth/2fa/disable")
+async def auth_2fa_disable(
+    payload: TotpCodeRequest,
+    ctx: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    user = await session.get(User, ctx.user.id)
+    if user is None or not user.totp_enabled:
+        return {"ok": True, "enabled": False}
+    secret = decrypt_secret(user.totp_secret_enc or "")
+    if totp_matched_counter(secret, payload.code) is None:
+        raise HTTPException(status_code=400, detail="Неверный код 2FA")
+    user.totp_enabled = False
+    user.totp_secret_enc = None
+    user.totp_last_used_at = None
+    await audit(
+        session,
+        org_id=ctx.org.id if ctx.org else None,
+        actor_user_id=user.id,
+        action="auth.2fa_disable",
+    )
+    await session.commit()
+    return {"ok": True, "enabled": False}
 
 
 class SelectOrganizationRequest(BaseModel):
@@ -589,6 +942,7 @@ async def me(
             "telegram_username": ctx.user.telegram_username,
             "telegram_verified": ctx.user.telegram_id is not None,
             "is_superadmin": user_is_superadmin(ctx.user),
+            "totp_enabled": bool(ctx.user.totp_enabled),
         },
         "org": (
             {
@@ -1530,7 +1884,7 @@ async def list_incidents_panel(
             "message_id": row.message_id,
             "user_id": row.platform_user_id,
             "username": row.username,
-            "text": row.text,
+            "text": reveal_sensitive_text(row.text),
             "verdict": row.verdict,
             "action_taken": row.action_taken,
             "category": row.category,
@@ -1817,6 +2171,13 @@ async def panel_stats(
 class ApiKeyCreate(BaseModel):
     name: str = ""
     scopes: list[str] | None = None
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+    per_minute_limit: int | None = Field(default=None, ge=1, le=100000)
+
+
+class ApiKeyRotate(BaseModel):
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+    per_minute_limit: int | None = Field(default=None, ge=1, le=100000)
 
 
 @router.get("/api-keys")
@@ -1841,6 +2202,10 @@ async def list_api_keys(
                 "prefix": row.key_prefix,
                 "scopes": row.scopes,
                 "revoked": row.revoked_at is not None,
+                "expired": bool(row.expires_at is not None and row.expires_at <= datetime.now(UTC)),
+                "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+                "per_minute_limit": row.per_minute_limit,
+                "rotated_from_id": row.rotated_from_id,
                 "last_used_at": row.last_used_at.isoformat() if row.last_used_at else None,
                 "created_at": row.created_at.isoformat(),
             }
@@ -1866,12 +2231,20 @@ async def create_api_key(
             raise HTTPException(status_code=400, detail="scope: check, ingest или *")
         scopes = list(payload.scopes)
     raw = "cs_" + secrets.token_urlsafe(24)
+    expires_days = payload.expires_in_days
+    if expires_days is None and int(get_settings().api_key_default_expiry_days or 0) > 0:
+        expires_days = int(get_settings().api_key_default_expiry_days)
+    expires_at = (
+        datetime.now(UTC) + timedelta(days=expires_days) if expires_days is not None else None
+    )
     row = ApiKey(
         org_id=ctx.org.id,
         name=payload.name[:200] or "Ключ",
         key_prefix=raw[:10],
         key_hash=hash_token(raw),
         scopes=scopes,
+        expires_at=expires_at,
+        per_minute_limit=payload.per_minute_limit,
     )
     session.add(row)
     await session.flush()
@@ -1880,7 +2253,13 @@ async def create_api_key(
         org_id=ctx.org.id,
         actor_user_id=ctx.user.id,
         action="api_key.create",
-        details={"api_key_id": row.id, "prefix": row.key_prefix, "scopes": scopes},
+        details={
+            "api_key_id": row.id,
+            "prefix": row.key_prefix,
+            "scopes": scopes,
+            "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+            "per_minute_limit": row.per_minute_limit,
+        },
     )
     await session.commit()
     return {
@@ -1889,6 +2268,8 @@ async def create_api_key(
         "api_key": raw,
         "prefix": row.key_prefix,
         "scopes": row.scopes,
+        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "per_minute_limit": row.per_minute_limit,
     }
 
 
@@ -1911,10 +2292,76 @@ async def revoke_api_key(
         org_id=ctx.org.id,
         actor_user_id=ctx.user.id,
         action="api_key.revoke",
-        details={"api_key_id": row.id},
+        details={"api_key_id": row.id, "prefix": row.key_prefix, "name": row.name},
     )
     await session.commit()
     return {"ok": True}
+
+
+@router.post("/api-keys/{key_id}/rotate")
+async def rotate_api_key(
+    key_id: int,
+    payload: ApiKeyRotate,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.org.is_demo:
+        raise HTTPException(
+            status_code=403, detail="Демо-организация не может ротировать API-ключи"
+        )
+    old = await session.get(ApiKey, key_id)
+    if old is None or old.org_id != ctx.org.id:
+        raise HTTPException(status_code=404, detail="Ключ не найден")
+    if old.revoked_at is not None:
+        raise HTTPException(status_code=409, detail="Ключ уже отозван")
+    now = datetime.now(UTC)
+    raw = "cs_" + secrets.token_urlsafe(24)
+    expires_days = payload.expires_in_days
+    if expires_days is None and old.expires_at is not None:
+        expires_days = max(1, int((old.expires_at - now).total_seconds() // 86400) or 1)
+    expires_at = now + timedelta(days=expires_days) if expires_days is not None else None
+    new_row = ApiKey(
+        org_id=ctx.org.id,
+        name=old.name,
+        key_prefix=raw[:10],
+        key_hash=hash_token(raw),
+        scopes=list(old.scopes or []),
+        expires_at=expires_at,
+        per_minute_limit=(
+            payload.per_minute_limit
+            if payload.per_minute_limit is not None
+            else old.per_minute_limit
+        ),
+        rotated_from_id=old.id,
+    )
+    session.add(new_row)
+    old.revoked_at = now
+    await session.flush()
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="api_key.rotate",
+        details={
+            "old_api_key_id": old.id,
+            "new_api_key_id": new_row.id,
+            "old_prefix": old.key_prefix,
+            "new_prefix": new_row.key_prefix,
+        },
+    )
+    await session.commit()
+    return {
+        "id": new_row.id,
+        "name": new_row.name,
+        "api_key": raw,
+        "prefix": new_row.key_prefix,
+        "scopes": new_row.scopes,
+        "expires_at": new_row.expires_at.isoformat() if new_row.expires_at else None,
+        "per_minute_limit": new_row.per_minute_limit,
+        "rotated_from_id": old.id,
+    }
 
 
 # ---------------- LLM settings ----------------
@@ -2004,7 +2451,13 @@ async def put_llm_panel(
         if payload.provider is not None:
             org.llm_provider = payload.provider.strip() or None
         if payload.base_url is not None:
-            org.llm_base_url = payload.base_url.strip() or None
+            candidate_url = payload.base_url.strip()
+            if candidate_url:
+                try:
+                    validate_llm_base_url(candidate_url, resolve_dns=True)
+                except UnsafeUrlError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            org.llm_base_url = candidate_url or None
         if payload.model is not None:
             org.llm_model = payload.model.strip() or None
         if payload.api_key and payload.api_key.strip():
@@ -2481,7 +2934,7 @@ async def list_audit(
                 "actor_type": row.actor_type,
                 "actor_user_id": row.actor_user_id,
                 "action": row.action,
-                "details": row.details,
+                "details": reveal_audit_details(row.details),
                 "created_at": row.created_at.isoformat(),
             }
             for row in rows
@@ -2583,13 +3036,116 @@ async def privacy_info(ctx: AuthContext = Depends(get_auth_context)) -> dict[str
     return {
         "title": "Что и зачем мы храним",
         "items": [
-            "Текст всех сообщений не хранится: только последние сообщения в оперативном кеше с TTL 48 часов для контекста LLM, purge и анти-рейда.",
-            "Инциденты хранятся с текстом и контекстом для апелляций и аудита.",
+            "Текст всех сообщений не хранится: только маскированный контекст (≤300 символов, structural hash) в эфемерном кеше с TTL 30 минут (CONTEXT_CACHE_TTL_SECONDS=1800) без персистентного Redis.",
+            "Инциденты хранятся с текстом и контекстом для апелляций и аудита; при включённом ENCRYPT_SENSITIVE_DATA фрагменты шифруются Fernet.",
             "Агрегаты и статистика обезличены либо привязаны к счётчикам активности участников.",
             "Перед отправкой в LLM и внешние API телефоны, карты и email маскируются.",
             "Секреты (API-ключи LLM/TGStat, токены VK) шифруются в БД и не возвращаются наружу; пароли хранятся как scrypt-хеши.",
             "Обращения в поддержку хранятся с редакцией секретов и очищаются после закрытия по TTL.",
         ],
+    }
+
+
+def _require_dsr_admin(ctx: AuthContext) -> None:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.role != "owner" and not user_is_superadmin(ctx.user):
+        raise HTTPException(
+            status_code=403, detail="DSR доступны только владельцу организации или суперадмину"
+        )
+
+
+@router.get("/privacy/export")
+async def privacy_export_org(
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_dsr_admin(ctx)
+    assert ctx.org is not None
+    bundle = await export_org_data(session, ctx.org.id)
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="privacy.dsr_export_org",
+        details={
+            "counts": {key: len(value) for key, value in bundle.items() if isinstance(value, list)}
+        },
+    )
+    await session.commit()
+    return bundle
+
+
+class PrivacyPurgeRequest(BaseModel):
+    confirmation: str = ""
+
+
+@router.post("/privacy/purge")
+async def privacy_purge_org(
+    payload: PrivacyPurgeRequest,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_dsr_admin(ctx)
+    assert ctx.org is not None
+    if payload.confirmation != "PURGE":
+        raise HTTPException(status_code=400, detail="Для удаления укажите confirmation=PURGE")
+    counts = await purge_org_data(session, ctx.org.id)
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="privacy.dsr_purge_org",
+        details={"counts": counts},
+    )
+    await session.commit()
+    return {"ok": True, "org_id": ctx.org.id, "counts": counts}
+
+
+@router.get("/privacy/users/{platform_user_id}/export")
+async def privacy_export_user(
+    platform_user_id: str,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_dsr_admin(ctx)
+    assert ctx.org is not None
+    bundle = await export_platform_user_data(session, ctx.org.id, platform_user_id)
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="privacy.dsr_export_user",
+        details={"platform_user_id": platform_user_id},
+    )
+    await session.commit()
+    return bundle
+
+
+@router.post("/privacy/users/{platform_user_id}/purge")
+async def privacy_purge_user(
+    platform_user_id: str,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_dsr_admin(ctx)
+    assert ctx.org is not None
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может выполнять DSR purge")
+    counts = await purge_platform_user_data(session, ctx.org.id, platform_user_id)
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="privacy.dsr_purge_user",
+        details={"platform_user_id": platform_user_id, "counts": counts},
+    )
+    await session.commit()
+    return {
+        "ok": True,
+        "org_id": ctx.org.id,
+        "platform_user_id": platform_user_id,
+        "counts": counts,
     }
 
 
@@ -3313,7 +3869,13 @@ async def put_superadmin_llm(
         if payload.provider is not None:
             data["provider"] = payload.provider
         if payload.base_url is not None:
-            data["base_url"] = payload.base_url
+            candidate_url = payload.base_url.strip()
+            if candidate_url:
+                try:
+                    validate_llm_base_url(candidate_url, resolve_dns=True)
+                except UnsafeUrlError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            data["base_url"] = candidate_url
         if payload.model is not None:
             data["model"] = payload.model
         if payload.api_key and payload.api_key.strip():

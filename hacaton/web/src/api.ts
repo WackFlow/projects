@@ -45,18 +45,42 @@ const API_BASE = (
 )
   .trim()
   .replace(/\/+$/, "");
-const TOKEN_KEY = "cs_panel_token";
+let authToken: string | null = null;
+let csrfToken: string | null = null;
+
+function readCookie(name: string): string | null {
+  if (typeof document === "undefined") return null;
+  const prefix = `${name}=`;
+  for (const part of document.cookie.split(";")) {
+    const item = part.trim();
+    if (item.startsWith(prefix)) return decodeURIComponent(item.slice(prefix.length));
+  }
+  return null;
+}
 
 export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  return authToken;
 }
 
 export function setToken(token: string): void {
-  localStorage.setItem(TOKEN_KEY, token);
+  authToken = token;
+}
+
+export function setCsrfToken(token: string | null): void {
+  csrfToken = token;
+}
+
+export function getCsrfToken(): string | null {
+  return readCookie("ec_csrf") ?? csrfToken;
 }
 
 export function clearToken(): void {
-  localStorage.removeItem(TOKEN_KEY);
+  authToken = null;
+  csrfToken = null;
+}
+
+export function hasAuthSession(): boolean {
+  return Boolean(authToken || readCookie("ec_csrf"));
 }
 
 export class ApiError extends Error {
@@ -102,7 +126,16 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   if (token && !skipAuth && !isPublicPath) {
     headers.Authorization = `Bearer ${token}`;
   }
-  const response = await fetch(`${API_BASE}${path}`, { ...requestInit, headers });
+  const method = (requestInit.method ?? "GET").toUpperCase();
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const csrf = getCsrfToken();
+    if (csrf) headers["X-CSRF-Token"] = csrf;
+  }
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...requestInit,
+    headers,
+    credentials: "include",
+  });
   let data: unknown = null;
   const text = await response.text();
   if (text) {
@@ -114,6 +147,10 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   }
   if (!response.ok) {
     throw new ApiError(response.status, parseDetail(data, response.status));
+  }
+  if (data && typeof data === "object" && "csrf_token" in data) {
+    const value = (data as { csrf_token?: unknown }).csrf_token;
+    if (typeof value === "string") setCsrfToken(value);
   }
   return data as T;
 }
@@ -157,11 +194,69 @@ export async function checkText(payload: CheckRequest): Promise<CheckResponse> {
 
 // ---------------- Auth helpers ----------------
 
-export async function loginEmail(email: string, password: string): Promise<AuthTokenResponse> {
+export async function loginEmail(
+  email: string,
+  password: string,
+  totpCode?: string,
+): Promise<AuthTokenResponse> {
   return api<AuthTokenResponse>("/api/panel/auth/login", {
     method: "POST",
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, totp_code: totpCode || undefined }),
     skipAuth: true,
+  });
+}
+
+export async function logoutPanel(): Promise<void> {
+  try {
+    await api<{ ok: boolean }>("/api/panel/auth/logout", { method: "POST" });
+  } finally {
+    clearToken();
+  }
+}
+
+export interface AuthSessionItem {
+  id: number;
+  ip_address: string | null;
+  user_agent: string | null;
+  created_at: string;
+  last_seen_at: string | null;
+  expires_at: string;
+  revoked: boolean;
+  current: boolean;
+}
+
+export async function fetchAuthSessions(): Promise<AuthSessionItem[]> {
+  const data = await api<{ items: AuthSessionItem[] }>("/api/panel/auth/sessions");
+  return data.items;
+}
+
+export async function revokeAuthSession(sessionId: number): Promise<void> {
+  await api<{ ok: boolean }>(`/api/panel/auth/sessions/${sessionId}`, { method: "DELETE" });
+}
+
+export async function revokeAllAuthSessions(): Promise<{ revoked: number }> {
+  return api<{ ok: boolean; revoked: number }>("/api/panel/auth/sessions/revoke-all", {
+    method: "POST",
+  });
+}
+
+export async function setupTotp(): Promise<{ secret: string; otpauth_uri: string }> {
+  return api<{ secret: string; otpauth_uri: string }>("/api/panel/auth/2fa/setup", {
+    method: "POST",
+  });
+}
+
+export async function enableTotp(code: string): Promise<{ enabled: boolean }> {
+  return api<{ ok: boolean; enabled: boolean }>("/api/panel/auth/2fa/enable", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
+
+export async function disableTotp(code: string): Promise<{ enabled: boolean }> {
+  return api<{ ok: boolean; enabled: boolean }>("/api/panel/auth/2fa/disable", {
+    method: "POST",
+    body: JSON.stringify({ code }),
   });
 }
 
@@ -400,6 +495,7 @@ export async function downloadPanelExport(params: ExportParams): Promise<Downloa
   if (token) headers.Authorization = `Bearer ${token}`;
   const response = await fetch(`${API_BASE}/api/panel/audience/export?${query.toString()}`, {
     headers,
+    credentials: "include",
   });
   if (!response.ok) {
     const text = await response.text();
@@ -473,11 +569,14 @@ export async function importAnalyticsData(
   raw: string,
 ): Promise<{ ok: boolean; imported: number; days: string[]; source: string }> {
   const token = getToken();
+  const csrf = getCsrfToken();
   const response = await fetch(`${API_BASE}/api/panel/analytics/import?format=${format}`, {
     method: "POST",
+    credentials: "include",
     headers: {
       "Content-Type": format === "json" ? "application/json" : "text/csv",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(csrf ? { "X-CSRF-Token": csrf } : {}),
     },
     body: raw,
   });
@@ -510,6 +609,7 @@ export async function downloadAnalyticsExport(params: {
   if (token) headers.Authorization = `Bearer ${token}`;
   const response = await fetch(`${API_BASE}/api/panel/analytics/export?${query.toString()}`, {
     headers,
+    credentials: "include",
   });
   if (!response.ok) {
     const text = await response.text();

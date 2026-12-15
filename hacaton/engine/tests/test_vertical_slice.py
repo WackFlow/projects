@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.exc import IntegrityError
 
-from app.cache.base import MemoryCache, get_cache
+from app.cache.base import MemoryCache, get_cache, get_context_cache
 from app.core.security import decrypt_secret, encrypt_secret, hash_token
 from app.db import get_session_factory
 from app.models.entities import (
@@ -799,9 +799,13 @@ async def test_stage3_edit_idempotency_revisions_and_replay(client: AsyncClient)
     cache = get_cache()
     assert isinstance(cache, MemoryCache)
     now = time.monotonic()
-    chatbuf_entries = [exp for key, (_, exp) in cache._values.items() if key.endswith(":chatbuf")]
+    context_cache = get_context_cache()
+    assert isinstance(context_cache, MemoryCache)
+    chatbuf_entries = [
+        exp for key, (_, exp) in context_cache._values.items() if key.endswith(":chatbuf")
+    ]
     assert chatbuf_entries
-    assert 172000 < chatbuf_entries[0] - now <= 172801
+    assert 1790 < chatbuf_entries[0] - now <= 1801
     async with get_session_factory()() as session:
         expiry = await session.scalar(select(func.max(IngressReceipt.expires_at)))
         assert expiry is not None

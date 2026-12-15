@@ -14,7 +14,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.cache.base import Cache, get_cache
+from app.cache.base import Cache, get_cache, get_context_cache
+from app.config import get_settings
 from app.core.events import Action, Event, EventResponse
 from app.core.security import decrypt_secret, hash_token
 from app.db import set_tenant_context
@@ -33,7 +34,7 @@ from app.models.entities import (
     UserActivity,
 )
 from app.pipeline.base import Category, as_dict
-from app.pipeline.normalize import normalize_text
+from app.pipeline.normalize import mask_pii, normalize_text
 from app.services import ingress
 from app.services.analysis_service import AnalysisOutcome, analyze_text
 from app.services.audience_service import (
@@ -890,20 +891,32 @@ async def _process_event(
 
         await _update_activity(session, chat, user.id, user.username, is_message=True)
 
-    context_list = await scoped.get_list("chatbuf")
+    context_scoped = get_context_cache().scope(org_id=chat.org_id, chat_id=chat.id)
+    context_list = await context_scoped.get_list("chatbuf")
     context = [str(item.get("text", "")) for item in context_list if isinstance(item, dict)][-5:]
     if event.type == "message":
-        await scoped.push_bounded(
+        ctx_ttl = max(60, int(get_settings().context_cache_ttl_seconds))
+        masked_text = mask_pii(message.text)[:300]
+        structural_hash = hashlib.sha256(normalize_text(message.text).encode("utf-8")).hexdigest()[
+            :16
+        ]
+        user_hash = hashlib.sha256(f"{chat.org_id}:{chat.id}:{user.id}".encode()).hexdigest()[:16]
+        await context_scoped.push_bounded(
             "chatbuf",
-            {"id": message.id, "u": user.id, "text": message.text[:500]},
+            {
+                "id": message.id,
+                "u": user_hash,
+                "text": masked_text,
+                "h": structural_hash,
+            },
             max_len=20,
-            ttl_seconds=172800,
+            ttl_seconds=ctx_ttl,
         )
-        await scoped.push_bounded(
+        await context_scoped.push_bounded(
             f"msgs:{user.id}",
-            {"id": message.id, "text": message.text[:500], "ts": int(time.time())},
+            {"id": message.id, "text": masked_text, "ts": int(time.time())},
             max_len=50,
-            ttl_seconds=172800,
+            ttl_seconds=ctx_ttl,
         )
 
     outcome = await analyze_text(
@@ -1992,9 +2005,15 @@ async def _handle_callback(
         except (TypeError, ValueError):
             count = 20
         count = max(1, min(100, count))
-        raw_msgs = await scoped.get_list(f"msgs:{target_id}")
+        raw_msgs = (
+            await get_context_cache()
+            .scope(org_id=chat.org_id, chat_id=chat.id)
+            .get_list(f"msgs:{target_id}")
+        )
         if not raw_msgs:
             raw_msgs = await org_scoped.get_list(f"msgs:{target_id}")
+        if not raw_msgs:
+            raw_msgs = await scoped.get_list(f"msgs:{target_id}")
         ids: list[Any] = []
         for item in raw_msgs[-count:]:
             if isinstance(item, dict) and item.get("id") is not None:

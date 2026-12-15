@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -9,6 +10,8 @@ from typing import Any
 from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
+from app.core.security import decrypt_secret, encrypt_secret
 from app.models.entities import (
     ActionExecution,
     AuditLog,
@@ -27,6 +30,44 @@ def today_str() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d")
 
 
+SENSITIVE_PREFIX = "enc:v1:"
+
+
+def protect_sensitive_text(value: str | None) -> str:
+    text_value = value or ""
+    if get_settings().encrypt_sensitive_data and text_value:
+        return SENSITIVE_PREFIX + encrypt_secret(text_value)
+    return text_value
+
+
+def reveal_sensitive_text(value: str | None) -> str:
+    text_value = value or ""
+    if text_value.startswith(SENSITIVE_PREFIX):
+        return decrypt_secret(text_value[len(SENSITIVE_PREFIX) :])
+    return text_value
+
+
+def protect_audit_details(details: dict[str, Any] | None) -> dict[str, Any]:
+    data = details or {}
+    if get_settings().encrypt_sensitive_data and data:
+        return {"_encrypted": encrypt_secret(json.dumps(data, ensure_ascii=False, default=str))}
+    return data
+
+
+def reveal_audit_details(details: dict[str, Any] | None) -> dict[str, Any]:
+    data = details or {}
+    if isinstance(data, dict) and set(data.keys()) == {"_encrypted"}:
+        raw = decrypt_secret(str(data.get("_encrypted") or ""))
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return parsed
+            except ValueError:
+                return data
+    return data
+
+
 async def audit(
     session: AsyncSession,
     *,
@@ -42,7 +83,7 @@ async def audit(
             actor_user_id=actor_user_id,
             actor_type=actor_type,
             action=action,
-            details=details or {},
+            details=protect_audit_details(details),
         )
     )
 
@@ -109,6 +150,8 @@ async def bump_daily_stat(
 
 
 async def create_incident(session: AsyncSession, **kwargs: Any) -> Incident:
+    if "text" in kwargs:
+        kwargs["text"] = protect_sensitive_text(str(kwargs.get("text") or ""))
     if kwargs.get("expires_at") is None:
         retention_days = 30
         org_id = kwargs.get("org_id")

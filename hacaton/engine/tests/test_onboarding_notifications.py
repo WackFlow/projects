@@ -271,10 +271,7 @@ async def test_no_auto_org_telegram_auth_start_code_widget(
         "123456:TEST-BOT-TOKEN",
     )
     widget = await client.post("/api/panel/auth/telegram", json={"data": widget_data})
-    assert widget.status_code == 200, widget.text
-    assert widget.json()["org"] is None
-    widget_me = await client.get("/api/panel/me", headers=_auth(widget.json()["token"]))
-    assert widget_me.json()["org"] is None
+    assert widget.status_code in {404, 410}, widget.text
 
     async with get_session_factory()() as session:
         tg_ids = [930001, 930002, 930003, 930004]
@@ -283,7 +280,8 @@ async def test_no_auto_org_telegram_auth_start_code_widget(
             .scalars()
             .all()
         )
-        assert len(users) == 4
+        assert len(users) == 3
+        assert all(user.telegram_id != 930004 for user in users)
         memberships = list((await session.execute(select(Membership))).scalars().all())
         assert memberships == []
         orgs = list((await session.execute(select(Organization))).scalars().all())

@@ -127,6 +127,7 @@ export interface TelegramCodeRequest {
 
 export interface AuthTokenResponse {
   token: string;
+  csrf_token?: string;
   user?: Record<string, unknown>;
   org?: Record<string, unknown>;
   linked?: boolean;

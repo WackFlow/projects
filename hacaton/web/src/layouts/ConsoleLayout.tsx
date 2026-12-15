@@ -6,7 +6,8 @@ import {
   api,
   clearToken,
   fetchOrganizations,
-  getToken,
+  hasAuthSession,
+  logoutPanel,
   requestOrganization,
   selectOrganization,
 } from "../api";
@@ -65,7 +66,7 @@ export function ConsoleLayout() {
   const [newOrgError, setNewOrgError] = useState("");
   const [newOrgSubmitting, setNewOrgSubmitting] = useState(false);
 
-  const hasToken = Boolean(getToken());
+  const hasToken = hasAuthSession();
 
   const fetchSession = useCallback(async () => {
     const [meData, orgsData] = await Promise.all([
@@ -78,7 +79,7 @@ export function ConsoleLayout() {
   }, []);
 
   const loadAll = useCallback(async () => {
-    if (!getToken()) return;
+    if (!hasAuthSession()) return;
     setLoading(true);
     setError("");
     try {
@@ -96,8 +97,10 @@ export function ConsoleLayout() {
   }, [fetchSession, navigate]);
 
   const logout = useCallback(() => {
-    clearToken();
-    navigate("/login", { replace: true });
+    void logoutPanel().finally(() => {
+      clearToken();
+      navigate("/login", { replace: true });
+    });
   }, [navigate]);
 
   const refreshOnboarding = useCallback(async () => {
@@ -161,7 +164,7 @@ export function ConsoleLayout() {
   );
 
   useEffect(() => {
-    if (!getToken()) return;
+    if (!hasAuthSession()) return;
     void loadAll();
   }, [loadAll]);
 
