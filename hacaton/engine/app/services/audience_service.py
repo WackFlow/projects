@@ -573,11 +573,8 @@ async def rollback_apply(
         raise ConfirmationError("Требуется подтверждение")
     if int(payload.get("chat_id") or 0) != chat.id:
         raise ConfirmationError("Требуется подтверждение")
-    if (
-        payload.get("actor_id") is not None
-        and actor_id is not None
-        and int(payload.get("actor_id")) != int(actor_id)
-    ):
+    actor_raw = payload.get("actor_id")
+    if actor_raw is not None and actor_id is not None and int(str(actor_raw)) != int(actor_id):
         raise ConfirmationError("Требуется подтверждение")
     token_invite = payload.get("invite_link")
     if invite_link is not None and (invite_link or None) != (token_invite or None):

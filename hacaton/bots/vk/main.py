@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -17,6 +18,13 @@ from bots.common.intake import (
     attach_delivery_ids,
     is_retryable_engine_error,
     retry_engine_call,
+)
+from bots.common.logging_config import (
+    configure_json_logging,
+    current_request_id,
+    new_request_id,
+    reset_request_id,
+    set_request_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -436,6 +444,50 @@ async def dispatch_update(
     executor: Any,
     ensured: set[str] | None = None,
 ) -> dict[str, Any] | None:
+    existing = current_request_id()
+    started = time.perf_counter()
+    token = set_request_id(existing or new_request_id())
+    try:
+        update_type = str(update.get("type") or "") if isinstance(update, dict) else ""
+        logger.info(
+            "vk_update",
+            extra={
+                "event": "vk_update",
+                "platform": "vk",
+                "update_type": update_type,
+                "update_id": update.get("event_id") if isinstance(update, dict) else None,
+                "group_id": group_id,
+            },
+        )
+        return await _dispatch_update_impl(
+            update,
+            group_id=group_id,
+            org_id=org_id,
+            client=client,
+            executor=executor,
+            ensured=ensured,
+        )
+    finally:
+        logger.info(
+            "vk_update_done",
+            extra={
+                "event": "vk_update_done",
+                "platform": "vk",
+                "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+            },
+        )
+        reset_request_id(token)
+
+
+async def _dispatch_update_impl(
+    update: dict[str, Any],
+    *,
+    group_id: str | int | None,
+    org_id: int | None,
+    client: Any,
+    executor: Any,
+    ensured: set[str] | None = None,
+) -> dict[str, Any] | None:
     event = vk_update_to_event(update, group_id=group_id)
     if event is None:
         return None
@@ -596,9 +648,7 @@ async def action_queue_loop(
 
 
 async def main_async() -> None:
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
+    configure_json_logging()
     settings: BotSettings = get_bot_settings()
     client = EngineClient(settings.engine_base_url, settings.internal_token)
     configs: list[dict[str, Any]] = []

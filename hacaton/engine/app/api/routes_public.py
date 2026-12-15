@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hmac
 import time
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,6 +47,9 @@ from app.services.event_service import (
     load_chat,
 )
 from app.services.max_service import get_max_service, max_update_to_event
+from app.services.metrics_service import render_prometheus
+from app.services.metrics_service import snapshot as metrics_snapshot
+from app.services.readiness_service import check_readiness
 from app.services.settings import get_brand_name, is_approval_required
 from app.services.vk_adapter import verify_vk_secret, vk_payload_to_event
 
@@ -150,6 +154,45 @@ class HealthResponse(BaseModel):
     brand: str
     version: str = "1.0.0"
     database: str = "ok"
+
+
+@router.get("/live")
+async def live() -> dict[str, Any]:
+    return {"status": "ok"}
+
+
+@router.get("/ready")
+async def ready(session: AsyncSession = Depends(get_db)) -> Response:
+    payload = await check_readiness(session)
+    return JSONResponse(
+        content=payload,
+        status_code=200 if payload["ready"] else 503,
+    )
+
+
+def _metrics_authorized(request: Request) -> bool:
+    token = get_settings().metrics_token
+    if not token:
+        return True
+    provided = request.headers.get("X-Metrics-Token") or ""
+    authorization = request.headers.get("Authorization", "")
+    if authorization.lower().startswith("bearer "):
+        provided = authorization[7:].strip()
+    return hmac.compare_digest(provided, token)
+
+
+@router.get("/metrics")
+async def metrics(
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+) -> Response:
+    if not _metrics_authorized(request):
+        raise HTTPException(status_code=401, detail="Неверный METRICS_TOKEN")
+    data = await metrics_snapshot(session)
+    return Response(
+        content=render_prometheus(data),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 @router.get("/health", response_model=HealthResponse)

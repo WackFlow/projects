@@ -19,6 +19,10 @@ from app.api import (
 )
 from app.cache.base import get_cache
 from app.config import get_settings
+from app.core.logging_config import (
+    RequestContextMiddleware,
+    configure_json_logging,
+)
 from app.db import close_db, get_session_factory
 from app.services.digest_service import run_digest_cycle
 from app.services.maintenance_service import (
@@ -28,12 +32,14 @@ from app.services.maintenance_service import (
     run_retention_cycle,
     run_webhook_cycle,
 )
+from app.services.watchdog_service import run_watchdog_cycle
 
 logger = logging.getLogger(__name__)
 PURGE_INTERVAL_SECONDS = 300
 MAINTENANCE_INTERVAL_SECONDS = 5
 WEBHOOK_INTERVAL_SECONDS = 2
 DEMO_CLEANUP_INTERVAL_SECONDS = 300
+WATCHDOG_MIN_INTERVAL_SECONDS = 5
 
 
 async def _maintenance_loop() -> None:
@@ -130,14 +136,40 @@ async def _demo_cleanup_loop() -> None:
             logger.warning("Не удалось выполнить очистку демо-организаций", exc_info=True)
 
 
+async def _watchdog_loop() -> None:
+    interval = max(
+        WATCHDOG_MIN_INTERVAL_SECONDS, int(get_settings().watchdog_interval_seconds or 60)
+    )
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            async with get_session_factory()() as session:
+                result = await run_watchdog_cycle(session)
+                await session.commit()
+            if result and (
+                result.get("actions_recovered")
+                or result.get("actions_stale_pending")
+                or result.get("deliveries_stale_requeued")
+                or result.get("captcha_deleted")
+                or result.get("policy_repaired_chats")
+            ):
+                logger.info("Watchdog цикл завершён", extra={"event": "watchdog_cycle"})
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Не удалось выполнить watchdog-цикл", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    configure_json_logging()
     purge_task = asyncio.create_task(_retention_purge_loop())
     maintenance_task = asyncio.create_task(_maintenance_loop())
     webhook_task = asyncio.create_task(_webhook_loop())
     demo_cleanup_task = asyncio.create_task(_demo_cleanup_loop())
     db_maintenance_task = asyncio.create_task(_db_maintenance_loop())
     digest_task = asyncio.create_task(_digest_loop())
+    watchdog_task = asyncio.create_task(_watchdog_loop())
     try:
         yield
     finally:
@@ -147,6 +179,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         demo_cleanup_task.cancel()
         db_maintenance_task.cancel()
         digest_task.cancel()
+        watchdog_task.cancel()
         with suppress(asyncio.CancelledError):
             await purge_task
         with suppress(asyncio.CancelledError):
@@ -159,6 +192,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             await db_maintenance_task
         with suppress(asyncio.CancelledError):
             await digest_task
+        with suppress(asyncio.CancelledError):
+            await watchdog_task
         await close_db()
         await get_cache().close()
 
@@ -178,7 +213,9 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Request-ID"],
     )
+    application.add_middleware(RequestContextMiddleware)
     application.include_router(routes_public.router)
     application.include_router(routes_bots_internal.router)
     application.include_router(routes_panel.router)

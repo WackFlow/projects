@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from typing import Any
+from typing import Any, Literal
 
-from app.core.events import Event
+from app.core.events import ChatInfo, Event, MessageInfo, UserInfo
 
 
 def extract_vk_urls(attachments: Any) -> list[str]:
@@ -29,7 +29,9 @@ def extract_vk_urls(attachments: Any) -> list[str]:
     return urls
 
 
-def _message_event(message: dict[str, Any], event_type: str = "message") -> Event | None:
+def _message_event(
+    message: dict[str, Any], event_type: Literal["message", "edit"] = "message"
+) -> Event | None:
     peer_id = message.get("peer_id")
     from_id = message.get("from_id")
     if peer_id is None:
@@ -39,35 +41,35 @@ def _message_event(message: dict[str, Any], event_type: str = "message") -> Even
         cid = message.get("id")
     text = str(message.get("text") or "")
     urls = extract_vk_urls(message.get("attachments"))
-    user: dict[str, Any] | None = None
+    user: UserInfo | None = None
     if from_id is not None:
         try:
             if int(from_id) > 0:
-                user = {"id": str(from_id)}
+                user = UserInfo(id=str(from_id))
         except (TypeError, ValueError):
-            user = {"id": str(from_id)}
+            user = UserInfo(id=str(from_id))
     return Event(
         type=event_type,
         platform="vk",
-        chat={"platform": "vk", "external_id": str(peer_id)},
+        chat=ChatInfo(platform="vk", external_id=str(peer_id)),
         user=user,
-        message={
-            "id": str(cid) if cid is not None else None,
-            "text": text,
-            "urls": urls,
-            "has_link": bool(urls),
-            "is_forwarded": bool(message.get("fwd_messages") or message.get("is_forwarded")),
-            "forwarded_from": (
+        message=MessageInfo(
+            id=str(cid) if cid is not None else None,
+            text=text,
+            urls=urls,
+            has_link=bool(urls),
+            is_forwarded=bool(message.get("fwd_messages") or message.get("is_forwarded")),
+            forwarded_from=(
                 f"vk:forward:{str(message.get('fwd_messages'))[:80]}"
                 if message.get("fwd_messages")
                 else None
             ),
-        },
+        ),
     )
 
 
-def _group_chat(group_id: Any) -> dict[str, Any]:
-    return {"platform": "vk", "external_id": str(group_id)}
+def _group_chat(group_id: Any) -> ChatInfo:
+    return ChatInfo(platform="vk", external_id=str(group_id))
 
 
 def _extract_request_user_id(obj: dict[str, Any]) -> Any:
@@ -115,17 +117,20 @@ def vk_payload_to_event(
     group_id = payload.get("group_id") or default_group_id
     bot_id, update_id = _vk_delivery_ids(payload, group_id)
     if event_type == "message_new":
-        message = obj["message"] if isinstance(obj.get("message"), dict) else obj
+        raw_message = obj.get("message")
+        message: dict[str, Any] = raw_message if isinstance(raw_message, dict) else obj
         return _with_delivery_ids(
             _message_event(message, "message"), bot_id=bot_id, update_id=update_id
         )
     if event_type == "message_edit":
-        message = obj["message"] if isinstance(obj.get("message"), dict) else obj
+        raw_message = obj.get("message")
+        message = raw_message if isinstance(raw_message, dict) else obj
         return _with_delivery_ids(
             _message_event(message, "edit"), bot_id=bot_id, update_id=update_id
         )
     if event_type in {"message_delete", "message_deny"}:
-        message = obj["message"] if isinstance(obj.get("message"), dict) else obj
+        raw_message = obj.get("message")
+        message = raw_message if isinstance(raw_message, dict) else obj
         peer_id = message.get("peer_id") or obj.get("peer_id") or group_id
         message_id = message.get("conversation_message_id") or message.get("id")
         message_ids = obj.get("message_ids") or message.get("message_ids")
@@ -134,11 +139,11 @@ def vk_payload_to_event(
         if message_id is None or peer_id is None:
             return None
         from_id = message.get("from_id") or obj.get("from_id")
-        user: dict[str, Any] | None = None
+        user: UserInfo | None = None
         if from_id is not None:
             try:
                 if int(from_id) > 0:
-                    user = {"id": str(from_id)}
+                    user = UserInfo(id=str(from_id))
             except (TypeError, ValueError):
                 user = None
         return _with_delivery_ids(
@@ -147,7 +152,7 @@ def vk_payload_to_event(
                 platform="vk",
                 chat=_group_chat(peer_id),
                 user=user,
-                message={"id": str(message_id), "text": ""},
+                message=MessageInfo(id=str(message_id), text=""),
             ),
             bot_id=bot_id,
             update_id=update_id,
@@ -162,7 +167,7 @@ def vk_payload_to_event(
                 type="join",
                 platform="vk",
                 chat=_group_chat(group_id),
-                user={"id": str(user_id)},
+                user=UserInfo(id=str(user_id)),
                 invite_link=str(link) if isinstance(link, str) and link else None,
             ),
             bot_id=bot_id,
@@ -177,7 +182,7 @@ def vk_payload_to_event(
                 type="leave",
                 platform="vk",
                 chat=_group_chat(group_id),
-                user={"id": str(user_id)},
+                user=UserInfo(id=str(user_id)),
             ),
             bot_id=bot_id,
             update_id=update_id,
@@ -196,7 +201,7 @@ def vk_payload_to_event(
                 type="chat_join_request",
                 platform="vk",
                 chat=_group_chat(group_id),
-                user={"id": str(user_id)},
+                user=UserInfo(id=str(user_id)),
             ),
             bot_id=bot_id,
             update_id=update_id,

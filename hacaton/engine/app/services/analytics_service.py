@@ -332,8 +332,9 @@ def _vk_error_status(data: Any) -> tuple[str, int | None]:
     error = data.get("error")
     if not isinstance(error, dict):
         return "api_error", None
+    raw_code = error.get("error_code")
     try:
-        code = int(error.get("error_code")) if error.get("error_code") is not None else None
+        code = int(str(raw_code)) if raw_code is not None else None
     except (TypeError, ValueError):
         code = None
     if code == 6:
@@ -468,7 +469,8 @@ def normalize_import_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for raw in rows:
         if not isinstance(raw, dict):
             continue
-        source = raw.get("metrics") if isinstance(raw.get("metrics"), dict) else raw
+        metrics_candidate = raw.get("metrics")
+        source: dict[str, Any] = metrics_candidate if isinstance(metrics_candidate, dict) else raw
         day = None
         for key in DAY_KEYS:
             if isinstance(raw.get(key), str):

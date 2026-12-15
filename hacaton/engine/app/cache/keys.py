@@ -48,3 +48,6 @@ class ScopedCache:
 
     async def close(self) -> None:
         await self._cache.close()
+
+    async def health(self) -> bool:
+        return await self._cache.health()

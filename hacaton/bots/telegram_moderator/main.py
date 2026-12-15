@@ -16,6 +16,7 @@ from bots.common.commands import ParsedCommand, parse_command, to_command_reques
 from bots.common.config import BotSettings, get_bot_settings
 from bots.common.engine_client import EngineClient, EngineError, process_action_queue
 from bots.common.intake import is_retryable_engine_error, send_event_with_retry
+from bots.common.logging_config import configure_json_logging, install_request_middleware
 from bots.common.telegram import (
     CachedAdminChecker,
     TelegramExecutor,
@@ -1012,6 +1013,7 @@ def build_dispatcher() -> Dispatcher:
     if getattr(router, "parent_router", None) is not None:
         router._parent_router = None
     dispatcher.include_router(router)
+    install_request_middleware(dispatcher)
     return dispatcher
 
 
@@ -1041,9 +1043,7 @@ async def _action_queue_worker(
 
 
 async def run() -> None:
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
+    configure_json_logging()
     settings = get_bot_settings()
     if not settings.telegram_moderator_bot_token:
         if settings.bots_dry_run:

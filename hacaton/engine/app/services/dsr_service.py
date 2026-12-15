@@ -310,56 +310,44 @@ async def export_platform_user_data(
     }
 
 
+def _deleted_count(result: Any) -> int:
+    rowcount = getattr(result, "rowcount", 0)
+    return int(rowcount) if isinstance(rowcount, int) and rowcount > 0 else 0
+
+
 async def purge_org_data(session: AsyncSession, org_id: int) -> dict[str, int]:
     chats = await _org_chat_ids(session, org_id)
     incidents_deleted = await delete_incident_records(session, Incident.org_id == org_id)
     strikes_deleted = (
-        int((await session.execute(delete(Strike).where(Strike.chat_id.in_(chats)))).rowcount or 0)
+        _deleted_count(await session.execute(delete(Strike).where(Strike.chat_id.in_(chats))))
         if chats
         else 0
     )
-    audience_deleted = int(
-        (
-            await session.execute(delete(AudienceEvent).where(AudienceEvent.org_id == org_id))
-        ).rowcount
-        or 0
+    audience_deleted = _deleted_count(
+        await session.execute(delete(AudienceEvent).where(AudienceEvent.org_id == org_id))
     )
-    actions_deleted = int(
-        (
-            await session.execute(delete(ActionExecution).where(ActionExecution.org_id == org_id))
-        ).rowcount
-        or 0
+    actions_deleted = _deleted_count(
+        await session.execute(delete(ActionExecution).where(ActionExecution.org_id == org_id))
     )
-    deliveries_deleted = int(
-        (
-            await session.execute(delete(WebhookDelivery).where(WebhookDelivery.org_id == org_id))
-        ).rowcount
-        or 0
+    deliveries_deleted = _deleted_count(
+        await session.execute(delete(WebhookDelivery).where(WebhookDelivery.org_id == org_id))
     )
     receipts_deleted = (
-        int(
-            (
-                await session.execute(
-                    delete(IngressReceipt).where(IngressReceipt.chat_id.in_(chats))
-                )
-            ).rowcount
-            or 0
+        _deleted_count(
+            await session.execute(delete(IngressReceipt).where(IngressReceipt.chat_id.in_(chats)))
         )
         if chats
         else 0
     )
     activities_deleted = (
-        int(
-            (
-                await session.execute(delete(UserActivity).where(UserActivity.chat_id.in_(chats)))
-            ).rowcount
-            or 0
+        _deleted_count(
+            await session.execute(delete(UserActivity).where(UserActivity.chat_id.in_(chats)))
         )
         if chats
         else 0
     )
-    audit_deleted = int(
-        (await session.execute(delete(AuditLog).where(AuditLog.org_id == org_id))).rowcount or 0
+    audit_deleted = _deleted_count(
+        await session.execute(delete(AuditLog).where(AuditLog.org_id == org_id))
     )
     await session.flush()
     return {
@@ -386,37 +374,26 @@ async def purge_platform_user_data(
     strikes_deleted = 0
     activities_deleted = 0
     if chats:
-        strikes_deleted = int(
-            (
-                await session.execute(
-                    delete(Strike).where(
-                        Strike.chat_id.in_(chats), Strike.platform_user_id == target
-                    )
-                )
-            ).rowcount
-            or 0
-        )
-        activities_deleted = int(
-            (
-                await session.execute(
-                    delete(UserActivity).where(
-                        UserActivity.chat_id.in_(chats),
-                        UserActivity.platform_user_id == target,
-                    )
-                )
-            ).rowcount
-            or 0
-        )
-    audience_deleted = int(
-        (
+        strikes_deleted = _deleted_count(
             await session.execute(
-                delete(AudienceEvent).where(
-                    AudienceEvent.org_id == org_id,
-                    AudienceEvent.platform_user_id == target,
+                delete(Strike).where(Strike.chat_id.in_(chats), Strike.platform_user_id == target)
+            )
+        )
+        activities_deleted = _deleted_count(
+            await session.execute(
+                delete(UserActivity).where(
+                    UserActivity.chat_id.in_(chats),
+                    UserActivity.platform_user_id == target,
                 )
             )
-        ).rowcount
-        or 0
+        )
+    audience_deleted = _deleted_count(
+        await session.execute(
+            delete(AudienceEvent).where(
+                AudienceEvent.org_id == org_id,
+                AudienceEvent.platform_user_id == target,
+            )
+        )
     )
     await session.flush()
     return {

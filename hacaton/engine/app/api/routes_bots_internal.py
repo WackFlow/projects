@@ -884,7 +884,7 @@ async def support_pending_all(
         "items": [
             {
                 "telegram_id": int(row.platform_user_id)
-                if str(row.platform_user_id or "").lstrip("-").isdigit()
+                if row.platform_user_id and row.platform_user_id.lstrip("-").isdigit()
                 else None,
                 "ticket_id": row.id,
                 "subject": row.subject,
@@ -920,7 +920,7 @@ async def report_chat_permissions(
         "can_manage_topics",
         "is_admin",
     }
-    data = {key: bool(value) for key, value in payload.items() if key in allowed}
+    data: dict[str, Any] = {key: bool(value) for key, value in payload.items() if key in allowed}
     data["reported_at"] = datetime.now(UTC).isoformat()
     chat.bot_permissions = data
     await session.commit()

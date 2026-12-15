@@ -285,10 +285,17 @@ async def purge_expired_demo_organizations(
             )
         ).all()
     )
-    org_ids = [int(row[0]) for row in rows]
+    org_ids: list[int] = []
+    owner_ids_set: set[int] = set()
+    for row in rows:
+        org_id_raw, owner_raw = row[0], row[1]
+        if org_id_raw is not None:
+            org_ids.append(int(org_id_raw))
+        if owner_raw is not None:
+            owner_ids_set.add(int(owner_raw))
     if not org_ids:
         return 0
-    owner_ids = sorted({int(row[1]) for row in rows if row[1] is not None})
+    owner_ids = sorted(owner_ids_set)
     safe_user_ids: list[int] = []
     if owner_ids:
         candidate_ids = list(

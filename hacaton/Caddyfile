@@ -23,6 +23,11 @@
 		respond 404
 	}
 
+	# Prometheus scrape выполняется только из internal backend-сети движка.
+	handle /metrics {
+		respond 404
+	}
+
 	handle /api/* {
 		reverse_proxy engine:8000 {
 			header_up X-Forwarded-For {remote_host}
@@ -32,6 +37,22 @@
 	}
 
 	handle /health {
+		reverse_proxy engine:8000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle /live {
+		reverse_proxy engine:8000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle /ready {
 		reverse_proxy engine:8000 {
 			header_up X-Forwarded-For {remote_host}
 			header_up X-Forwarded-Proto {scheme}

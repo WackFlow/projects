@@ -2,10 +2,10 @@
 
 ## CURRENT_STATE
 
-- Current phase: 7, starting operations and quality. Phase 6 complete and verified: truthful Telegram/VK/Max capability API + UI badge table, profiled token-configured Max service with signed webhook intake, resilient multi-community VK polling/reconnect, org-scoped platform identity links + cross-platform gban/strikes, webhook schema_version 1.0 + idempotency headers + dual signing secret rotation + endpoint breakers + jittered retries + console requeue, JSON/CEF SIEM audit export and Slack/Discord alert presets, join-to-first-link velocity + multi-chat forward-blast anti-spam + per-rule FP rate report.
-- Last green commit: Phase 6 checkpoint commit (see `git log -n 1 --oneline`), full synchronous `verify.ps1` exit 0 (engine 321 passed/1 skipped, vertical slice 34 passed, bots 140 passed, moderator 24 passed, web build + Space build, smoke, secret scan, eval gates + mock L2 gate PASS); Alembic `base -> head -> base -> head` cycle verified on disposable DB.
+- Current phase: 7 verified; next: Phase 8 documentation and release. Benchmark: 1,000 requests at 12.0 req/s with LLM disabled (BENCH.md). CI workflow prepared; hosted execution not verified.
+- Phase 7 full synchronous `verify.ps1` exit 0: engine 330 passed/1 skipped, vertical slice 34 passed, bots 143 passed, moderator 24 passed, basedpyright 0 errors/0 warnings, web + Space builds (4 Biome warnings), eval + mock L2, smoke, two real-stack browser flows, secret scan and Git checks passed. Alembic `base -> head -> base -> head` on disposable DB.
 - Current Alembic source head: `0015_integrations`; committed head `0015_integrations`.
-- Remaining: Phase 7-8 unchecked items below.
+- Remaining: Phase 8 unchecked items below.
 - On resumption: read this file and `git log -n 5 --oneline` first. Continue at the first unchecked item. Update after each sub-deliverable and before each commit. Do not advance without a synchronous, full `verify.ps1` exit 0 and the named phase commit. Exercise every migration both ways on a disposable DB. Never inspect `.env` or credentials, spend on live providers, or deploy remotely.
 - Preserve approval/onboarding, Playground, Demo, all three Telegram bots, VK, networks/gban, signed webhooks, BYOK analytics, and the Space build.
 
@@ -34,8 +34,8 @@
 - [x] 2.3 Enforce org chat/event-per-minute/webhook/daily LLM quotas with 429/403.
 - [x] 2.3 Advisory-locked migration runner and separate Compose entrypoint.
 - [x] 2.3 RLS or strict DB session tenant context in addition to API filters.
-- [ ] Checkpoint: migration cycle and partition/retention, cursor, quota and DB isolation tests.
-- [ ] Update tracker, full synchronous verification; commit `feat(db): partition lifecycle, EXPLAIN indexes, cursor pagination, tenant quotas, and DB isolation`.
+- [x] Checkpoint: migration cycle and partition/retention, cursor, quota and DB isolation tests (`test_phase2_db_scale.py`).
+- [x] Update tracker, full synchronous verification; commit `feat(db): partition lifecycle, EXPLAIN indexes, cursor pagination, tenant quotas, and DB isolation` (`fa33479`).
 
 ## Phase 3: security and privacy
 
@@ -100,21 +100,21 @@
 
 ## Phase 7: operations and quality
 
-- [ ] 7.1 Cheap liveness and `/ready` checking PG, Redis and migration head.
-- [ ] 7.1 Internal Prometheus and superadmin JSON: depth, oldest, dead, layer counters, campaigns, cache hits, daily tokens/USD, check latency buckets.
-- [ ] 7.1 X-Request-ID propagation and structured JSON engine/bot logs.
-- [ ] 7.1 Advisory-locked watchdog for stuck actions, stale deliveries, expired captchas and policy drift.
-- [ ] 7.2 `scripts/bench_check.py`: 1,000 mixed clean/phishing/rule/campaign/duplicate requests, actual throughput/p50/p95/p99/deflection and hardware in BENCH.md.
-- [ ] 7.2 Idempotent `scripts/seed_demo.py` with chats/rules/dry-run/incidents.
-- [ ] 7.2 `scripts/verify_backup_restore.py`: pg_dump, isolated restore, schema/row checks; optional BACKUP_ENCRYPTION_KEY documented backup procedure.
-- [ ] 7.3 Fix 27 baseline type errors without suppression; block verify on basedpyright.
-- [ ] 7.3 Reproducible backend/frontend locks and explicit Docker base versions.
-- [ ] 7.3 `tests/test_chaos_resilience.py`: Redis outage, LLM timeout, TG 429, replica contention.
-- [ ] 7.3 Playwright onboarding/console on real local API/PG/Redis, no mocked API.
-- [ ] 7.3 `.github/workflows/ci.yml`: ruff, basedpyright, pytest (PG16/Redis7), migration cycle, eval --enforce, web lint/types/build/Space, E2E, dependency/secret audit.
-- [ ] 7.3 CHANGELOG through hardened release.
-- [ ] Checkpoint: verify ready/metrics, measured benchmark, demo seed, restore and zero type errors.
-- [ ] Update tracker, full synchronous verification; commit `feat(ops): /ready, Prometheus metrics, p50/p95 benchmark, backup verify, zero type errors, and CI`.
+- [x] 7.1 Cheap liveness and `/ready` checking PG, Redis and migration head.
+- [x] 7.1 Internal Prometheus and superadmin JSON: depth, oldest, dead, layer counters, campaigns, cache hits, daily tokens/USD, check latency buckets.
+- [x] 7.1 X-Request-ID propagation and structured JSON engine/bot logs.
+- [x] 7.1 Advisory-locked watchdog for stuck actions, stale deliveries, expired captchas and policy drift.
+- [x] 7.2 `scripts/bench_check.py`: 1,000 mixed clean/phishing/rule/campaign/duplicate requests, actual throughput/p50/p95/p99/deflection and hardware in BENCH.md.
+- [x] 7.2 Idempotent `scripts/seed_demo.py` with chats/rules/dry-run/incidents.
+- [x] 7.2 `scripts/verify_backup_restore.py`: pg_dump, isolated restore, schema/row checks; optional BACKUP_ENCRYPTION_KEY documented backup procedure.
+- [x] 7.3 Fix 27 baseline type errors without suppression; block verify on basedpyright.
+- [x] 7.3 Reproducible backend/frontend locks and explicit Docker base versions.
+- [x] 7.3 `tests/test_chaos_resilience.py`: Redis outage, LLM timeout, TG 429, replica contention.
+- [x] 7.3 Playwright onboarding/console on real local API/PG/Redis, no mocked API.
+- [x] 7.3 `.github/workflows/ci.yml`: ruff, basedpyright, pytest (PG16/Redis7), migration cycle, eval --enforce, web lint/types/build/Space, E2E, dependency/secret audit.
+- [x] 7.3 CHANGELOG through hardened release.
+- [x] Checkpoint: ready/metrics 401/200, BENCH.md, idempotent seed (15 incidents), encrypted restore (61 tables/46 rows) and zero type errors.
+- [x] Update tracker, full synchronous verification; commit `feat(ops): /ready, Prometheus metrics, p50/p95 benchmark, backup verify, zero type errors, and CI`.
 
 ## Phase 8: documentation and release
 

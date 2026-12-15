@@ -46,7 +46,18 @@ $verificationEnvNames = @(
     "SESSION_COOKIE_SECURE", "ENCRYPT_SENSITIVE_DATA",
     "LLM_ALLOWED_LOCAL_ENDPOINTS", "REQUIRE_SUPERADMIN_TOTP",
     "DEMO_PER_IP_DAILY_LIMIT", "DEMO_PER_IP_MINUTE_LIMIT",
-    "ANONYMOUS_CHECK_PER_IP_DAILY_LIMIT", "ANONYMOUS_CHECK_GLOBAL_DAILY_LIMIT"
+    "ANONYMOUS_CHECK_PER_IP_DAILY_LIMIT", "ANONYMOUS_CHECK_GLOBAL_DAILY_LIMIT",
+    "METRICS_TOKEN", "WATCHDOG_INTERVAL_SECONDS", "WEBHOOK_STALE_SECONDS",
+    "ACTION_STALE_SECONDS", "BACKUP_ENCRYPTION_KEY", "DEMO_SEED_PASSWORD",
+    "MAX_BOT_TOKEN", "MAX_API_BASE_URL", "MAX_WEBHOOK_SECRET", "MAX_PROFILE",
+    "VK_GROUPS", "WEBHOOK_BREAKER_FAILURE_THRESHOLD", "WEBHOOK_BREAKER_RECOVERY_SECONDS",
+    "WEBHOOK_JITTER_RATIO", "QUICK_LINK_SECONDS", "BLAST_CHAT_THRESHOLD",
+    "BLAST_WINDOW_SECONDS", "LLM_MAX_TOKENS", "LLM_TIMEOUT_SECONDS",
+    "LLM_STRONG_PROVIDER", "LLM_STRONG_BASE_URL", "LLM_STRONG_MODEL",
+    "LLM_STRONG_API_KEY", "LLM_INPUT_USD_PER_MTOK", "LLM_OUTPUT_USD_PER_MTOK",
+    "DB_SLOW_QUERY_MS", "E2E_EXTERNAL_REDIS_URL", "E2E_ALLOW_NONVERIFY",
+    "E2E_KEEP_LOGS", "REDIS_SERVER_BIN", "PYTHON_BIN", "PLAYWRIGHT_MODULE",
+    "PLAYWRIGHT_BROWSERS_PATH"
 )
 foreach ($name in $verificationEnvNames) {
     Remove-Item -Path ("Env:" + $name) -ErrorAction SilentlyContinue
@@ -190,26 +201,13 @@ Invoke-Section "2/8 PostgreSQL и Alembic на отдельной тестово
     }
 }
 
-Invoke-Section "3/8 Движок: Ruff, basedpyright (отчёт), pytest" {
+Invoke-Section "3/8 Движок: Ruff, basedpyright (блокирующий), pytest" {
     if (-not (Test-Path -LiteralPath $engine)) {
         throw "Нет каталога движка: $engine"
     }
     Invoke-Native "ruff check (engine)" $python @("-m", "ruff", "check", "app", "scripts", "migrations", "tests") $engine
     Invoke-Native "ruff format --check (engine)" $python @("-m", "ruff", "format", "--check", "app", "scripts", "migrations", "tests") $engine
-
-    Write-Host "-> basedpyright basic (неблокирующий отчёт)" -ForegroundColor Cyan
-    if (Test-Path -LiteralPath $basedpyright) {
-        Push-Location -LiteralPath $engine
-        try {
-            & $basedpyright "app"
-            $bpCode = $LASTEXITCODE
-        } finally {
-            Pop-Location
-        }
-        Write-Host "  basedpyright код выхода $bpCode (на итог не влияет)" -ForegroundColor DarkYellow
-    } else {
-        Write-Host "  basedpyright не установлен (неблокирующий шаг пропущен)" -ForegroundColor DarkYellow
-    }
+    Invoke-Native "basedpyright app (engine)" $basedpyright @("app") $engine
 
     Invoke-Native "pytest (engine)" $python @("-m", "pytest", "-q") $engine
     Invoke-Native "pytest acceptance: test_vertical_slice.py" $python @("-m", "pytest", "-q", "tests/test_vertical_slice.py") $engine
@@ -271,14 +269,15 @@ Invoke-Section "6/8 Веб: Biome, tsc --noEmit, vite build и сборка ви
     Write-Host "  витрина Space: dist-space/index.html + assets с API https://easycontur.cloud-ip.cc" -ForegroundColor Green
 }
 
-Invoke-Section "7/8 Smoke API без платной LLM и без санкций в живых чатах" {
+Invoke-Section "7/8 Smoke API, operational scripts и Playwright E2E (real API/PG/Redis)" {
     if ($SkipSmoke) {
-        $skipped.Add("Smoke API (-SkipSmoke)") | Out-Null
+        $skipped.Add("Smoke API / scripts / E2E (-SkipSmoke)") | Out-Null
         Write-Host "  пропущено (-SkipSmoke)" -ForegroundColor DarkYellow
         return
     }
     Reset-TestDb $verifyDb
     $env:DATABASE_URL = $verifyDbUrl
+    $env:METRICS_TOKEN = "verify-metrics-token"
     Invoke-Native "alembic upgrade head перед smoke" $alembic @("-c", "alembic.ini", "upgrade", "head") $engine
 
     $port = 8099
@@ -287,7 +286,7 @@ Invoke-Section "7/8 Smoke API без платной LLM и без санкций
         -WorkingDirectory $engine -PassThru -WindowStyle Hidden
     try {
         $health = $null
-        for ($i = 0; $i -lt 40; $i++) {
+        for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Milliseconds 500
             try {
                 $candidate = Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 2
@@ -301,6 +300,16 @@ Invoke-Section "7/8 Smoke API без платной LLM и без санкций
             throw "Движок не поднялся на порту $port"
         }
         Write-Host "  /health -> ok" -ForegroundColor Green
+
+        $live = Invoke-RestMethod -Uri "http://127.0.0.1:$port/live" -TimeoutSec 5
+        if ($live.status -ne "ok") {
+            throw "Smoke: /live вернул неожиданный ответ"
+        }
+        $ready = Invoke-RestMethod -Uri "http://127.0.0.1:$port/ready" -TimeoutSec 10
+        if (-not $ready.ready -or -not $ready.checks.database.ok -or -not $ready.checks.migrations.ok -or $ready.checks.migrations.current -ne "0015_integrations") {
+            throw "Smoke: /ready не ready: $($ready | ConvertTo-Json -Compress -Depth 6)"
+        }
+        Write-Host "  /live -> ok, /ready -> ready (PG + migrations 0015)" -ForegroundColor Green
 
         $phishRaw = & xh --ignore-stdin --print b --timeout 15 POST "http://127.0.0.1:$port/api/v1/check" "text=Срочно! Ваш аккаунт Госуслуг заблокирован, подтвердите на gosuslugi-pay.ru"
         if ($LASTEXITCODE -ne 0) {
@@ -321,14 +330,64 @@ Invoke-Section "7/8 Smoke API без платной LLM и без санкций
             throw "Smoke: чистое сообщение получило вердикт $($safe.verdict)"
         }
         Write-Host "  чистое сообщение -> allow" -ForegroundColor Green
+
+        $metricsDenied = Invoke-WebRequest -Uri "http://127.0.0.1:$port/metrics" -SkipHttpErrorCheck -TimeoutSec 5
+        if ($metricsDenied.StatusCode -ne 401) {
+            throw "Smoke: /metrics без токена должен вернуть 401, получено $($metricsDenied.StatusCode)"
+        }
+        $metricsOk = Invoke-WebRequest -Uri "http://127.0.0.1:$port/metrics" -Headers @{ "X-Metrics-Token" = $env:METRICS_TOKEN } -TimeoutSec 10
+        if ($metricsOk.StatusCode -ne 200 -or $metricsOk.Content -notmatch "easycontur_actions_depth" -or $metricsOk.Content -notmatch "easycontur_layer_total" -or $metricsOk.Content -notmatch "easycontur_check_latency_seconds_count") {
+            throw "Smoke: /metrics не содержит обязательных метрик"
+        }
+        Write-Host "  /metrics -> 401 без токена, 200 с токеном (depth/layers/latency)" -ForegroundColor Green
     } finally {
         if ($engineProcess -and -not $engineProcess.HasExited) {
             Stop-Process -Id $engineProcess.Id -Force -ErrorAction SilentlyContinue
         }
     }
+
+    # seed_demo.py: первый запуск создаёт данные, второй идемпотентно ничего не меняет.
+    Push-Location -LiteralPath $engine
+    try {
+        $seed1Raw = & $python "scripts\seed_demo.py" --database-url $verifyDbUrl
+        if ($LASTEXITCODE -ne 0) { throw "seed_demo.py (1) завершился с кодом $LASTEXITCODE" }
+        $seed1 = ($seed1Raw -join "`n") | ConvertFrom-Json
+        $seed2Raw = & $python "scripts\seed_demo.py" --database-url $verifyDbUrl
+        if ($LASTEXITCODE -ne 0) { throw "seed_demo.py (2) завершился с кодом $LASTEXITCODE" }
+        $seed2 = ($seed2Raw -join "`n") | ConvertFrom-Json
+        if ($seed1.created.org -ne 1 -or $seed1.created.chats -ne 3 -or $seed1.created.incidents -ne 15) {
+            throw "seed_demo.py: неожиданный первый запуск: $($seed1 | ConvertTo-Json -Compress -Depth 5)"
+        }
+        if ($seed2.created.org -ne 0 -or $seed2.created.chats -ne 0 -or $seed2.created.incidents -ne 0 -or $seed2.total_incidents -ne 15) {
+            throw "seed_demo.py не идемпотентен: $($seed2 | ConvertTo-Json -Compress -Depth 5)"
+        }
+        Write-Host "  seed_demo.py -> org/chats/rules/dry-run/15 incidents, повторный запуск created=0" -ForegroundColor Green
+
+        $fernetKey = (& $python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())").Trim()
+        $oldBackupKey = $env:BACKUP_ENCRYPTION_KEY
+        $env:BACKUP_ENCRYPTION_KEY = $fernetKey
+        try {
+            $restoreRaw = & $python "scripts\verify_backup_restore.py" --source-url $verifyDbUrl
+            if ($LASTEXITCODE -ne 0) { throw "verify_backup_restore.py завершился с кодом $LASTEXITCODE" }
+            $restore = ($restoreRaw -join "`n") | ConvertFrom-Json
+            if (-not $restore.ok -or -not $restore.encrypted -or $restore.tables_checked -lt 50 -or $restore.rows_checked -lt 15) {
+                throw "verify_backup_restore.py: неожиданный результат: $($restore | ConvertTo-Json -Compress -Depth 5)"
+            }
+            Write-Host "  verify_backup_restore.py -> encrypted dump, restore, $($restore.tables_checked) таблиц, $($restore.rows_checked) строк сверено" -ForegroundColor Green
+        } finally {
+            if ($null -ne $oldBackupKey) { $env:BACKUP_ENCRYPTION_KEY = $oldBackupKey } else { Remove-Item Env:BACKUP_ENCRYPTION_KEY -ErrorAction SilentlyContinue }
+        }
+    } finally {
+        Pop-Location
+    }
+
+    # Playwright E2E: сам поднимает временный Redis, uvicorn и прокси на реальной БД.
+    Invoke-Native "Playwright onboarding/console E2E (real API/PG/Redis)" "node" @("tests\console-e2e.cjs") $web
 }
 
 Invoke-Section "8/8 Секреты и git" {
+    $repoRoot = & git -C $projectRoot rev-parse --show-toplevel 2>$null
+    if ($LASTEXITCODE -ne 0) { $repoRoot = $null }
     if ($SkipScan) {
         $skipped.Add("Секреты: ws scan (-SkipScan)") | Out-Null
         Write-Host "  скан секретов пропущен (-SkipScan)" -ForegroundColor DarkYellow
@@ -339,7 +398,7 @@ Invoke-Section "8/8 Секреты и git" {
         }
         Push-Location -LiteralPath $projectRoot
         try {
-            & $wsCommand.Source scan
+            & $wsCommand.Source scan ($repoRoot ?? $projectRoot)
             if ($LASTEXITCODE -ne 0) {
                 throw "ws scan нашёл секреты"
             }
@@ -347,8 +406,8 @@ Invoke-Section "8/8 Секреты и git" {
             Pop-Location
         }
     }
-    if (Test-Path -LiteralPath (Join-Path $projectRoot ".git")) {
-        $tracked = & git -C $projectRoot ls-files
+    if ($repoRoot) {
+        $tracked = & git -C $repoRoot ls-files
         $gitTrackedCode = $LASTEXITCODE
         if ($gitTrackedCode -ne 0) {
             throw "git ls-files завершился с кодом $gitTrackedCode"

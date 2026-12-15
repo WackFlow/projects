@@ -1840,6 +1840,17 @@ async def superadmin_create_invite(
     return data
 
 
+@router.get("/superadmin/metrics")
+async def superadmin_metrics(
+    ctx: AuthContext = Depends(require_superadmin),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _ = ctx
+    from app.services.metrics_service import snapshot as metrics_snapshot
+
+    return await metrics_snapshot(session)
+
+
 @router.get("/superadmin/invites")
 async def superadmin_list_invites(
     ctx: AuthContext = Depends(require_superadmin),
@@ -2503,9 +2514,10 @@ async def apply_bulk_requests(
     cache = get_cache()
     scoped = cache.scope(org_id=ctx.org.id)
     token_data = await scoped.get(f"bulk_confirm:{token}") if token else None
+    if not isinstance(token_data, dict):
+        raise HTTPException(status_code=400, detail="Требуется подтверждение массового действия")
     mismatch = (
-        not isinstance(token_data, dict)
-        or token_data.get("action") != payload.action
+        token_data.get("action") != payload.action
         or int(token_data.get("org_id") or 0) != ctx.org.id
         or int(token_data.get("actor_id") or 0) != ctx.user.id
     )
@@ -4057,7 +4069,8 @@ async def update_appeal(
     if row is None or row.org_id != ctx.org.id:
         raise HTTPException(status_code=404, detail="Обращение не найдено")
     row.status = payload.status
-    row.resolved_at = datetime.now(UTC) if payload.status in {"resolved", "rejected"} else None
+    resolved_at = datetime.now(UTC) if payload.status in {"resolved", "rejected"} else None
+    row.resolved_at = resolved_at
     if row.kind == "appeal":
         incident = await session.get(Incident, row.incident_id)
         if incident is not None and incident.org_id == ctx.org.id:
@@ -4077,7 +4090,7 @@ async def update_appeal(
     return {
         "id": row.id,
         "status": row.status,
-        "resolved_at": row.resolved_at.isoformat() if row.resolved_at else None,
+        "resolved_at": resolved_at.isoformat() if resolved_at else None,
     }
 
 

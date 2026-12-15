@@ -146,7 +146,8 @@ def _max_attachments(message: dict[str, Any]) -> list[dict[str, Any]]:
     for item in message.get("attachments") or []:
         if not isinstance(item, dict):
             continue
-        payload = item.get("payload") if isinstance(item.get("payload"), dict) else item
+        raw_payload = item.get("payload")
+        payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else item
         file_name = payload.get("filename") or payload.get("file_name") or ""
         mime_type = payload.get("mime_type") or payload.get("content_type") or ""
         if not file_name and item.get("type"):
@@ -175,8 +176,12 @@ def max_update_to_event(update: dict[str, Any]) -> dict[str, Any] | None:
         chat_ext = _max_chat_external_id(update)
         if chat_ext is None:
             return None
-        sender = update.get("user")
-        user_id = sender.get("user_id") or sender.get("id") if isinstance(sender, dict) else None
+        callback_sender: Any = update.get("user")
+        user_id = (
+            callback_sender.get("user_id") or callback_sender.get("id")
+            if isinstance(callback_sender, dict)
+            else None
+        )
         return {
             "type": "callback",
             "platform": "max",
@@ -196,19 +201,20 @@ def max_update_to_event(update: dict[str, Any]) -> dict[str, Any] | None:
         }
     if not isinstance(message, dict):
         return None
-    sender = message.get("sender") if isinstance(message.get("sender"), dict) else {}
+    raw_sender = message.get("sender")
+    sender: dict[str, Any] = raw_sender if isinstance(raw_sender, dict) else {}
     user_id = sender.get("user_id") or sender.get("id") or update.get("user_id")
     if user_id is None:
         return None
     chat_ext = _max_chat_external_id(update)
     if chat_ext is None:
         return None
-    text = str(
-        (message.get("body") or {}).get("text")
-        if isinstance(message.get("body"), dict)
-        else message.get("text") or ""
-    )
+    raw_body = message.get("body")
+    body: dict[str, Any] = raw_body if isinstance(raw_body, dict) else {}
+    text = str(body.get("text") or "") if body else str(message.get("text") or "")
     attachments = _max_attachments(message)
+    raw_sender_chat = sender.get("chat")
+    sender_chat: dict[str, Any] = raw_sender_chat if isinstance(raw_sender_chat, dict) else {}
     event_type = "message" if update_type in {"message_created", "message"} else update_type
     return {
         "type": event_type,
@@ -228,9 +234,7 @@ def max_update_to_event(update: dict[str, Any]) -> dict[str, Any] | None:
             "urls": [str(link) for link in message.get("urls") or [] if isinstance(link, str)],
             "caption": str(message.get("caption") or ""),
             "attachments": attachments,
-            "sender_chat": str((sender.get("chat") or {}).get("title"))
-            if isinstance(sender.get("chat"), dict)
-            else None,
+            "sender_chat": str(sender_chat.get("title")) if sender_chat else None,
             "forward_origin": "max:forward" if message.get("forwarded") else None,
             "is_forwarded": bool(message.get("forwarded")),
         },

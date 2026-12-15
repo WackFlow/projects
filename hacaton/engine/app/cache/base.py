@@ -28,6 +28,7 @@ class Cache(Protocol):
     async def get_list(self, key: str) -> list[Any]: ...
     def scope(self, *, org_id: int | None = None, chat_id: int | None = None) -> Cache: ...
     async def close(self) -> None: ...
+    async def health(self) -> bool: ...
 
 
 class MemoryCache:
@@ -103,6 +104,9 @@ class MemoryCache:
 
     async def close(self) -> None:
         self._values.clear()
+
+    async def health(self) -> bool:
+        return True
 
 
 class RedisCache:
@@ -253,6 +257,16 @@ class RedisCache:
             except Exception as exc:
                 logger.warning("Не удалось закрыть Redis-клиент (%s)", type(exc).__name__)
         await self._fallback.close()
+
+    async def health(self) -> bool:
+        ping = getattr(self._client, "ping", None)
+        if ping is None:
+            return True
+        try:
+            result = await asyncio.wait_for(ping(), timeout=2.0)
+            return bool(result)
+        except Exception:
+            return False
 
 
 _cache: Cache | None = None

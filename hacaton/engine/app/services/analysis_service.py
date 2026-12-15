@@ -34,6 +34,7 @@ from app.services.llm_budget import (
 )
 from app.services.llm_client import JudgeAttempt, JudgeDecision, judge_message_detailed
 from app.services.llm_usage import get_daily_usage, record_llm_usage
+from app.services.metrics_service import record_cache_hit, record_layer
 from app.services.settings import get_blacklist_values, get_llm_config
 
 
@@ -138,6 +139,7 @@ async def analyze_text(
     trace: dict[str, Any] = {"L0": {"normalized_empty": not bool(normalize_text(text))}}
     if not text.strip():
         verdict = aggregate([], review_threshold=review_threshold, block_threshold=block_threshold)
+        record_layer("L0", verdict.action.value)
         return AnalysisOutcome(
             findings=[],
             verdict=verdict,
@@ -313,6 +315,7 @@ async def analyze_text(
                 except ValueError:
                     ledger_decision = None
                 if ledger_decision is not None:
+                    record_cache_hit("llm_ledger")
                     attempt = JudgeAttempt(
                         status="cached",
                         decision=ledger_decision,
@@ -598,6 +601,7 @@ async def analyze_text(
     trace["decision"]["reason_code"] = reason_code
 
     latency_ms = int((time.perf_counter() - started) * 1000)
+    record_layer(layer, final_verdict.action.value)
     return AnalysisOutcome(
         findings=findings,
         verdict=final_verdict,

@@ -54,6 +54,7 @@ from app.services.face_control import (
     check_external_reputation,
 )
 from app.services.identity_service import resolve_identity_aliases
+from app.services.metrics_service import record_cache_hit
 from app.services.policy_service import create_initial_policy_version
 from app.services.quota_service import (
     enforce_chat_quota,
@@ -746,6 +747,7 @@ async def _process_event(
         )
     immunity_key = f"un:{chat.id}:{user.id}"
     if await cache.get(immunity_key):
+        record_cache_hit("immunity")
         return EventResponse(
             layer="L0",
             trace={"L0": {"skipped": "immunity", "immunity": True}},
@@ -928,6 +930,8 @@ async def _process_event(
 
     context_scoped = get_context_cache().scope(org_id=chat.org_id, chat_id=chat.id)
     context_list = await context_scoped.get_list("chatbuf")
+    if context_list:
+        record_cache_hit("context")
     context = [str(item.get("text", "")) for item in context_list if isinstance(item, dict)][-5:]
     if event.type == "message":
         ctx_ttl = max(60, int(get_settings().context_cache_ttl_seconds))
@@ -1020,6 +1024,8 @@ async def _process_event(
     if rate_count is not None:
         l0_trace["rate"] = rate_count
     if simhash_result is not None:
+        if simhash_result.matched:
+            record_cache_hit("simhash")
         trace["simhash"] = simhash_result.simhash
         trace["cluster_id"] = simhash_result.cluster_id
         l0_trace["simhash_matched"] = simhash_result.matched

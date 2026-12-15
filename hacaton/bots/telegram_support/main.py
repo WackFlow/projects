@@ -19,6 +19,7 @@ from aiogram.types import (
 
 from bots.common.config import BotSettings, get_bot_settings
 from bots.common.engine_client import EngineClient, EngineError
+from bots.common.logging_config import configure_json_logging, install_request_middleware
 
 logger = logging.getLogger(__name__)
 
@@ -286,6 +287,7 @@ def build_router() -> Router:
 def build_dispatcher(client: EngineClient) -> Dispatcher:
     dispatcher = Dispatcher()
     dispatcher.include_router(build_router())
+    install_request_middleware(dispatcher)
     return dispatcher
 
 
@@ -296,9 +298,7 @@ async def setup_commands(bot: Bot) -> None:
 
 
 async def run() -> None:
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
+    configure_json_logging()
     settings = get_bot_settings()
     if not settings.telegram_support_bot_token:
         if settings.bots_dry_run:

@@ -24,6 +24,7 @@ from aiogram.types import (
 
 from bots.common.config import BotSettings, get_bot_settings
 from bots.common.engine_client import EngineClient, EngineError
+from bots.common.logging_config import configure_json_logging, install_request_middleware
 
 logger = logging.getLogger(__name__)
 
@@ -1188,13 +1189,12 @@ def build_dispatcher() -> Dispatcher:
     if getattr(router, "parent_router", None) is not None:
         router._parent_router = None
     dispatcher.include_router(router)
+    install_request_middleware(dispatcher)
     return dispatcher
 
 
 async def run() -> None:
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
+    configure_json_logging()
     settings = get_bot_settings()
     if settings.bots_dry_run:
         logger.info("BOTS_DRY_RUN: запуск Конфигуратора пропущен")

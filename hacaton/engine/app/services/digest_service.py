@@ -51,7 +51,8 @@ async def build_org_digest(
     by_cluster: dict[str, int] = {}
     for row in incidents:
         by_verdict[row.verdict] = by_verdict.get(row.verdict, 0) + 1
-        by_category[row.category] = by_category.get(row.category, 0) + 1
+        if row.category:
+            by_category[row.category] = by_category.get(row.category, 0) + 1
         by_status[row.status] = by_status.get(row.status, 0) + 1
         if row.cluster_id:
             by_cluster[row.cluster_id] = by_cluster.get(row.cluster_id, 0) + 1

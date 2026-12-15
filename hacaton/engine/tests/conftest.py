@@ -20,8 +20,13 @@ for _secret_env in (
     "VK_GROUP_TOKEN",
     "MAX_BOT_TOKEN",
     "JWT_SECRET",
+    "METRICS_TOKEN",
+    "SECRET_KEY_RING",
+    "CONTEXT_REDIS_URL",
 ):
     os.environ[_secret_env] = ""
+os.environ["ENCRYPT_SENSITIVE_DATA"] = "false"
+os.environ["METRICS_TOKEN"] = ""
 
 os.environ.setdefault("INTERNAL_SERVICE_TOKEN", "dev-internal-token-change-me")
 _DEFAULT_TEST_DB = "postgresql+asyncpg://postgres@localhost:5432/chat_shield_test"

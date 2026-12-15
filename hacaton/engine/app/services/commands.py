@@ -838,13 +838,13 @@ async def handle_command(
         )
     if cmd in {"kick", "dkick", "skick"}:
         silent = bool(req.quiet or cmd == "skick")
-        actions: list[Action] = []
+        kick_actions: list[Action] = []
         if cmd == "dkick" and req.target.message_id:
-            actions.append(Action(type="delete_message", message_id=req.target.message_id))
-        actions.append(Action(type="kick", user_id=str(target_id), text=reason))
+            kick_actions.append(Action(type="delete_message", message_id=req.target.message_id))
+        kick_actions.append(Action(type="kick", user_id=str(target_id), text=reason))
         return CommandResult(
             text=f"Пользователь {req.target.username or target_id} кикнут.",
-            actions=actions,
+            actions=kick_actions,
             silent=silent,
         )
     if cmd == "banlist":
@@ -1062,7 +1062,9 @@ async def handle_command(
             target_stmt = target_stmt.where(Chat.network_id == chat.network_id)
         org_chats = list((await session.execute(target_stmt)).scalars().all())
         other_ids = [c.external_id for c in org_chats if c.id != chat.id]
-        aliases = await resolve_identity_aliases(session, chat.org_id, chat.platform, target_id)
+        aliases = await resolve_identity_aliases(
+            session, chat.org_id, chat.platform, str(target_id or "")
+        )
         actions: list[Action] = []
         if cmd == "gban":
             entry_stmt = select(BlacklistEntry).where(

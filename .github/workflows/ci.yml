@@ -1,0 +1,176 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-and-e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7.4.9-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      HACATON_VERIFICATION: "1"
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/chat_shield_verify
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/chat_shield_verify
+      INTERNAL_SERVICE_TOKEN: dev-internal-token-change-me
+      SECRET_KEY: dev-secret-key-change-me-please-32b==
+      PYTHONPATH: ${{ github.workspace }}/hacaton
+      PYTHON_BIN: python
+      REDIS_URL: ""
+      LLM_PROVIDER: disabled
+      LLM_BASE_URL: http://127.0.0.1:9
+      LLM_API_KEY: ""
+      ENABLE_RDAP: "false"
+      BOTS_DRY_RUN: "true"
+      PGPASSWORD: postgres
+      E2E_EXTERNAL_REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.16"
+          cache: pip
+          cache-dependency-path: hacaton/engine/requirements*.lock
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.24.0"
+          cache: npm
+          cache-dependency-path: hacaton/web/package-lock.json
+
+      - name: Install system clients
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Install locked Python dependencies
+        working-directory: hacaton
+        run: python -m pip install -r engine/requirements.lock -r engine/requirements-dev.lock
+
+      - name: Ruff + basedpyright (blocking)
+        working-directory: hacaton/engine
+        run: |
+          python -m ruff check app scripts migrations tests
+          python -m ruff format --check app scripts migrations tests
+          basedpyright app
+
+      - name: Ruff bots
+        working-directory: hacaton
+        run: |
+          python -m ruff check bots --config bots/pyproject.toml
+          python -m ruff format --check bots
+
+      - name: Migration upgrade/downgrade cycle on disposable DBs
+        working-directory: hacaton/engine
+        run: |
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -q \
+            -c 'DROP DATABASE IF EXISTS chat_shield_verify WITH (FORCE);' \
+            -c 'CREATE DATABASE chat_shield_verify;' \
+            -c 'DROP DATABASE IF EXISTS chat_shield_verify_cycle WITH (FORCE);' \
+            -c 'CREATE DATABASE chat_shield_verify_cycle;'
+          alembic -c alembic.ini upgrade head
+          DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/chat_shield_verify_cycle \
+            alembic -c alembic.ini upgrade head
+          DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/chat_shield_verify_cycle \
+            alembic -c alembic.ini downgrade base
+          DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/chat_shield_verify_cycle \
+            alembic -c alembic.ini upgrade head
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -q \
+            -c 'DROP DATABASE IF EXISTS chat_shield_verify_cycle WITH (FORCE);'
+
+      - name: Engine pytest + acceptance
+        working-directory: hacaton/engine
+        run: |
+          python -m pytest -q
+          python -m pytest -q tests/test_vertical_slice.py
+
+      - name: Eval holdout enforced
+        working-directory: hacaton/engine
+        run: python scripts/eval.py --enforce
+
+      - name: Bots pytest + acceptance
+        working-directory: hacaton
+        run: |
+          python -m pytest bots/tests -q
+          python -m pytest bots/tests/test_moderator_mvp.py -q
+
+      - name: Web lint, types, dist and Space bundle
+        working-directory: hacaton/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run lint
+          npm run typecheck
+          npm run build
+          npm run build:space
+          npx playwright install --with-deps chromium
+          node tests/onboarding-smoke.cjs
+
+      - name: Playwright E2E on real API/PostgreSQL/Redis
+        working-directory: hacaton/web
+        run: node tests/console-e2e.cjs
+
+      - name: Operational scripts (idempotent seed + backup/restore verify)
+        working-directory: hacaton/engine
+        run: |
+          python scripts/seed_demo.py --database-url "$DATABASE_URL"
+          python scripts/seed_demo.py --database-url "$DATABASE_URL"
+          BACKUP_ENCRYPTION_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')" \
+            python scripts/verify_backup_restore.py
+
+  audit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.16"
+
+      - name: Python dependency audit
+        working-directory: hacaton
+        run: |
+          python -m pip install pip-audit
+          pip-audit -r engine/requirements.lock
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.24.0"
+
+      - name: npm dependency audit
+        working-directory: hacaton/web
+        run: npm audit --audit-level=high
+
+      - name: Secret audit (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

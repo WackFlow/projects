@@ -270,9 +270,10 @@ async def register_email(
     await session.flush()
     org: Organization
     if invitation is not None and invitation.kind == "member" and invitation.org_id is not None:
-        org = await session.get(Organization, invitation.org_id)
-        if org is None or org.deleted_at is not None:
+        invited_org = await session.get(Organization, invitation.org_id)
+        if invited_org is None or invited_org.deleted_at is not None:
             raise InvitationError("Организация приглашения не найдена")
+        org = invited_org
         membership = (
             await session.execute(
                 select(Membership).where(Membership.org_id == org.id, Membership.user_id == user.id)

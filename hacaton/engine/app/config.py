@@ -87,7 +87,6 @@ class Settings(BaseSettings):
     bots_dry_run: bool = False
     vk_group_token: str = ""
     vk_group_id: str = ""
-    max_bot_token: str = ""
     enable_rdap: bool = False
     rate_limit_anonymous_per_minute: int = 60
     rate_limit_api_key_per_minute: int = 600
@@ -150,6 +149,10 @@ class Settings(BaseSettings):
     max_webhook_secret: str = ""
     max_profile: str = "moderator"
     max_enabled: bool = True
+    metrics_token: str = ""
+    watchdog_interval_seconds: int = 60
+    webhook_stale_seconds: int = 300
+    action_stale_seconds: int = 300
 
     @property
     def verified_email_domain_list(self) -> list[str]:

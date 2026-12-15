@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from bots.common.actions import ActionResult, execute_actions
+from bots.common.logging_config import current_request_id, new_request_id
 
 logger = logging.getLogger(__name__)
 
@@ -48,10 +49,18 @@ class EngineClient:
             await self._client.aclose()
             self._client = None
 
+    def _headers(self, *, internal: bool = True) -> dict[str, str]:
+        headers: dict[str, str] = {
+            "X-Request-ID": current_request_id() or new_request_id(),
+        }
+        if internal:
+            headers["X-Internal-Token"] = self.internal_token
+        return headers
+
     async def _post(
         self, path: str, payload: dict[str, Any], *, internal: bool = True
     ) -> dict[str, Any]:
-        headers = {"X-Internal-Token": self.internal_token} if internal else {}
+        headers = self._headers(internal=internal)
         try:
             response = await self._get_client().post(path, json=payload, headers=headers)
         except httpx.HTTPError as exc:
@@ -69,7 +78,7 @@ class EngineClient:
         return data
 
     async def _get(self, path: str, *, internal: bool = True) -> dict[str, Any]:
-        headers = {"X-Internal-Token": self.internal_token} if internal else {}
+        headers = self._headers(internal=internal)
         try:
             response = await self._get_client().get(path, headers=headers)
         except httpx.HTTPError as exc:

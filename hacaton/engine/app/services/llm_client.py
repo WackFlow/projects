@@ -213,6 +213,9 @@ async def judge_message_detailed(
         except ValidationError:
             cached_decision = None
         if cached_decision is not None:
+            from app.services.metrics_service import record_cache_hit
+
+            record_cache_hit("llm")
             return JudgeAttempt(
                 status="cached",
                 decision=cached_decision,
