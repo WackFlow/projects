@@ -1054,34 +1054,38 @@ async def handle_command(
         return CommandResult(text=f"Автокик неактивных настроен на {days} дн.")
 
     if cmd in {"gban", "gunban", "gmute", "gunmute", "gkick"}:
+        from app.services.identity_service import resolve_identity_aliases
+
         scope_name = "network" if chat.network_id is not None else "org"
         target_stmt = select(Chat).where(Chat.org_id == chat.org_id)
         if chat.network_id is not None:
             target_stmt = target_stmt.where(Chat.network_id == chat.network_id)
         org_chats = list((await session.execute(target_stmt)).scalars().all())
         other_ids = [c.external_id for c in org_chats if c.id != chat.id]
+        aliases = await resolve_identity_aliases(session, chat.org_id, chat.platform, target_id)
         actions: list[Action] = []
         if cmd == "gban":
             entry_stmt = select(BlacklistEntry).where(
                 BlacklistEntry.scope == scope_name,
                 BlacklistEntry.org_id == chat.org_id,
                 BlacklistEntry.kind == "user",
-                BlacklistEntry.value == str(target_id),
+                BlacklistEntry.value.in_(aliases),
             )
             if chat.network_id is not None:
                 entry_stmt = entry_stmt.where(BlacklistEntry.network_id == chat.network_id)
-            existing_entry = (await session.execute(entry_stmt)).scalar_one_or_none()
+            existing_entry = (await session.execute(entry_stmt)).scalars().first()
             if existing_entry is None:
-                session.add(
-                    BlacklistEntry(
-                        scope=scope_name,
-                        org_id=chat.org_id,
-                        network_id=chat.network_id,
-                        kind="user",
-                        value=str(target_id),
-                        reason=reason,
+                for alias in sorted(aliases):
+                    session.add(
+                        BlacklistEntry(
+                            scope=scope_name,
+                            org_id=chat.org_id,
+                            network_id=chat.network_id,
+                            kind="user",
+                            value=alias,
+                            reason=reason,
+                        )
                     )
-                )
             else:
                 existing_entry.reason = reason
             actions.append(
@@ -1097,7 +1101,7 @@ async def handle_command(
                 BlacklistEntry.scope == scope_name,
                 BlacklistEntry.org_id == chat.org_id,
                 BlacklistEntry.kind == "user",
-                BlacklistEntry.value == str(target_id),
+                BlacklistEntry.value.in_(aliases),
             )
             if chat.network_id is not None:
                 entry_stmt = entry_stmt.where(BlacklistEntry.network_id == chat.network_id)

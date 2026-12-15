@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from bots.common.actions import ActionResult, execute_actions
-from bots.common.config import BotSettings, get_bot_settings
+from bots.common.config import BotSettings, get_bot_settings, parse_vk_groups
 from bots.common.engine_client import EngineClient, EngineError, process_action_queue
 from bots.common.intake import (
     attach_delivery_ids,
@@ -25,6 +25,12 @@ VK_API_VERSION = "5.199"
 VK_LONG_POLL_HOSTS = frozenset({"lp.vk.com", "im.vk.com", "vk.com"})
 VK_REQUEST_TIMEOUT = 10.0
 VK_LONG_POLL_TIMEOUT = 40.0
+VK_RECONNECT_BASE_SECONDS = 2.0
+VK_RECONNECT_MAX_SECONDS = 60.0
+
+
+def reconnect_delay(attempt: int, *, base: float = VK_RECONNECT_BASE_SECONDS) -> float:
+    return min(VK_RECONNECT_MAX_SECONDS, max(0.1, float(base)) * (2 ** max(0, int(attempt))))
 
 
 def extract_vk_urls(attachments: list[dict[str, Any]] | None) -> list[str]:
@@ -474,6 +480,7 @@ async def long_poll_one(
     token = str(config["token"])
     org_id = config.get("org_id")
     ensured: set[str] = set()
+    failures = 0
     while True:
         try:
             response = await client_http.get(
@@ -484,15 +491,18 @@ async def long_poll_one(
             data = response.json()
             server = data.get("response")
             if not server:
-                logger.warning("VK long poll server не получен")
-                await asyncio.sleep(5)
+                logger.warning("VK long poll server не получен (group=%s)", group_id)
+                failures += 1
+                await asyncio.sleep(reconnect_delay(failures))
                 continue
+            failures = 0
             key = server["key"]
             ts = server["ts"]
             server_url = str(server.get("server") or "")
             if not is_allowed_vk_long_poll_url(server_url):
-                logger.warning("VK long poll server отклонён белым списком")
-                await asyncio.sleep(5)
+                logger.warning("VK long poll server отклонён белым списком (group=%s)", group_id)
+                failures += 1
+                await asyncio.sleep(reconnect_delay(failures))
                 continue
             while True:
                 poll = await client_http.get(
@@ -529,15 +539,38 @@ async def long_poll_one(
                     continue
                 ts = next_ts
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-            logger.info("VK polling ошибка: %s", type(exc).__name__)
-            await asyncio.sleep(5)
+            failures += 1
+            delay = reconnect_delay(failures)
+            logger.info(
+                "VK polling ошибка (group=%s): %s, reconnect через %.1f с",
+                group_id,
+                type(exc).__name__,
+                delay,
+            )
+            await asyncio.sleep(delay)
 
 
 async def run_for_config(
     config: dict[str, Any], client: EngineClient, http_client: httpx.AsyncClient
 ) -> None:
     executor = VkAdapter(str(config["token"]))
-    await long_poll_one(config, client, executor, http_client)
+    attempt = 0
+    while True:
+        try:
+            await long_poll_one(config, client, executor, http_client)
+            attempt = 0
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            attempt += 1
+            delay = reconnect_delay(attempt)
+            logger.warning(
+                "VK сообщество %s переподключается после %s через %.1f с",
+                config.get("group_id"),
+                type(exc).__name__,
+                delay,
+            )
+            await asyncio.sleep(delay)
 
 
 async def action_queue_loop(
@@ -577,6 +610,8 @@ async def main_async() -> None:
                 configs = list(data.get("items") or [])
             except EngineError as exc:
                 logger.info("Конфигурация VK из движка недоступна: %s", exc)
+            if not configs:
+                configs = parse_vk_groups(settings.vk_groups)
             if not configs and settings.vk_group_token and settings.vk_group_id:
                 configs = [
                     {

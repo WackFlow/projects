@@ -215,6 +215,13 @@ async def test_org_quota_chats_webhooks_and_event_rate(
     from app.api import routes_panel
 
     token, org_id, _ = await _register(client, "quotas@example.com", "Quotas")
+
+    class _FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return datetime(2026, 1, 1, 12, 0, 0, tzinfo=tz or UTC)
+
+    monkeypatch.setattr("app.services.quota_service.datetime", _FixedDateTime)
     async with get_session_factory()() as session:
         org = await session.get(Organization, org_id)
         assert org is not None

@@ -2,10 +2,10 @@
 
 ## CURRENT_STATE
 
-- Current phase: 6, starting integrations. Phase 5 complete and verified: manual approval default with verified-domain/platform-invite auto-approval, onboarding progress, member invitations + owner/admin/viewer RBAC + ownership transfer + soft org deletion, email verification/password reset/change with session revocation, Trial/Free/Pro/Enterprise configurable quotas + Usage console, org/chat shadow dry-run mode with suppressed actions + dry_run incidents/traces, policy simulator + JSON export/import/one-click rollback, scheduled/on-demand incident digests, anti-phishing trainer, bot permissions/privacy diagnostics API/UI, ru/en toggle + accessibility/mobile/reduced-motion fixes.
-- Last green commit: Phase 5 checkpoint commit (see `git log -n 1 --oneline`), full synchronous `verify.ps1` exit 0 (engine 315 passed/1 skipped, vertical slice 34 passed, bots 137 passed, moderator 24 passed, web build + Space build, smoke, secret scan, eval gates + mock L2 gate PASS); Alembic `base -> head -> base -> head` cycle verified on disposable DB.
-- Current Alembic source head: `0014_product_governance`; committed head `0014_product_governance`.
-- Remaining: Phase 6-8 unchecked items below.
+- Current phase: 7, starting operations and quality. Phase 6 complete and verified: truthful Telegram/VK/Max capability API + UI badge table, profiled token-configured Max service with signed webhook intake, resilient multi-community VK polling/reconnect, org-scoped platform identity links + cross-platform gban/strikes, webhook schema_version 1.0 + idempotency headers + dual signing secret rotation + endpoint breakers + jittered retries + console requeue, JSON/CEF SIEM audit export and Slack/Discord alert presets, join-to-first-link velocity + multi-chat forward-blast anti-spam + per-rule FP rate report.
+- Last green commit: Phase 6 checkpoint commit (see `git log -n 1 --oneline`), full synchronous `verify.ps1` exit 0 (engine 321 passed/1 skipped, vertical slice 34 passed, bots 140 passed, moderator 24 passed, web build + Space build, smoke, secret scan, eval gates + mock L2 gate PASS); Alembic `base -> head -> base -> head` cycle verified on disposable DB.
+- Current Alembic source head: `0015_integrations`; committed head `0015_integrations`.
+- Remaining: Phase 7-8 unchecked items below.
 - On resumption: read this file and `git log -n 5 --oneline` first. Continue at the first unchecked item. Update after each sub-deliverable and before each commit. Do not advance without a synchronous, full `verify.ps1` exit 0 and the named phase commit. Exercise every migration both ways on a disposable DB. Never inspect `.env` or credentials, spend on live providers, or deploy remotely.
 - Preserve approval/onboarding, Playground, Demo, all three Telegram bots, VK, networks/gban, signed webhooks, BYOK analytics, and the Space build.
 
@@ -88,15 +88,15 @@
 
 ## Phase 6: integrations
 
-- [ ] 6.1 Truthful Telegram/VK/Max capability API and badge table.
-- [ ] 6.1 Token-configured profiled Max service; resilient multi-community VK polling/reconnect.
-- [ ] 6.1 Org-scoped platform identity links and cross-platform gban/strikes.
-- [ ] 6.2 Outbound schema_version 1.0 and idempotency headers.
-- [ ] 6.2 Dual active signing secrets, endpoint breakers, jittered retries and console delivery requeue.
-- [ ] 6.2 JSON/CEF SIEM audit exports and Slack/Discord alert presets.
-- [ ] 6.3 Join-to-first-link velocity, multi-chat forwarded-channel blasts and per-rule FP rates.
-- [ ] Checkpoint: capability, dual HMAC, endpoint breaker, SIEM and join velocity tests.
-- [ ] Update tracker, full synchronous verification; commit `feat(integrations): versioned webhooks, dual-secret rotation, SIEM export, and behavioral anti-spam`.
+- [x] 6.1 Truthful Telegram/VK/Max capability API and badge table.
+- [x] 6.1 Token-configured profiled Max service; resilient multi-community VK polling/reconnect.
+- [x] 6.1 Org-scoped platform identity links and cross-platform gban/strikes.
+- [x] 6.2 Outbound schema_version 1.0 and idempotency headers.
+- [x] 6.2 Dual active signing secrets, endpoint breakers, jittered retries and console delivery requeue.
+- [x] 6.2 JSON/CEF SIEM audit exports and Slack/Discord alert presets.
+- [x] 6.3 Join-to-first-link velocity, multi-chat forwarded-channel blasts and per-rule FP rates.
+- [x] Checkpoint: capability, dual HMAC, endpoint breaker, SIEM and join velocity tests.
+- [x] Update tracker, full synchronous verification; commit `feat(integrations): versioned webhooks, dual-secret rotation, SIEM export, and behavioral anti-spam`.
 
 ## Phase 7: operations and quality
 

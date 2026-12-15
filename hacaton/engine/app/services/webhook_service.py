@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -12,6 +13,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.core.circuit_breaker import get_circuit_breaker
 from app.core.security import decrypt_secret, sign_webhook_request
 from app.models.entities import Webhook, WebhookDelivery
 from app.pipeline.links import UnsafeUrlError, assert_safe_outbound_url, parse_url
@@ -25,9 +27,14 @@ WEBHOOK_MAX_ATTEMPTS = 3
 WEBHOOK_RETRY_BACKOFF_SECONDS: tuple[int, ...] = (2, 10)
 WEBHOOK_DELIVERY_TTL_DAYS = 14
 WEBHOOK_SIGNATURE_HEADER = "X-EasyContur-Signature"
+WEBHOOK_SECONDARY_SIGNATURE_HEADER = "X-EasyContur-Signature-Secondary"
 WEBHOOK_TIMESTAMP_HEADER = "X-EasyContur-Timestamp"
 WEBHOOK_EVENT_HEADER = "X-EasyContur-Event"
 WEBHOOK_DELIVERY_HEADER = "X-EasyContur-Delivery"
+WEBHOOK_IDEMPOTENCY_HEADER = "X-EasyContur-Idempotency"
+WEBHOOK_SCHEMA_VERSION = "1.0"
+WEBHOOK_PRESETS = frozenset({"generic", "slack", "discord"})
+WEBHOOK_SCHEMA_HEADER = "X-EasyContur-Schema-Version"
 
 
 class WebhookUrlError(ValueError):
@@ -107,8 +114,35 @@ def mask_webhook_payload(value: Any, depth: int = 0) -> Any:
     return value
 
 
-def build_webhook_body(event: str, payload: dict[str, Any]) -> bytes:
-    return json.dumps({"event": event, "data": payload}, ensure_ascii=False).encode("utf-8")
+def _alert_summary(event: str, payload: dict[str, Any]) -> str:
+    parts = [f"[EasyContur] {event}"]
+    for key in ("verdict", "category", "score", "incident_id", "chat_id"):
+        value = payload.get(key)
+        if value is not None:
+            parts.append(f"{key}={value}")
+    if payload.get("dry_run"):
+        parts.append("dry_run=true")
+    return " ".join(parts)
+
+
+def build_webhook_body(
+    event: str,
+    payload: dict[str, Any],
+    *,
+    schema_version: str = WEBHOOK_SCHEMA_VERSION,
+    preset: str = "generic",
+) -> bytes:
+    body: dict[str, Any] = {
+        "schema_version": schema_version,
+        "event": event,
+        "data": payload,
+    }
+    normalized_preset = (preset or "generic").strip().lower()
+    if normalized_preset == "slack":
+        body["text"] = _alert_summary(event, payload)
+    elif normalized_preset == "discord":
+        body["content"] = _alert_summary(event, payload)
+    return json.dumps(body, ensure_ascii=False).encode("utf-8")
 
 
 async def enqueue_webhooks(
@@ -156,12 +190,22 @@ async def enqueue_webhooks(
         deliveries.append(delivery)
     if deliveries:
         await session.flush()
+        for delivery in deliveries:
+            if delivery.id is not None and not delivery.idempotency_key:
+                delivery.idempotency_key = f"delivery-{delivery.id}"
+        await session.flush()
     return deliveries
 
 
-def _backoff_seconds(attempt: int) -> int:
+def _backoff_seconds(attempt: int, *, rng: random.Random | None = None) -> float:
     index = min(max(attempt - 1, 0), len(WEBHOOK_RETRY_BACKOFF_SECONDS) - 1)
-    return WEBHOOK_RETRY_BACKOFF_SECONDS[index]
+    base = float(WEBHOOK_RETRY_BACKOFF_SECONDS[index])
+    jitter_ratio = max(0.0, min(0.9, float(get_settings().webhook_jitter_ratio)))
+    if jitter_ratio <= 0:
+        return base
+    generator = rng or random
+    factor = 1.0 + generator.uniform(-jitter_ratio, jitter_ratio)
+    return max(0.1, base * factor)
 
 
 async def process_pending_deliveries(
@@ -197,6 +241,8 @@ async def process_pending_deliveries(
             continue
         secret = decrypt_secret(webhook.secret_enc)
         if not secret:
+            if delivery.payload:
+                delivery.payload_archive = dict(delivery.payload)
             delivery.status = "failed"
             delivery.error = "secret_missing"
             delivery.payload = {}
@@ -207,6 +253,8 @@ async def process_pending_deliveries(
         try:
             validate_webhook_url(webhook.url, resolve_dns=True)
         except WebhookUrlError as exc:
+            if delivery.payload:
+                delivery.payload_archive = dict(delivery.payload)
             delivery.status = "failed"
             delivery.error = f"unsafe_url: {exc}"[:300]
             delivery.payload = {}
@@ -214,17 +262,44 @@ async def process_pending_deliveries(
             failed += 1
             processed += 1
             continue
+        breaker = get_circuit_breaker(
+            f"webhook:{webhook.id}",
+            failure_threshold=int(get_settings().webhook_breaker_failure_threshold or 5),
+            recovery_timeout=float(get_settings().webhook_breaker_recovery_seconds or 60),
+        )
+        if not breaker.allow_request():
+            delivery.error = "circuit_open"
+            delivery.next_attempt_at = moment + timedelta(
+                seconds=max(1.0, breaker.retry_after_seconds())
+            )
+            processed += 1
+            await session.flush()
+            continue
 
-        body = build_webhook_body(delivery.event, dict(delivery.payload or {}))
+        secondary_secret = decrypt_secret(webhook.secret_secondary_enc or "")
+        body = build_webhook_body(
+            delivery.event,
+            dict(delivery.payload or {}),
+            schema_version=webhook.schema_version or WEBHOOK_SCHEMA_VERSION,
+            preset=webhook.preset or "generic",
+        )
         timestamp = str(int(moment.timestamp()))
         signature = sign_webhook_request(secret, timestamp, body)
+        if not delivery.idempotency_key:
+            delivery.idempotency_key = f"delivery-{delivery.id}"
         headers = {
             "Content-Type": "application/json",
+            WEBHOOK_SCHEMA_HEADER: webhook.schema_version or WEBHOOK_SCHEMA_VERSION,
             WEBHOOK_SIGNATURE_HEADER: f"sha256={signature}",
             WEBHOOK_TIMESTAMP_HEADER: timestamp,
             WEBHOOK_EVENT_HEADER: delivery.event,
             WEBHOOK_DELIVERY_HEADER: str(delivery.id),
+            WEBHOOK_IDEMPOTENCY_HEADER: delivery.idempotency_key,
+            "Idempotency-Key": delivery.idempotency_key,
         }
+        if secondary_secret:
+            secondary_signature = sign_webhook_request(secondary_secret, timestamp, body)
+            headers[WEBHOOK_SECONDARY_SIGNATURE_HEADER] = f"sha256={secondary_signature}"
         status_code: int | None = None
         error = ""
         ok = False
@@ -254,14 +329,18 @@ async def process_pending_deliveries(
         delivery.http_status = status_code
         processed += 1
         if ok:
+            breaker.record_success()
             delivery.status = "delivered"
             delivery.delivered_at = moment
             delivery.error = ""
             delivery.payload = {}
             delivered += 1
         else:
+            breaker.record_failure()
             delivery.error = error[:300]
             if delivery.attempts >= int(delivery.max_attempts or WEBHOOK_MAX_ATTEMPTS):
+                if delivery.payload:
+                    delivery.payload_archive = dict(delivery.payload)
                 delivery.status = "failed"
                 delivery.payload = {}
                 failed += 1
@@ -272,6 +351,32 @@ async def process_pending_deliveries(
                 )
         await session.flush()
     return {"processed": processed, "delivered": delivered, "failed": failed}
+
+
+async def requeue_delivery(
+    session: AsyncSession,
+    *,
+    org_id: int,
+    delivery_id: int,
+    now: datetime | None = None,
+) -> WebhookDelivery | None:
+    moment = _utc(now)
+    delivery = await session.get(WebhookDelivery, delivery_id)
+    if delivery is None or delivery.org_id != org_id:
+        return None
+    payload = dict(delivery.payload_archive or delivery.payload or {})
+    delivery.status = "pending"
+    delivery.attempts = 0
+    delivery.http_status = None
+    delivery.error = ""
+    delivery.next_attempt_at = moment
+    delivery.last_attempt_at = None
+    delivery.delivered_at = None
+    delivery.payload = payload
+    if not delivery.idempotency_key:
+        delivery.idempotency_key = f"delivery-{delivery.id}"
+    await session.flush()
+    return delivery
 
 
 async def purge_expired_deliveries(session: AsyncSession, *, now: datetime | None = None) -> int:

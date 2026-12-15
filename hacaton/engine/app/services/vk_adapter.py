@@ -55,7 +55,13 @@ def _message_event(message: dict[str, Any], event_type: str = "message") -> Even
             "id": str(cid) if cid is not None else None,
             "text": text,
             "urls": urls,
+            "has_link": bool(urls),
             "is_forwarded": bool(message.get("fwd_messages") or message.get("is_forwarded")),
+            "forwarded_from": (
+                f"vk:forward:{str(message.get('fwd_messages'))[:80]}"
+                if message.get("fwd_messages")
+                else None
+            ),
         },
     )
 

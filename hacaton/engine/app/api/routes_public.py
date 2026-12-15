@@ -35,6 +35,7 @@ from app.models.entities import Organization
 from app.pipeline.base import as_dict
 from app.services.analysis_service import AnalysisOutcome, analyze_text, check_request
 from app.services.audience_service import enqueue_action
+from app.services.capabilities_service import capabilities_payload
 from app.services.commands import handle_command
 from app.services.event_service import (
     ChatOwnershipError,
@@ -44,6 +45,7 @@ from app.services.event_service import (
     handle_event,
     load_chat,
 )
+from app.services.max_service import get_max_service, max_update_to_event
 from app.services.settings import get_brand_name, is_approval_required
 from app.services.vk_adapter import verify_vk_secret, vk_payload_to_event
 
@@ -523,3 +525,68 @@ async def vk_callback(
                 row.message_id = str(event_message_id)
     await session.commit()
     return PlainTextResponse("ok")
+
+
+@router.get("/api/v1/capabilities")
+async def public_capabilities() -> dict[str, Any]:
+    return capabilities_payload()
+
+
+@router.post("/api/v1/max/webhook")
+async def max_webhook(
+    request: Request,
+    org_id: int | None = Query(default=None),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    max_service = get_max_service()
+    if not max_service.configured:
+        raise HTTPException(status_code=503, detail="Max-сервис не настроен (MAX_BOT_TOKEN)")
+    raw_body = await request.body()
+    if len(raw_body) > 256_000:
+        raise HTTPException(status_code=413, detail="Слишком большой запрос")
+    try:
+        payload = await request.json()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Некорректный JSON") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Ожидается объект события")
+    provided_secret = request.headers.get("X-Max-Bot-Api-Secret") or request.headers.get(
+        "X-Max-Secret"
+    )
+    if not max_service.verify_webhook_secret(provided_secret):
+        raise HTTPException(status_code=403, detail="Неверный секрет Max webhook")
+    target_org_id = org_id
+    if target_org_id is None:
+        raw_org = payload.get("org_id")
+        if isinstance(raw_org, int) and not isinstance(raw_org, bool):
+            target_org_id = raw_org
+    if target_org_id is None:
+        raise HTTPException(status_code=400, detail="Укажите org_id для Max webhook")
+    org = await session.get(Organization, target_org_id)
+    if org is None or org.status != "approved" or org.is_demo:
+        raise HTTPException(status_code=403, detail="Организация Max недоступна")
+    event_data = max_update_to_event(payload)
+    if event_data is None:
+        return {"ok": True, "ignored": True}
+    event = Event.model_validate(event_data)
+    try:
+        response = await handle_event(session, event, org_id_for_ingest=org.id)
+    except DemoIngestError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ChatOwnershipError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    sent_replies = 0
+    for action in response.actions[:3]:
+        if action.type == "reply" and action.text:
+            result = await max_service.send_message(event.chat.external_id, action.text)
+            if result.get("ok"):
+                sent_replies += 1
+    await session.commit()
+    return {
+        "ok": True,
+        "verdict": response.verdict,
+        "action": response.action,
+        "incident_id": response.incident_id,
+        "sent_replies": sent_replies,
+        "max_profile": max_service.profile.name,
+    }

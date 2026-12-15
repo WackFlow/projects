@@ -139,6 +139,17 @@ class Settings(BaseSettings):
     invitation_ttl_days: int = 7
     digest_interval_seconds: int = 86400
     digest_period_hours: int = 24
+    webhook_breaker_failure_threshold: int = 5
+    webhook_breaker_recovery_seconds: int = 60
+    webhook_jitter_ratio: float = 0.25
+    quick_link_seconds: int = 120
+    blast_chat_threshold: int = 3
+    blast_window_seconds: int = 300
+    max_bot_token: str = ""
+    max_api_base_url: str = "https://botapi.max.ru"
+    max_webhook_secret: str = ""
+    max_profile: str = "moderator"
+    max_enabled: bool = True
 
     @property
     def verified_email_domain_list(self) -> list[str]:

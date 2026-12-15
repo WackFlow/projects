@@ -581,6 +581,13 @@ class Webhook(Base):
     name: Mapped[str] = mapped_column(String(200), default="", server_default=text("''"))
     url: Mapped[str] = mapped_column(String(500))
     secret_enc: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
+    secret_secondary_enc: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
+    schema_version: Mapped[str] = mapped_column(
+        String(10), default="1.0", server_default=text("'1.0'")
+    )
+    preset: Mapped[str] = mapped_column(
+        String(20), default="generic", server_default=text("'generic'")
+    )
     events: Mapped[list[str]] = mapped_column(JSON, default=lambda: ["incident"])
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -616,6 +623,10 @@ class WebhookDelivery(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(
         JSON, default=dict, server_default=text("'{}'::json")
     )
+    payload_archive: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'::json")
+    )
+    idempotency_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -769,6 +780,26 @@ class IncidentAppeal(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class PlatformIdentity(Base):
+    __tablename__ = "platform_identities"
+    __table_args__ = (
+        UniqueConstraint(
+            "org_id", "platform", "platform_user_id", name="uq_platform_identity_account"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    identity_key: Mapped[str] = mapped_column(String(80), index=True)
+    platform: Mapped[str] = mapped_column(String(20))
+    platform_user_id: Mapped[str] = mapped_column(String(120))
+    username: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Invitation(Base):

@@ -71,6 +71,7 @@ from app.models.entities import (
     Membership,
     Network,
     Organization,
+    PlatformIdentity,
     PolicyVersion,
     Strike,
     Ticket,
@@ -115,6 +116,8 @@ from app.services.auth_service import (
     user_is_superadmin,
     user_primary_org,
 )
+from app.services.behavior_service import rule_fp_report
+from app.services.capabilities_service import capabilities_payload
 from app.services.chat_validation import (
     validate_content_filters as _validate_content_filters,
 )
@@ -136,6 +139,12 @@ from app.services.event_service import (
     ensure_settings,
     get_or_create_chat,
     load_chat,
+)
+from app.services.identity_service import (
+    IdentityError,
+    identity_payload,
+    link_identity,
+    unlink_identity,
 )
 from app.services.invitation_service import (
     InvitationError,
@@ -190,6 +199,7 @@ from app.services.trainer_service import list_scenarios as trainer_list_scenario
 from app.services.webhook_service import (
     ALLOWED_WEBHOOK_EVENTS,
     WebhookUrlError,
+    requeue_delivery,
     validate_webhook_url,
 )
 
@@ -4078,18 +4088,24 @@ class WebhookCreate(BaseModel):
     name: str = Field(default="", max_length=200)
     url: str = Field(min_length=1, max_length=500)
     secret: str = Field(min_length=8, max_length=200)
+    secret_secondary: str | None = Field(default=None, min_length=8, max_length=200)
     events: list[str] = Field(default_factory=lambda: ["incident"])
     network_id: int | None = None
     enabled: bool = True
+    preset: str = Field(default="generic", pattern="^(generic|slack|discord)$")
+    schema_version: str = Field(default="1.0", pattern=r"^1\.0$")
 
 
 class WebhookPatch(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     url: str | None = Field(default=None, min_length=1, max_length=500)
     secret: str | None = Field(default=None, min_length=8, max_length=200)
+    secret_secondary: str | None = Field(default=None, min_length=8, max_length=200)
     events: list[str] | None = None
     network_id: int | None = None
     enabled: bool | None = None
+    preset: str | None = Field(default=None, pattern="^(generic|slack|discord)$")
+    schema_version: str | None = Field(default=None, pattern=r"^1\.0$")
 
 
 def _normalize_webhook_events(events: list[str]) -> list[str]:
@@ -4128,7 +4144,10 @@ def _webhook_dict(row: Webhook, grid_name: str | None = None) -> dict[str, Any]:
         "events": list(row.events or []),
         "enabled": bool(row.enabled),
         "secret_configured": bool(row.secret_enc),
+        "secret_secondary_configured": bool(row.secret_secondary_enc),
         "secret_masked": "••••••••" if row.secret_enc else "",
+        "preset": row.preset or "generic",
+        "schema_version": row.schema_version or "1.0",
         "created_at": row.created_at.isoformat() if row.created_at else None,
     }
 
@@ -4222,14 +4241,20 @@ async def create_webhook(
     secret = payload.secret.strip()
     if len(secret) < 8:
         raise HTTPException(status_code=400, detail="Секрет вебхука: минимум 8 символов")
+    secondary_secret = (payload.secret_secondary or "").strip()
+    if secondary_secret and len(secondary_secret) < 8:
+        raise HTTPException(status_code=400, detail="Вторичный секрет: минимум 8 символов")
     row = Webhook(
         org_id=ctx.org.id,
         network_id=network_id,
         name=payload.name.strip()[:200],
         url=url,
         secret_enc=encrypt_secret(secret),
+        secret_secondary_enc=encrypt_secret(secondary_secret) if secondary_secret else "",
         events=events,
         enabled=bool(payload.enabled),
+        preset=payload.preset,
+        schema_version=payload.schema_version,
     )
     session.add(row)
     await session.flush()
@@ -4280,13 +4305,24 @@ async def patch_webhook(
         secret = payload.secret.strip()
         if len(secret) < 8:
             raise HTTPException(status_code=400, detail="Секрет вебхука: минимум 8 символов")
+        if row.secret_enc:
+            row.secret_secondary_enc = row.secret_enc
         row.secret_enc = encrypt_secret(secret)
+    if payload.secret_secondary is not None:
+        secondary = payload.secret_secondary.strip()
+        if secondary and len(secondary) < 8:
+            raise HTTPException(status_code=400, detail="Вторичный секрет: минимум 8 символов")
+        row.secret_secondary_enc = encrypt_secret(secondary) if secondary else ""
     if payload.events is not None:
         row.events = _normalize_webhook_events(payload.events)
     if "network_id" in fields:
         row.network_id = await _validate_webhook_network(session, ctx, payload.network_id)
     if payload.enabled is not None:
         row.enabled = bool(payload.enabled)
+    if payload.preset is not None:
+        row.preset = payload.preset
+    if payload.schema_version is not None:
+        row.schema_version = payload.schema_version
     await session.flush()
     await audit(
         session,
@@ -4330,6 +4366,30 @@ async def delete_webhook(
     )
     await session.commit()
     return {"ok": True}
+
+
+@router.post("/webhooks/deliveries/{delivery_id}/requeue")
+async def requeue_webhook_delivery(
+    delivery_id: int,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    if ctx.org.is_demo:
+        raise HTTPException(status_code=403, detail="Демо-организация не может менять доставки")
+    delivery = await requeue_delivery(session, org_id=ctx.org.id, delivery_id=delivery_id)
+    if delivery is None:
+        raise HTTPException(status_code=404, detail="Доставка не найдена")
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="webhook.delivery_requeue",
+        details={"delivery_id": delivery.id, "webhook_id": delivery.webhook_id},
+    )
+    await session.commit()
+    return _delivery_dict(delivery)
 
 
 @router.get("/webhooks/deliveries")
@@ -4388,6 +4448,240 @@ async def list_webhook_deliveries(
         .all()
     )
     return {"webhook_id": webhook_id, "items": [_delivery_dict(row) for row in rows]}
+
+
+def _cef_escape(value: Any) -> str:
+    text = str(value if value is not None else "")
+    return text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "\\n").replace("\r", "\\r")
+
+
+@router.get("/audit/export")
+async def export_audit(
+    format: str = Query(default="json"),
+    limit: int = Query(default=500, ge=1, le=2000),
+    action: str | None = Query(default=None),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    if ctx.org is None:
+        raise HTTPException(status_code=403, detail="Нет организации")
+    fmt = format.strip().lower()
+    if fmt not in {"json", "cef"}:
+        raise HTTPException(status_code=400, detail="format: json или cef")
+    stmt = select(AuditLog).where(AuditLog.org_id == ctx.org.id)
+    if action:
+        stmt = stmt.where(AuditLog.action == action)
+    rows = list(
+        (await session.execute(stmt.order_by(AuditLog.id.desc()).limit(limit))).scalars().all()
+    )
+    if fmt == "json":
+        payload = {
+            "schema_version": "1.0",
+            "exported_at": datetime.now(UTC).isoformat(),
+            "org_id": ctx.org.id,
+            "items": [
+                {
+                    "id": row.id,
+                    "actor_type": row.actor_type,
+                    "actor_user_id": row.actor_user_id,
+                    "action": row.action,
+                    "details": reveal_audit_details(row.details),
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                }
+                for row in rows
+            ],
+        }
+        return Response(
+            content=json.dumps(payload, ensure_ascii=False, indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": 'attachment; filename="audit-export.json"'},
+        )
+    lines: list[str] = []
+    for row in rows:
+        created_ms = int(row.created_at.timestamp() * 1000) if row.created_at else 0
+        details = json.dumps(
+            reveal_audit_details(row.details), ensure_ascii=False, separators=(",", ":")
+        )
+        lines.append(
+            "CEF:0|EasyContur|Panel|1.0|{action}|{action}|{sev}|org={org} act={actor} "
+            "cs1Label=details cs1={details} rt={rt}".format(
+                action=_cef_escape(row.action),
+                sev=5,
+                org=ctx.org.id,
+                actor=_cef_escape(row.actor_user_id or row.actor_type),
+                details=_cef_escape(details),
+                rt=created_ms,
+            )
+        )
+    return Response(
+        content="\n".join(lines) + ("\n" if lines else ""),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="audit-export.cef"'},
+    )
+
+
+@router.get("/stats/rule-fp")
+async def panel_rule_fp(
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    return await rule_fp_report(session, ctx.org.id)
+
+
+@router.get("/integrations/capabilities")
+async def panel_capabilities(
+    ctx: AuthContext = Depends(require_org),
+) -> dict[str, Any]:
+    _ = ctx
+    return capabilities_payload()
+
+
+class IdentityLinkRequest(BaseModel):
+    platform: str
+    platform_user_id: str = Field(min_length=1, max_length=120)
+    identity_key: str | None = Field(default=None, max_length=80)
+    username: str | None = Field(default=None, max_length=120)
+
+
+@router.get("/identities")
+async def panel_list_identities(
+    platform: str | None = Query(default=None),
+    platform_user_id: str | None = Query(default=None),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    stmt = select(PlatformIdentity).where(PlatformIdentity.org_id == ctx.org.id)
+    if platform:
+        stmt = stmt.where(PlatformIdentity.platform == platform.strip().lower())
+    if platform_user_id:
+        stmt = stmt.where(PlatformIdentity.platform_user_id == platform_user_id.strip())
+    rows = list(
+        (await session.execute(stmt.order_by(PlatformIdentity.identity_key, PlatformIdentity.id)))
+        .scalars()
+        .all()
+    )
+    groups: dict[str, list[dict[str, object]]] = {}
+    for row in rows:
+        groups.setdefault(row.identity_key, []).append(identity_payload(row))
+    return {
+        "items": [identity_payload(row) for row in rows],
+        "groups": [{"identity_key": key, "identities": value} for key, value in groups.items()],
+    }
+
+
+@router.post("/identities")
+async def panel_link_identity(
+    payload: IdentityLinkRequest,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    try:
+        row = await link_identity(
+            session,
+            org_id=ctx.org.id,
+            platform=payload.platform,
+            platform_user_id=payload.platform_user_id,
+            identity_key=payload.identity_key,
+            username=payload.username,
+            created_by_user_id=ctx.user.id,
+        )
+    except IdentityError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="identity.link",
+        details={
+            "identity_key": row.identity_key,
+            "platform": row.platform,
+            "platform_user_id": row.platform_user_id,
+        },
+    )
+    await session.commit()
+    return identity_payload(row)
+
+
+@router.get("/identities/{identity_key}/strikes")
+async def panel_identity_strikes(
+    identity_key: str,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    links = list(
+        (
+            await session.execute(
+                select(PlatformIdentity).where(
+                    PlatformIdentity.org_id == ctx.org.id,
+                    PlatformIdentity.identity_key == identity_key,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not links:
+        raise HTTPException(status_code=404, detail="Связь аккаунтов не найдена")
+    aliases = {row.platform_user_id for row in links}
+    chat_ids = list(
+        (await session.execute(select(Chat.id).where(Chat.org_id == ctx.org.id))).scalars().all()
+    )
+    rows = []
+    if chat_ids:
+        rows = list(
+            (
+                await session.execute(
+                    select(Strike)
+                    .where(Strike.chat_id.in_(chat_ids), Strike.platform_user_id.in_(aliases))
+                    .order_by(Strike.id.desc())
+                    .limit(200)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return {
+        "identity_key": identity_key,
+        "platform_user_ids": sorted(aliases),
+        "items": [
+            {
+                "id": row.id,
+                "chat_id": row.chat_id,
+                "platform_user_id": row.platform_user_id,
+                "incident_id": row.incident_id,
+                "kind": row.kind,
+                "reason": row.reason,
+                "active": bool(row.active),
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            }
+            for row in rows
+        ],
+    }
+
+
+@router.delete("/identities/{link_id}")
+async def panel_unlink_identity(
+    link_id: int,
+    ctx: AuthContext = Depends(require_editor),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    deleted = await unlink_identity(session, ctx.org.id, link_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Связь аккаунтов не найдена")
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="identity.unlink",
+        details={"link_id": link_id},
+    )
+    await session.commit()
+    return {"ok": True}
 
 
 @router.get("/audit")

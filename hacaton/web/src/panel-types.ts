@@ -697,7 +697,10 @@ export interface WebhookItem {
   events: string[];
   enabled: boolean;
   secret_configured: boolean;
+  secret_secondary_configured?: boolean;
   secret_masked: string;
+  preset?: string;
+  schema_version?: string;
   created_at: string | null;
   deliveries_total?: number;
   deliveries_failed?: number;

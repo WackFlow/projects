@@ -42,6 +42,31 @@ def parse_superadmin_ids(raw: str | None) -> tuple[int, ...]:
     return tuple(result)
 
 
+def parse_vk_groups(raw: str | None) -> list[dict[str, object]]:
+    """Parse VK_GROUPS: 'group_id:token,group_id2:token2' or 'group_id=token;...'."""
+    if not raw:
+        return []
+    configs: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for chunk in raw.replace(";", ",").split(","):
+        item = chunk.strip()
+        if not item:
+            continue
+        if ":" in item:
+            group_id, token = item.split(":", 1)
+        elif "=" in item:
+            group_id, token = item.split("=", 1)
+        else:
+            continue
+        group_id = group_id.strip()
+        token = token.strip()
+        if not group_id or not token or group_id in seen:
+            continue
+        seen.add(group_id)
+        configs.append({"org_id": None, "group_id": group_id, "token": token})
+    return configs
+
+
 @dataclass(frozen=True, slots=True)
 class BotSettings:
     brand_name: str
@@ -57,6 +82,7 @@ class BotSettings:
     bots_dry_run: bool
     vk_group_token: str
     vk_group_id: str
+    vk_groups: str
     max_bot_token: str
     superadmin_ids: tuple[int, ...] = ()
 
@@ -84,6 +110,7 @@ def get_bot_settings() -> BotSettings:
         bots_dry_run=_env("BOTS_DRY_RUN", "false").lower() in {"1", "true", "yes"},
         vk_group_token=_env("VK_GROUP_TOKEN"),
         vk_group_id=_env("VK_GROUP_ID"),
+        vk_groups=_env("VK_GROUPS"),
         max_bot_token=_env("MAX_BOT_TOKEN"),
         superadmin_ids=parse_superadmin_ids(_env("SUPERADMIN_TELEGRAM_IDS")),
     )

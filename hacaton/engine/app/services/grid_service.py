@@ -459,17 +459,25 @@ async def grid_gban(
     chats = await _grid_chats(session, org_id, grid.id)
     if not chats:
         raise GridError("В сетке нет чатов")
-    entry = (
-        await session.execute(
-            select(BlacklistEntry).where(
-                BlacklistEntry.scope == "network",
-                BlacklistEntry.org_id == org_id,
-                BlacklistEntry.network_id == grid.id,
-                BlacklistEntry.kind == "user",
-                BlacklistEntry.value == value,
+    from app.services.identity_service import resolve_identity_aliases_any
+
+    aliases = await resolve_identity_aliases_any(session, org_id, value)
+    existing_entries = list(
+        (
+            await session.execute(
+                select(BlacklistEntry).where(
+                    BlacklistEntry.scope == "network",
+                    BlacklistEntry.org_id == org_id,
+                    BlacklistEntry.network_id == grid.id,
+                    BlacklistEntry.kind == "user",
+                    BlacklistEntry.value.in_(aliases),
+                )
             )
         )
-    ).scalar_one_or_none()
+        .scalars()
+        .all()
+    )
+    entry = existing_entries[0] if existing_entries else None
     if entry is None:
         entry = BlacklistEntry(
             scope="network",
@@ -480,8 +488,24 @@ async def grid_gban(
             reason=clean_reason,
         )
         session.add(entry)
+        await session.flush()
     else:
         entry.reason = clean_reason
+    for alias in sorted(aliases):
+        if alias == entry.value:
+            continue
+        exists = any(item.value == alias for item in existing_entries)
+        if not exists:
+            session.add(
+                BlacklistEntry(
+                    scope="network",
+                    org_id=org_id,
+                    network_id=grid.id,
+                    kind="user",
+                    value=alias,
+                    reason=clean_reason,
+                )
+            )
     await session.flush()
     safe_reason = mask_pii(clean_reason)[:500]
     execution_ids: list[int] = []
@@ -549,6 +573,9 @@ async def grid_gunban(
     value = (user_id or "").strip().lstrip("@")
     if not value:
         raise GridError("Укажите пользователя (id или @username)")
+    from app.services.identity_service import resolve_identity_aliases_any
+
+    aliases = await resolve_identity_aliases_any(session, org_id, value)
     entries = list(
         (
             await session.execute(
@@ -557,7 +584,7 @@ async def grid_gunban(
                     BlacklistEntry.org_id == org_id,
                     BlacklistEntry.network_id == grid.id,
                     BlacklistEntry.kind == "user",
-                    BlacklistEntry.value == value,
+                    BlacklistEntry.value.in_(aliases),
                 )
             )
         )

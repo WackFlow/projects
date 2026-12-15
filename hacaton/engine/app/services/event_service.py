@@ -33,7 +33,7 @@ from app.models.entities import (
     Strike,
     UserActivity,
 )
-from app.pipeline.base import Category, as_dict
+from app.pipeline.base import Category, Finding, as_dict
 from app.pipeline.metadata import inspect_message_metadata
 from app.pipeline.normalize import mask_pii, normalize_text
 from app.services import ingress
@@ -43,11 +43,17 @@ from app.services.audience_service import (
     enqueue_action,
     record_audience_event,
 )
+from app.services.behavior_service import (
+    forward_blast_finding,
+    join_to_first_link_finding,
+    record_join_timestamp,
+)
 from app.services.face_control import (
     RiskAssessment,
     assess_join_risk,
     check_external_reputation,
 )
+from app.services.identity_service import resolve_identity_aliases
 from app.services.policy_service import create_initial_policy_version
 from app.services.quota_service import (
     enforce_chat_quota,
@@ -564,13 +570,14 @@ async def _l0_message_filter(
 
 async def _global_ban_scope(session: AsyncSession, chat: Chat, user_id: str | int) -> str | None:
     """Вернуть scope глобального бана (сетка/организация/платформа) или None."""
-    value = str(user_id)
+    aliases = await resolve_identity_aliases(session, chat.org_id, chat.platform, user_id)
+    values = set(aliases) | {f"{chat.platform}:{alias}" for alias in aliases}
     rows = list(
         (
             await session.execute(
                 select(BlacklistEntry).where(
                     BlacklistEntry.kind == "user",
-                    BlacklistEntry.value == value,
+                    BlacklistEntry.value.in_(values),
                     BlacklistEntry.scope.in_(("network", "org", "platform")),
                 )
             )
@@ -948,6 +955,36 @@ async def _process_event(
         )
 
     metadata = inspect_message_metadata(event)
+    behavior_findings: list[Finding] = list(metadata.findings)
+    behavior_summary: dict[str, Any] = {}
+    has_link_signal = bool(message.urls or message.has_link)
+    join_finding, join_elapsed = await join_to_first_link_finding(
+        cache,
+        org_id=chat.org_id,
+        chat_id=chat.id,
+        platform_user_id=str(user.id),
+        has_link=has_link_signal,
+    )
+    if join_finding is not None:
+        behavior_findings.append(join_finding)
+        behavior_summary["join_to_first_link_seconds"] = int(join_elapsed or 0)
+    elif join_elapsed is not None:
+        behavior_summary["seconds_since_join"] = int(join_elapsed)
+    forward_origin = message.forward_origin or message.forwarded_from
+    blast_finding, blast_chats = await forward_blast_finding(
+        cache,
+        org_id=chat.org_id,
+        chat_id=chat.id,
+        forward_origin=forward_origin,
+        text=message.text,
+    )
+    if blast_finding is not None:
+        behavior_findings.append(blast_finding)
+    if blast_chats > 1:
+        behavior_summary["forward_blast_chats"] = blast_chats
+    metadata_summary = (
+        {**metadata.summary, "behavior": behavior_summary} if behavior_summary else metadata.summary
+    )
     simhash_result = await assign_simhash_cluster(
         cache,
         text=message.text,
@@ -971,8 +1008,8 @@ async def _process_event(
         context=context,
         chat_id=chat.id,
         policy_version=chat.policy_version,
-        metadata_findings=metadata.findings,
-        metadata_summary=metadata.summary,
+        metadata_findings=behavior_findings,
+        metadata_summary=metadata_summary,
         dedup_id=(
             f"event:{event.platform}:{event.update_id}" if event.update_id is not None else None
         ),
@@ -989,6 +1026,8 @@ async def _process_event(
         l0_trace["cluster_size"] = simhash_result.cluster_size
     if metadata.summary:
         l0_trace["metadata"] = metadata.summary
+    if behavior_summary:
+        l0_trace["behavior"] = behavior_summary
     trace["L0"] = l0_trace
     cluster_new = 1 if simhash_result is not None and not simhash_result.matched else 0
     shadow_org = await session.get(Organization, chat.org_id)
@@ -1494,9 +1533,16 @@ async def _handle_join(
             trace={"L0": {"duplicate_join": True}},
         )
     await scoped.set(join_seen_key, True, 60)
+    now = datetime.now(UTC)
+    await record_join_timestamp(
+        cache,
+        org_id=chat.org_id,
+        chat_id=chat.id,
+        platform_user_id=str(event.user.id),
+        now=now,
+    )
 
     await _update_activity(session, chat, event.user.id, event.user.username, is_message=False)
-    now = datetime.now(UTC)
     fc, external_checked, external_flagged = await _external_reputation_for_join(
         settings, scoped, str(event.user.id)
     )

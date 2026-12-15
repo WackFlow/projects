@@ -13,6 +13,7 @@ import {
   submitTelegramCode,
 } from "../api";
 import { AccessTab } from "../components/panel/AccessTab";
+import { IntegrationsPanel } from "../components/panel/IntegrationsPanel";
 import { MembersPanel } from "../components/panel/MembersPanel";
 import { formatSeconds, useTelegramDeeplink } from "../hooks/useTelegramDeeplink";
 import { useConsole } from "../layouts/ConsoleLayout";
@@ -447,6 +448,12 @@ export function Settings() {
       {orgActive && (
         <div className="mt-20">
           <MembersPanel />
+        </div>
+      )}
+
+      {orgActive && (
+        <div className="mt-20">
+          <IntegrationsPanel />
         </div>
       )}
 

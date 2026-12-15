@@ -9,6 +9,7 @@ import {
   fetchGrids,
   fetchWebhookDeliveries,
   fetchWebhooks,
+  requeueWebhookDelivery,
   updateWebhook,
 } from "../api";
 import { formatDateTime } from "../format";
@@ -49,6 +50,8 @@ export function Webhooks() {
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [secret, setSecret] = useState("");
+  const [secretSecondary, setSecretSecondary] = useState("");
+  const [preset, setPreset] = useState("generic");
   const [events, setEvents] = useState<string[]>(["incident"]);
   const [networkId, setNetworkId] = useState("");
 
@@ -113,13 +116,18 @@ export function Webhooks() {
         name: name.trim(),
         url: url.trim(),
         secret: secret.trim(),
+        secret_secondary: secretSecondary.trim() || undefined,
         events,
         network_id: networkId ? Number(networkId) : null,
+        preset,
+        schema_version: "1.0",
       });
       setSuccess(`Вебхук «${created.name || created.id}» создан, секрет сохранён на запись`);
       setName("");
       setUrl("");
       setSecret("");
+      setSecretSecondary("");
+      setPreset("generic");
       setEvents(["incident"]);
       setNetworkId("");
       await load();
@@ -165,6 +173,18 @@ export function Webhooks() {
       if (message) setError(message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function onRequeueDelivery(deliveryId: number, webhookId: number) {
+    setError("");
+    try {
+      await requeueWebhookDelivery(deliveryId);
+      setSuccess(`Доставка #${deliveryId} поставлена в очередь повторно`);
+      await onShowDeliveries(webhookId);
+    } catch (err) {
+      const message = handleAuth(err);
+      if (message) setError(message);
     }
   }
 
@@ -258,6 +278,34 @@ export function Webhooks() {
                 placeholder="Минимум 8 символов; после сохранения не отображается"
                 maxLength={200}
               />
+            </div>
+            <div className="form-row">
+              <label className="field-label" htmlFor="wh-secondary">
+                Вторичный секрет подписи (ротация, опционально)
+              </label>
+              <input
+                id="wh-secondary"
+                type="password"
+                autoComplete="new-password"
+                value={secretSecondary}
+                onChange={(event) => setSecretSecondary(event.target.value)}
+                placeholder="Старый секрет продолжает подписывать до ротации"
+                maxLength={200}
+              />
+            </div>
+            <div className="form-row">
+              <label className="field-label" htmlFor="wh-preset">
+                Формат получателя
+              </label>
+              <select
+                id="wh-preset"
+                value={preset}
+                onChange={(event) => setPreset(event.target.value)}
+              >
+                <option value="generic">Generic JSON (schema_version 1.0)</option>
+                <option value="slack">Slack alert preset</option>
+                <option value="discord">Discord alert preset</option>
+              </select>
             </div>
             <div className="form-row">
               <label className="field-label" htmlFor="wh-scope">
@@ -386,6 +434,7 @@ export function Webhooks() {
                         <th>Ошибка</th>
                         <th>Создано</th>
                         <th>Следующая</th>
+                        <th>Действие</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -404,6 +453,19 @@ export function Webhooks() {
                           <td>{item.error || "—"}</td>
                           <td>{formatDateTime(item.created_at)}</td>
                           <td>{formatDateTime(item.next_attempt_at)}</td>
+                          <td>
+                            {item.status === "failed" && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-small"
+                                onClick={() =>
+                                  void onRequeueDelivery(item.id, deliveriesFor ?? item.webhook_id)
+                                }
+                              >
+                                Повторить
+                              </button>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>

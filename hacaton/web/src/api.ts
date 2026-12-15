@@ -413,6 +413,62 @@ export async function revokeInvitation(id: number): Promise<void> {
   await api<{ ok: boolean }>(`/api/panel/invitations/${id}`, { method: "DELETE" });
 }
 
+export async function requeueWebhookDelivery(deliveryId: number): Promise<WebhookDeliveryItem> {
+  return api<WebhookDeliveryItem>(`/api/panel/webhooks/deliveries/${deliveryId}/requeue`, {
+    method: "POST",
+  });
+}
+
+export interface CapabilityFeatureRow {
+  feature: string;
+  title: string;
+  badges: Record<string, string>;
+}
+
+export interface CapabilityData {
+  platforms: {
+    platform: string;
+    title: string;
+    configured: boolean;
+    profile: string;
+    badges: Record<string, string>;
+  }[];
+  badge_table: CapabilityFeatureRow[];
+}
+
+export async function fetchCapabilities(): Promise<CapabilityData> {
+  return api<CapabilityData>("/api/panel/integrations/capabilities");
+}
+
+export interface PlatformIdentityItem {
+  id: number;
+  identity_key: string;
+  platform: string;
+  platform_user_id: string;
+  username: string | null;
+}
+
+export async function fetchIdentities(): Promise<PlatformIdentityItem[]> {
+  const data = await api<{ items: PlatformIdentityItem[] }>("/api/panel/identities");
+  return data.items;
+}
+
+export async function linkIdentity(payload: {
+  platform: string;
+  platform_user_id: string;
+  identity_key?: string;
+  username?: string;
+}): Promise<PlatformIdentityItem> {
+  return api<PlatformIdentityItem>("/api/panel/identities", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function unlinkIdentity(linkId: number): Promise<void> {
+  await api<{ ok: boolean }>(`/api/panel/identities/${linkId}`, { method: "DELETE" });
+}
+
 export async function disableTotp(code: string): Promise<{ enabled: boolean }> {
   return api<{ ok: boolean; enabled: boolean }>("/api/panel/auth/2fa/disable", {
     method: "POST",
@@ -864,9 +920,12 @@ export async function createWebhook(payload: {
   name?: string;
   url: string;
   secret: string;
+  secret_secondary?: string;
   events: string[];
   network_id?: number | null;
   enabled?: boolean;
+  preset?: string;
+  schema_version?: string;
 }): Promise<WebhookItem> {
   return api<WebhookItem>("/api/panel/webhooks", {
     method: "POST",
@@ -880,9 +939,12 @@ export async function updateWebhook(
     name?: string;
     url?: string;
     secret?: string;
+    secret_secondary?: string;
     events?: string[];
     network_id?: number | null;
     enabled?: boolean;
+    preset?: string;
+    schema_version?: string;
   },
 ): Promise<WebhookItem> {
   return api<WebhookItem>(`/api/panel/webhooks/${webhookId}`, {
