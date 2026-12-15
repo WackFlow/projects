@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 from app.cache.base import Cache, get_cache
 from app.core.events import Action, Event, EventResponse
 from app.core.security import decrypt_secret, hash_token
+from app.db import set_tenant_context
 from app.models.entities import (
     DEFAULT_CONTENT_FILTERS,
     DEFAULT_FACE_CONTROL,
@@ -46,6 +47,7 @@ from app.services.face_control import (
     check_external_reputation,
 )
 from app.services.policy_service import create_initial_policy_version
+from app.services.quota_service import enforce_chat_quota, enforce_event_rate_quota
 from app.services.stats import audit, bump_daily_stat, create_incident, dispatch_webhooks
 
 CONNECT_HINT = (
@@ -130,6 +132,9 @@ async def get_or_create_chat(
         await create_initial_policy_version(session, chat, settings)
         await session.flush()
         return chat
+    org = await session.get(Organization, org_id)
+    if org is not None:
+        await enforce_chat_quota(session, org)
     chat = Chat(org_id=org_id, platform=platform, external_id=str(external_id), title=title)
     session.add(chat)
     await session.flush()
@@ -571,6 +576,7 @@ async def handle_event(
 
     started = time.perf_counter()
     cache = cache or get_cache()
+    org: Organization | None = None
     if org_id_for_ingest is not None:
         org = await session.get(Organization, org_id_for_ingest)
         if org is None:
@@ -601,6 +607,11 @@ async def handle_event(
                     trace={"L0": {"unknown_chat": True}},
                 )
             return EventResponse(layer="L0", trace={"L0": {"unknown_chat": True}})
+    if org is None:
+        org = await session.get(Organization, chat.org_id)
+    if org is not None:
+        await enforce_event_rate_quota(session, org)
+    await set_tenant_context(session, chat.org_id)
     keys = ingress.receipt_keys(chat, event)
     duplicate = await ingress.claim(session, chat, keys)
     if duplicate is not None:

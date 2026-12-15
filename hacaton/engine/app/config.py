@@ -93,6 +93,16 @@ class Settings(BaseSettings):
     rate_limit_api_key_per_minute: int = 600
     daily_llm_limit_per_org: int = 2000
     suspension_ttl_seconds: int = 172800
+    db_slow_query_ms: int = 200
+    db_partition_months_back: int = 1
+    db_partition_months_ahead: int = 3
+    db_partition_retention_months: int = 12
+    db_maintenance_interval_seconds: int = 3600
+    audit_retention_days: int = 365
+    action_retention_days: int = 30
+    default_max_chats: int = 100
+    default_max_events_per_minute: int = 600
+    default_max_webhooks: int = 20
 
     @property
     def public_link_base(self) -> str:

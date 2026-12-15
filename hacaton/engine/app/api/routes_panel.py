@@ -28,6 +28,7 @@ from app.api.routes_public import run_policy_check
 from app.cache.base import get_cache
 from app.config import get_settings
 from app.core.events import CheckRequest, CheckResponse
+from app.core.pagination import CursorError, decode_cursor_int, encode_cursor
 from app.core.security import encrypt_secret, hash_token
 from app.db import get_db
 from app.models.entities import (
@@ -105,13 +106,14 @@ from app.services.policy_service import (
     create_initial_policy_version,
     list_policy_versions,
 )
+from app.services.quota_service import enforce_webhook_quota
 from app.services.settings import (
     get_brand_name,
     get_llm_config,
     get_setting,
     set_setting,
 )
-from app.services.stats import audit, dispatch_webhooks
+from app.services.stats import audit, delete_incident_records, dispatch_webhooks
 from app.services.support_service import (
     TICKET_STATUSES,
     normalize_ticket_status,
@@ -655,22 +657,39 @@ def _chat_dict(chat: Chat) -> dict[str, Any]:
 
 @router.get("/chats")
 async def list_chats(
-    ctx: AuthContext = Depends(require_org), session: AsyncSession = Depends(get_db)
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    cursor: str | None = Query(default=None),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert ctx.org is not None
-    chats = list(
+    try:
+        cursor_id = decode_cursor_int(cursor)
+    except CursorError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    total = int(
         (
             await session.execute(
-                select(Chat)
-                .options(selectinload(Chat.settings))
-                .where(Chat.org_id == ctx.org.id)
-                .order_by(Chat.id)
+                select(func.count()).select_from(Chat).where(Chat.org_id == ctx.org.id)
             )
-        )
-        .scalars()
-        .all()
+        ).scalar_one()
     )
-    return {"items": [_chat_dict(chat) for chat in chats]}
+    stmt = select(Chat).options(selectinload(Chat.settings)).where(Chat.org_id == ctx.org.id)
+    if cursor_id is not None:
+        stmt = stmt.where(Chat.id > cursor_id)
+    elif offset:
+        stmt = stmt.offset(offset)
+    rows = list((await session.execute(stmt.order_by(Chat.id).limit(limit + 1))).scalars().all())
+    has_more = len(rows) > limit
+    chats = rows[:limit]
+    next_cursor = encode_cursor({"id": chats[-1].id}) if has_more and chats else None
+    return {
+        "items": [_chat_dict(chat) for chat in chats],
+        "total": total,
+        "next_cursor": next_cursor,
+        "has_more": has_more,
+    }
 
 
 @router.get("/chats/{chat_id}")
@@ -1470,27 +1489,38 @@ async def list_incidents_panel(
     category: str | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    cursor: str | None = Query(default=None),
     ctx: AuthContext = Depends(require_org),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert ctx.org is not None
-    stmt = select(Incident).where(Incident.org_id == ctx.org.id)
-    count_stmt = select(func.count()).select_from(Incident).where(Incident.org_id == ctx.org.id)
+    try:
+        cursor_id = decode_cursor_int(cursor)
+    except CursorError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    filters = [Incident.org_id == ctx.org.id]
     if chat_id is not None:
-        stmt = stmt.where(Incident.chat_id == chat_id)
-        count_stmt = count_stmt.where(Incident.chat_id == chat_id)
+        filters.append(Incident.chat_id == chat_id)
     if status:
-        stmt = stmt.where(Incident.status == status)
-        count_stmt = count_stmt.where(Incident.status == status)
+        filters.append(Incident.status == status)
     if category:
-        stmt = stmt.where(Incident.category == category)
-        count_stmt = count_stmt.where(Incident.category == category)
-    total = int((await session.execute(count_stmt)).scalar_one())
-    rows = list(
-        (await session.execute(stmt.order_by(Incident.id.desc()).limit(limit).offset(offset)))
-        .scalars()
-        .all()
+        filters.append(Incident.category == category)
+    total = int(
+        (
+            await session.execute(select(func.count()).select_from(Incident).where(*filters))
+        ).scalar_one()
     )
+    stmt = select(Incident).where(*filters)
+    if cursor_id is not None:
+        stmt = stmt.where(Incident.id < cursor_id)
+    elif offset:
+        stmt = stmt.offset(offset)
+    fetched = list(
+        (await session.execute(stmt.order_by(Incident.id.desc()).limit(limit + 1))).scalars().all()
+    )
+    has_more = len(fetched) > limit
+    rows = fetched[:limit]
+    next_cursor = encode_cursor({"id": rows[-1].id}) if has_more and rows else None
 
     def item(row: Incident) -> dict[str, Any]:
         return {
@@ -1516,7 +1546,12 @@ async def list_incidents_panel(
             "created_at": row.created_at.isoformat(),
         }
 
-    return {"items": [item(r) for r in rows], "total": total}
+    return {
+        "items": [item(r) for r in rows],
+        "total": total,
+        "next_cursor": next_cursor,
+        "has_more": has_more,
+    }
 
 
 @router.get("/incidents/{incident_id}/executions")
@@ -1576,8 +1611,7 @@ async def delete_incident(
     incident = await session.get(Incident, incident_id)
     if incident is None or incident.org_id != ctx.org.id:
         raise HTTPException(status_code=404, detail="Инцидент не найден")
-    await session.delete(incident)
-    await session.flush()
+    await delete_incident_records(session, Incident.id == incident_id)
     await audit(
         session,
         org_id=ctx.org.id,
@@ -2231,6 +2265,7 @@ async def create_webhook(
         raise HTTPException(status_code=403, detail="Нет организации")
     if ctx.org.is_demo:
         raise HTTPException(status_code=403, detail="Демо-организация не может создавать вебхуки")
+    await enforce_webhook_quota(session, ctx.org)
     events = _normalize_webhook_events(payload.events)
     network_id = await _validate_webhook_network(session, ctx, payload.network_id)
     try:
@@ -2411,22 +2446,34 @@ async def list_webhook_deliveries(
 @router.get("/audit")
 async def list_audit(
     limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    cursor: str | None = Query(default=None),
     ctx: AuthContext = Depends(require_org),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert ctx.org is not None
-    rows = list(
+    try:
+        cursor_id = decode_cursor_int(cursor)
+    except CursorError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    total = int(
         (
             await session.execute(
-                select(AuditLog)
-                .where(AuditLog.org_id == ctx.org.id)
-                .order_by(AuditLog.id.desc())
-                .limit(limit)
+                select(func.count()).select_from(AuditLog).where(AuditLog.org_id == ctx.org.id)
             )
-        )
-        .scalars()
-        .all()
+        ).scalar_one()
     )
+    stmt = select(AuditLog).where(AuditLog.org_id == ctx.org.id)
+    if cursor_id is not None:
+        stmt = stmt.where(AuditLog.id < cursor_id)
+    elif offset:
+        stmt = stmt.offset(offset)
+    fetched = list(
+        (await session.execute(stmt.order_by(AuditLog.id.desc()).limit(limit + 1))).scalars().all()
+    )
+    has_more = len(fetched) > limit
+    rows = fetched[:limit]
+    next_cursor = encode_cursor({"id": rows[-1].id}) if has_more and rows else None
     return {
         "items": [
             {
@@ -2438,7 +2485,10 @@ async def list_audit(
                 "created_at": row.created_at.isoformat(),
             }
             for row in rows
-        ]
+        ],
+        "total": total,
+        "next_cursor": next_cursor,
+        "has_more": has_more,
     }
 
 

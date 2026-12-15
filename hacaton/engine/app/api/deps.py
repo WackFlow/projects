@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.core.security import hash_token
-from app.db import get_db
+from app.db import get_db, set_tenant_context
 from app.models.entities import ApiKey, Organization, User
 from app.services.auth_service import get_user_by_session, is_superadmin_telegram, user_primary_org
 
@@ -66,6 +66,7 @@ async def optional_api_key(
         )
     row.last_used_at = datetime.now(UTC)
     await session.flush()
+    await set_tenant_context(session, row.org_id)
     return row.org_id
 
 
@@ -89,6 +90,7 @@ async def require_api_key(
         )
     row.last_used_at = datetime.now(UTC)
     await session.flush()
+    await set_tenant_context(session, row.org_id)
     return row.org_id
 
 
@@ -113,6 +115,7 @@ async def get_auth_context(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Сессия недействительна"
         )
     org, role = await user_primary_org(session, user)
+    await set_tenant_context(session, org.id if org is not None else None)
     return AuthContext(user=user, org=org, role=role)
 
 
@@ -134,6 +137,7 @@ async def optional_auth_context(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Сессия недействительна"
         )
     org, role = await user_primary_org(session, user)
+    await set_tenant_context(session, org.id if org is not None else None)
     return AuthContext(user=user, org=org, role=role)
 
 

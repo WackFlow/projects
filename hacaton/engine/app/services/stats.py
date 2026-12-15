@@ -6,15 +6,18 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.entities import (
+    ActionExecution,
     AuditLog,
     Chat,
     ChatDailyStat,
     Incident,
     Organization,
+    Strike,
+    Ticket,
 )
 
 logger = logging.getLogger(__name__)
@@ -120,6 +123,22 @@ async def create_incident(session: AsyncSession, **kwargs: Any) -> Incident:
     return incident
 
 
+async def delete_incident_records(session: AsyncSession, condition: Any) -> int:
+    """Удалить инциденты и зависимые записи вручную (работает с partitioned-таблицами)."""
+    ids = select(Incident.id).where(condition)
+    await session.execute(delete(ActionExecution).where(ActionExecution.incident_id.in_(ids)))
+    await session.execute(
+        update(Strike).where(Strike.incident_id.in_(ids)).values(incident_id=None)
+    )
+    await session.execute(
+        update(Ticket).where(Ticket.incident_id.in_(ids)).values(incident_id=None)
+    )
+    result = await session.execute(delete(Incident).where(condition))
+    await session.flush()
+    rowcount = getattr(result, "rowcount", 0)
+    return int(rowcount) if isinstance(rowcount, int) and rowcount > 0 else 0
+
+
 async def purge_expired_incidents(
     session: AsyncSession,
     now: datetime | None = None,
@@ -128,16 +147,13 @@ async def purge_expired_incidents(
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=UTC)
     cutoff = moment - timedelta(days=30)
-    stmt = delete(Incident).where(
+    return await delete_incident_records(
+        session,
         or_(
             and_(Incident.expires_at.is_not(None), Incident.expires_at <= moment),
             and_(Incident.expires_at.is_(None), Incident.created_at <= cutoff),
-        )
+        ),
     )
-    result = await session.execute(stmt)
-    await session.flush()
-    rowcount = getattr(result, "rowcount", 0)
-    return int(rowcount) if isinstance(rowcount, int) and rowcount > 0 else 0
 
 
 async def list_incidents(

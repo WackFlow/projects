@@ -21,6 +21,7 @@ from app.cache.base import get_cache
 from app.config import get_settings
 from app.db import close_db, get_session_factory
 from app.services.maintenance_service import (
+    run_db_maintenance_cycle,
     run_demo_cleanup_cycle,
     run_maintenance_cycle,
     run_retention_cycle,
@@ -80,6 +81,24 @@ async def _webhook_loop() -> None:
             logger.warning("Не удалось обработать очередь вебхуков", exc_info=True)
 
 
+async def _db_maintenance_loop() -> None:
+    while True:
+        await asyncio.sleep(max(30, int(get_settings().db_maintenance_interval_seconds)))
+        try:
+            async with get_session_factory()() as session:
+                result = await run_db_maintenance_cycle(session)
+                await session.commit()
+            if result:
+                logger.info(
+                    "DB maintenance: partitions created/pruned, rows=%s",
+                    result.get("rows"),
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Не удалось выполнить обслуживание БД", exc_info=True)
+
+
 async def _demo_cleanup_loop() -> None:
     while True:
         await asyncio.sleep(DEMO_CLEANUP_INTERVAL_SECONDS)
@@ -101,6 +120,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     maintenance_task = asyncio.create_task(_maintenance_loop())
     webhook_task = asyncio.create_task(_webhook_loop())
     demo_cleanup_task = asyncio.create_task(_demo_cleanup_loop())
+    db_maintenance_task = asyncio.create_task(_db_maintenance_loop())
     try:
         yield
     finally:
@@ -108,6 +128,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         maintenance_task.cancel()
         webhook_task.cancel()
         demo_cleanup_task.cancel()
+        db_maintenance_task.cancel()
         with suppress(asyncio.CancelledError):
             await purge_task
         with suppress(asyncio.CancelledError):
@@ -116,6 +137,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             await webhook_task
         with suppress(asyncio.CancelledError):
             await demo_cleanup_task
+        with suppress(asyncio.CancelledError):
+            await db_maintenance_task
         await close_db()
         await get_cache().close()
 

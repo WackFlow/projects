@@ -2,10 +2,10 @@
 
 ## CURRENT_STATE
 
-- Current phase: 2, starting database scale. Phase 1 complete and verified: atomic ingress dedup/admission, persistent action outbox with 20/min per-chat + 30/s global buckets, fencing tokens, jittered backoff/429/DLQ/requeue, PG advisory worker locks, and Redis/LLM/TGStat/VK/CAS/Lols circuit breakers.
-- Last green commit: Phase 1 checkpoint commit (see `git log -n 1 --oneline`), full synchronous `verify.ps1` exit 0 (engine 278 passed/1 skipped, vertical slice 34 passed, bots 137 passed, moderator 24 passed, web build + Space build, smoke, secret scan); Alembic `base -> head -> base -> head` cycle verified on disposable DB.
-- Current Alembic source head: `0010_action_outbox`; committed head `0010_action_outbox`.
-- Remaining: Phase 2-8 unchecked items below.
+- Current phase: 3, starting security and privacy. Phase 2 complete and verified: PostgreSQL monthly partitions for incidents/action_executions/audit_log/webhook_deliveries/audience_events with conversion/backfill/rollback, composite/partial/BRIN EXPLAIN indexes, DB_SLOW_QUERY_MS logging, cursor pagination with legacy offsets, org chat/event-rate/webhook quotas, advisory-locked maintenance scheduler + scripts/db_maintenance.py, advisory-locked migration runner + separate Compose migrate service, and transaction-local tenant context in DB sessions.
+- Last green commit: Phase 2 checkpoint commit (see `git log -n 1 --oneline`), full synchronous `verify.ps1` exit 0 (engine 286 passed/1 skipped, vertical slice 34 passed, bots 137 passed, moderator 24 passed, web build + Space build, smoke, secret scan); Alembic `base -> head -> base -> head` cycle verified on disposable DB.
+- Current Alembic source head: `0011_db_scale`; committed head `0011_db_scale`.
+- Remaining: Phase 3-8 unchecked items below.
 - On resumption: read this file and `git log -n 5 --oneline` first. Continue at the first unchecked item. Update after each sub-deliverable and before each commit. Do not advance without a synchronous, full `verify.ps1` exit 0 and the named phase commit. Exercise every migration both ways on a disposable DB. Never inspect `.env` or credentials, spend on live providers, or deploy remotely.
 - Preserve approval/onboarding, Playground, Demo, all three Telegram bots, VK, networks/gban, signed webhooks, BYOK analytics, and the Space build.
 
@@ -26,14 +26,14 @@
 
 ## Phase 2: database scale
 
-- [ ] 2.1 Monthly partition lifecycle and migration for incidents, action_executions, audit_log, webhook_deliveries, audience_events.
-- [ ] 2.1 Locked scheduler and `scripts/db_maintenance.py`: provision -1..+3 months, prune expired partitions/rows by retention policy, clean dedup keys and sessions.
-- [ ] 2.2 EXPLAIN incidents, actions, audit, deliveries and chats; migrate appropriate composite/partial/BRIN indexes.
-- [ ] 2.2 Configurable `DB_SLOW_QUERY_MS` duration logging.
-- [ ] 2.2 Cursor pagination for incidents, audit and chats; preserve legacy offsets.
-- [ ] 2.3 Enforce org chat/event-per-minute/webhook/daily LLM quotas with 429/403.
-- [ ] 2.3 Advisory-locked migration runner and separate Compose entrypoint.
-- [ ] 2.3 RLS or strict DB session tenant context in addition to API filters.
+- [x] 2.1 Monthly partition lifecycle and migration for incidents, action_executions, audit_log, webhook_deliveries, audience_events.
+- [x] 2.1 Locked scheduler and `scripts/db_maintenance.py`: provision -1..+3 months, prune expired partitions/rows by retention policy, clean dedup keys and sessions.
+- [x] 2.2 EXPLAIN incidents, actions, audit, deliveries and chats; migrate appropriate composite/partial/BRIN indexes.
+- [x] 2.2 Configurable `DB_SLOW_QUERY_MS` duration logging.
+- [x] 2.2 Cursor pagination for incidents, audit and chats; preserve legacy offsets.
+- [x] 2.3 Enforce org chat/event-per-minute/webhook/daily LLM quotas with 429/403.
+- [x] 2.3 Advisory-locked migration runner and separate Compose entrypoint.
+- [x] 2.3 RLS or strict DB session tenant context in addition to API filters.
 - [ ] Checkpoint: migration cycle and partition/retention, cursor, quota and DB isolation tests.
 - [ ] Update tracker, full synchronous verification; commit `feat(db): partition lifecycle, EXPLAIN indexes, cursor pagination, tenant quotas, and DB isolation`.
 

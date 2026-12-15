@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -123,6 +124,11 @@ class Organization(Base):
         Integer, default=30, server_default=text("30")
     )
     llm_daily_token_limit: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    max_chats: Mapped[int] = mapped_column(Integer, default=100, server_default=text("100"))
+    max_events_per_minute: Mapped[int] = mapped_column(
+        Integer, default=600, server_default=text("600")
+    )
+    max_webhooks: Mapped[int] = mapped_column(Integer, default=20, server_default=text("20"))
     vk_group_id: Mapped[str | None] = mapped_column(String(60))
     vk_group_token_enc: Mapped[str | None] = mapped_column(Text)
     vk_callback_secret_enc: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
@@ -183,6 +189,8 @@ class Chat(Base):
     __tablename__ = "chats"
     __table_args__ = (
         UniqueConstraint("platform", "external_id", name="uq_chat_platform_external"),
+        Index("ix_chats_org_id_id", "org_id", "id"),
+        Index("ix_chats_org_status", "org_id", "status"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -295,6 +303,14 @@ class Incident(Base):
             "message_revision",
             name="uq_incident_chat_message_revision",
         ),
+        Index("ix_incidents_org_created_id", "org_id", "created_at", "id"),
+        Index(
+            "ix_incidents_org_verdict_partial",
+            "org_id",
+            "created_at",
+            postgresql_where=text("verdict = 'block'"),
+        ),
+        Index("ix_incidents_created_at_brin", "created_at", postgresql_using="brin"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -336,6 +352,21 @@ class ActionExecution(Base):
             "status IN ('pending', 'in_progress', 'completed', 'dead')",
             name="ck_action_executions_status",
         ),
+        Index("ix_action_executions_org_created_id", "org_id", "created_at", "id"),
+        Index(
+            "ix_action_executions_pending_next",
+            "platform",
+            "next_attempt_at",
+            "id",
+            postgresql_where=text("status = 'pending'"),
+        ),
+        Index(
+            "ix_action_executions_dead_org",
+            "org_id",
+            "dead_at",
+            postgresql_where=text("status = 'dead'"),
+        ),
+        Index("ix_action_executions_created_at_brin", "created_at", postgresql_using="brin"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -439,6 +470,10 @@ class ApiKey(Base):
 
 class AuditLog(Base):
     __tablename__ = "audit_log"
+    __table_args__ = (
+        Index("ix_audit_log_org_id_id", "org_id", "id"),
+        Index("ix_audit_log_created_at_brin", "created_at", postgresql_using="brin"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     org_id: Mapped[int | None] = mapped_column(
@@ -498,6 +533,16 @@ class Webhook(Base):
 
 class WebhookDelivery(Base):
     __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        Index("ix_webhook_deliveries_org_id_id", "org_id", "id"),
+        Index(
+            "ix_webhook_deliveries_pending_next",
+            "next_attempt_at",
+            "id",
+            postgresql_where=text("status = 'pending'"),
+        ),
+        Index("ix_webhook_deliveries_created_at_brin", "created_at", postgresql_using="brin"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     webhook_id: Mapped[int] = mapped_column(
@@ -657,6 +702,10 @@ class AuthToken(Base):
 
 class AudienceEvent(Base):
     __tablename__ = "audience_events"
+    __table_args__ = (
+        Index("ix_audience_events_org_joined_id", "org_id", "joined_at", "id"),
+        Index("ix_audience_events_created_at_brin", "created_at", postgresql_using="brin"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     org_id: Mapped[int] = mapped_column(
