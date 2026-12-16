@@ -6,7 +6,7 @@ from typing import Any
 
 from httpx import AsyncClient
 
-from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, complete_onboarding, provision_groups
 
 
 def _test_password() -> str:
@@ -481,6 +481,7 @@ async def test_superadmin_approval_and_blacklist(
     )
     assert reg2.status_code == 200
     assert reg2.json()["org"]["status"] == "pending"
+    await complete_onboarding(reg2.json()["user"]["id"])
 
     requests = await client.get("/api/panel/superadmin/requests", headers=_auth(token))
     assert requests.status_code == 200

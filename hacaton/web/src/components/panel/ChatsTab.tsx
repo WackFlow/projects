@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError, api, clearToken, fetchIntegrations, saveIntegrations } from "../../api";
 import { useConsole } from "../../layouts/ConsoleLayout";
+import { chatRank, fullAccess, scopedModerator } from "../../panel-access";
 import type { IntegrationsResponse, MeData, OrganizationItem, PanelChat } from "../../panel-types";
 import { TelegramLinkModal } from "../TelegramLinkModal";
 import { ChatStaff } from "./ChatStaff";
@@ -111,10 +112,11 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
   const [actionError, setActionError] = useState("");
   const busy = loading || saving || staffSaving;
   const selected = chats.find((chat) => chat.id === selectedId);
-  const admin = org.role === "owner" || org.role === "admin";
+  const admin = fullAccess(me) || me.role === "admin";
+  const rank = selected ? chatRank(me, selected) : 0;
   const canConnect = admin && org.status === "approved" && !org.is_demo;
   const canManage =
-    (canConnect || (admin && org.is_demo && org.status === "demo")) &&
+    (canConnect || rank >= 3 || (admin && org.is_demo && org.status === "demo")) &&
     selected?.status === "active";
   const canUnlink =
     canManage &&
@@ -146,16 +148,19 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
     setError("");
     try {
       const data = await api<{ items: PanelChat[] }>("/api/panel/chats");
-      setChats(data.items);
+      const items = scopedModerator(me)
+        ? data.items.filter((chat) => chatRank(me, chat) > 0)
+        : data.items;
+      setChats(items);
       setSelectedId((current) =>
-        data.items.some((item) => item.id === current) ? current : (data.items[0]?.id ?? null),
+        items.some((item) => item.id === current) ? current : (items[0]?.id ?? null),
       );
     } catch (err) {
       setError(handleError(err, "Не удалось загрузить чаты"));
     } finally {
       setLoading(false);
     }
-  }, [handleError]);
+  }, [handleError, me]);
 
   useEffect(() => {
     void loadChats();
@@ -261,7 +266,9 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
         <div className="banner banner-warn">
           {org.is_demo
             ? "Демо: изменения рангов и теневого режима остаются в песочнице. Подключение чатов недоступно."
-            : "Для подключения чатов нужны права администратора одобренной организации."}
+            : scopedModerator(me)
+              ? "Показаны назначенные вам чаты. Права зависят от ранга в каждом чате."
+              : "Для подключения чатов нужны права администратора одобренной организации."}
         </div>
       )}
       {error && <div className="banner banner-danger">{error}</div>}
@@ -291,6 +298,7 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
                   }}
                 >
                   <strong>{chat.title || "Без названия"}</strong>
+                  {scopedModerator(me) && <small>Ранг {chat.panel_rank}</small>}
                   <small>
                     {chat.platform} · {chat.external_id}
                   </small>
@@ -309,9 +317,11 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
           <div className="panel-section" key={selected.id}>
             <h3>Настройки чата #{selected.id}</h3>
             <div className="inline-actions" style={{ marginBottom: 16 }}>
-              <Link className="btn btn-primary btn-small" to={`/app/rules?chat=${selected.id}`}>
-                Правила и санкции
-              </Link>
+              {canManage && (
+                <Link className="btn btn-primary btn-small" to={`/app/rules?chat=${selected.id}`}>
+                  Правила и санкции
+                </Link>
+              )}
               {canUnlink && (
                 <button
                   type="button"
@@ -331,35 +341,42 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
                 {actionError}
               </p>
             )}
-            <section className="chat-controls" aria-label="Теневой режим">
-              <div className="chat-control-line">
-                <label>
-                  <input
-                    id="chat-shadow"
-                    type="checkbox"
-                    disabled={!canManage || busy}
-                    checked={!!selected.shadow_mode}
-                    onChange={(event) => void change({ shadow_mode: event.target.checked })}
-                  />
-                  Теневой режим чата
-                </label>
-              </div>
-              <p className="muted">
-                Бот записывает решения без применения санкций.{" "}
-                {org.shadow_mode
-                  ? "Включён для всей организации независимо от флажка чата."
-                  : "Изменения применяются сразу."}
-              </p>
-            </section>
+            {canManage && (
+              <section className="chat-controls" aria-label="Теневой режим">
+                <div className="chat-control-line">
+                  <label>
+                    <input
+                      id="chat-shadow"
+                      type="checkbox"
+                      disabled={!canManage || busy}
+                      checked={!!selected.shadow_mode}
+                      onChange={(event) => void change({ shadow_mode: event.target.checked })}
+                    />
+                    Теневой режим чата
+                  </label>
+                </div>
+                <p className="muted">
+                  Бот записывает решения без применения санкций.{" "}
+                  {org.shadow_mode
+                    ? "Включён для всей организации независимо от флажка чата."
+                    : "Изменения применяются сразу."}
+                </p>
+              </section>
+            )}
             {canManage ? (
               <ChatStaff
+                ceiling={me.role === "owner" ? 6 : me.role === "admin" ? 4 : rank}
+                canGrant={me.role === "owner" && canConnect && selected.platform === "telegram"}
+                self={selected.platform === "telegram" ? String(me.user.telegram_id) : ""}
                 chatId={selected.id}
                 onError={handleError}
                 notify={setToast}
                 setSaving={setStaffSaving}
               />
             ) : (
-              <p className="banner">Управление доступно администраторам активного чата.</p>
+              <p className="banner">
+                Только просмотр. <Link to="/app/incidents">Инциденты и апелляции</Link>
+              </p>
             )}
             {canManage && canConnect && (
               <form

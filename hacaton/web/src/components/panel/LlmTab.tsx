@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError, api, clearToken } from "../../api";
 import type { EffectiveLLM, LLMResponse, MeData } from "../../panel-types";
+import { ByokPanel } from "./ByokPanel";
 
 interface LlmTabProps {
   me: MeData;
@@ -154,6 +155,7 @@ export function LlmTab({ me }: LlmTabProps) {
         </button>
       </div>
 
+      {!me.org?.is_demo && <ByokPanel onChanged={() => void loadLlm(false)} />}
       {me.org?.is_demo && (
         <div className="banner banner-warn">
           Демо-организация: изменение настроек LLM недоступно — сервер вернёт 403.
@@ -225,7 +227,10 @@ export function LlmTab({ me }: LlmTabProps) {
 
       {form && (
         <div className="panel-section">
-          <h3>Настройки организации</h3>
+          <h3>Базовые настройки организации</h3>
+          <p className="muted">
+            Подключённый BYOK имеет приоритет. Сброс базовых настроек не удаляет ключ BYOK.
+          </p>
           <div className="form-grid">
             <div>
               <label className="field-label" htmlFor="llm-provider">

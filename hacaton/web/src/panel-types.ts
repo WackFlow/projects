@@ -9,9 +9,13 @@ export interface OrgInfo {
 }
 
 export interface MeData {
+  panel_rank?: number;
+  full_access?: boolean;
+  onboarding_complete: boolean;
   user: {
     id: number;
     email?: string | null;
+    email_verified?: boolean;
     name?: string | null;
     telegram_id?: number | null;
     telegram_username?: string | null;
@@ -89,6 +93,7 @@ export interface PanelChatSettings {
 }
 
 export interface PanelChat {
+  panel_rank?: number;
   shadow_mode?: boolean;
   id: number;
   platform: string;
@@ -112,6 +117,8 @@ export interface LinkCodeResponse {
 }
 
 export interface OrganizationItem {
+  panel_rank?: number;
+  full_access?: boolean;
   shadow_mode?: boolean;
   id: number;
   name: string;

@@ -138,7 +138,7 @@ jobs:
           npm run build
           npm run build:space
           npx playwright install --with-deps chromium
-          node tests/onboarding-smoke.cjs
+          npm run test:smoke
 
       - name: Playwright E2E on real API/PostgreSQL/Redis
         working-directory: hacaton/web

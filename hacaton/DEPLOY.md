@@ -53,7 +53,8 @@ nano .env
 - `REDIS_URL=redis://redis:6379/0`
 - `CONTEXT_REDIS_URL=redis://redis_context:6379/0`, `CONTEXT_CACHE_TTL_SECONDS=1800`
 - `METRICS_TOKEN` задайте отдельно: при пустом значении внутренний `/metrics` не требует авторизации.
-- Для первого запуска без внешних расходов `LLM_PROVIDER=disabled`. Укажите `MAX_ENABLED=false` до согласования интеграции. У ботов Compose принудительно задано `BOTS_DRY_RUN=false`: используйте выделенные токены и shadow в организации, не запускайте второй polling с тем же токеном.
+- До обновления настройте `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_USE_TLS`. Используйте STARTTLS и разрешённый отправитель. Без SMTP регистрация по почте не завершится, а восстановление по коду будет недоступно. Проверьте доставку на тестовый адрес до открытия трафика. Для подтверждения Telegram нужен работающий бот.
+- Для первого запуска без внешних расходов `LLM_PROVIDER=disabled`. Не подключайте ключи организаций до согласования расходов. Укажите `MAX_ENABLED=false` до согласования интеграции. У ботов Compose принудительно задано `BOTS_DRY_RUN=false`: используйте выделенные токены и shadow в организации, не запускайте второй polling с тем же токеном.
 - `BRAND_NAME=EasyContur`
 - `TELEGRAM_MODERATOR_BOT_TOKEN=...`, `TELEGRAM_CONFIG_BOT_TOKEN=...`, `TELEGRAM_SUPPORT_BOT_TOKEN=...`
 - `TELEGRAM_MODERATOR_BOT_USERNAME=EasyConturMod_bot`, `TELEGRAM_CONFIG_BOT_USERNAME=EasyContur_app`, `TELEGRAM_SUPPORT_BOT_USERNAME=EasyConturHelp_bot`
@@ -184,7 +185,9 @@ test "$(curl -sS -o /dev/null -w '%{http_code}' https://easycontur.cloud-ip.cc/i
 test "$(curl -sS -o /dev/null -w '%{http_code}' https://easycontur.cloud-ip.cc/metrics)" = 404
 ```
 
-Проверьте `0015_integrations`, `ready=true`, `checks.redis.mode=redis`, затем пункты 4 и 5. Если миграция не завершилась с кодом 0, не открывайте трафик: проверьте `docker compose logs --tail=80 migrate` локально. Верните прежние образы только при совместимой схеме. Иначе восстановите проверенную копию в отдельном кластере, согласуйте потерю новых записей и переключение. Не выполняйте `downgrade base` или `down -v` на VPS.
+Проверьте `0019_byok`, `ready=true`, `checks.redis.mode=redis`, затем пункты 4 и 5. Если миграция не завершилась с кодом 0, не открывайте трафик: проверьте `docker compose logs --tail=80 migrate` локально. Верните прежние образы только при совместимой схеме. Иначе восстановите проверенную копию в отдельном кластере, согласуйте потерю новых записей и переключение. Не выполняйте `downgrade base` или `down -v` на VPS.
+
+Порядок Wave 2: `0016_chat_ranks` → `0017_auth_otp` → `0018_panel_access` → `0019_byok`. Обратный переход возвращает схему, но не сохраняет новые данные в удаляемых полях и таблицах. До обновления проверьте восстановление резервной копии и доступность ключей шифрования.
 
 ### Max после переключения
 

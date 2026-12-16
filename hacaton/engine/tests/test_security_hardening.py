@@ -687,6 +687,8 @@ async def test_dsr_export_purge_authorization_and_tenant_matrix(client: AsyncCli
         )
         viewer = User(
             email="viewer@example.com",
+            email_verified_at=datetime.now(UTC),
+            telegram_id=8_100_000_001,
             password_hash=hash_password(PASSWORD),
             name="Viewer",
             active_org_id=org_a,

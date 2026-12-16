@@ -115,6 +115,11 @@ class Organization(Base):
     llm_base_url: Mapped[str | None] = mapped_column(String(300))
     llm_model: Mapped[str | None] = mapped_column(String(120))
     llm_api_key_enc: Mapped[str | None] = mapped_column(Text)
+    byok_key_enc: Mapped[str | None] = mapped_column(Text)
+    byok_provider: Mapped[str | None] = mapped_column(String(50))
+    byok_text_model: Mapped[str | None] = mapped_column(String(120))
+    byok_vision_model: Mapped[str | None] = mapped_column(String(120))
+    byok_stt_model: Mapped[str | None] = mapped_column(String(120))
     llm_daily_limit: Mapped[int | None] = mapped_column(Integer)
     llm_max_tokens: Mapped[int | None] = mapped_column(Integer)
     llm_timeout_seconds: Mapped[float | None] = mapped_column(Float)
@@ -196,6 +201,19 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class AuthOtp(Base):
+    __tablename__ = "auth_otp"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    purpose: Mapped[str] = mapped_column(String(16), primary_key=True)
+    digest: Mapped[str | None] = mapped_column(String(128))
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class Membership(Base):
     __tablename__ = "memberships"
     __table_args__ = (UniqueConstraint("org_id", "user_id", name="uq_membership_org_user"),)
@@ -253,7 +271,11 @@ class Chat(Base):
 class ChatRank(Base):
     __tablename__ = "chat_ranks"
     __table_args__ = (
-        CheckConstraint("rank IN ('helper', 'moderator', 'senior')", name="ck_chat_ranks_rank"),
+        CheckConstraint(
+            "rank IN ('helper', 'moderator', 'senior', 'admin', 'director')",
+            name="ck_chat_ranks_rank",
+        ),
+        Index("ix_chat_ranks_panel", "platform_user_id", "panel_owner_id"),
     )
 
     chat_id: Mapped[int] = mapped_column(
@@ -261,6 +283,8 @@ class ChatRank(Base):
     )
     platform_user_id: Mapped[str] = mapped_column(String(120), primary_key=True)
     rank: Mapped[str] = mapped_column(String(20))
+    panel_owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    panel_rank: Mapped[str | None] = mapped_column(String(20))
 
 
 class ChatSettings(Base):

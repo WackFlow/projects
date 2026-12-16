@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError, api, clearToken } from "../api";
+import { ByokOversight } from "../components/panel/ByokPanel";
 import { OutboxPanel } from "../components/panel/OutboxPanel";
 import { useConsole } from "../layouts/ConsoleLayout";
 import type { SuperadminOverview, SuperadminTicket } from "../panel-types";
@@ -704,6 +705,7 @@ export function Superadmin() {
                       LLM-ключ: {org.llm_key_configured ? "да" : "нет"} · VK:{" "}
                       {org.vk_connected ? "да" : "нет"} · TGStat:{" "}
                       {org.tgstat_key_configured ? "да" : "нет"}
+                      {!org.is_demo && <ByokOversight orgId={org.id} />}
                     </td>
                     <td>{new Date(org.created_at).toLocaleString("ru-RU")}</td>
                   </tr>

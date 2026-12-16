@@ -186,6 +186,12 @@ async def test_upgrade_from_0008_populated(
         base_url="http://test",
         headers={"Authorization": f"Bearer {token}"},
     ) as client:
+        assert (await client.get("/api/panel/chats")).status_code == 403
+        async with factory.begin() as session:
+            await session.execute(text("UPDATE users SET email_verified_at = now() WHERE id = 1"))
+        assert (await client.get("/api/panel/chats")).status_code == 403
+        async with factory.begin() as session:
+            await session.execute(text("UPDATE users SET telegram_id = 910000003 WHERE id = 1"))
         chats = await client.get("/api/panel/chats")
         assert chats.status_code == 200
         assert [row["title"] for row in chats.json()["items"]] == ["Alpha TG"]

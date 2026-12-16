@@ -15,7 +15,7 @@ _COMMANDS = {
     "moderator": _MODERATOR,
     "senior": _MODERATOR | {"ban", "unban", "kick", "dryrun"},
 }
-_LEVEL = {"helper": 1, "moderator": 2, "senior": 3}
+LEVEL = {"helper": 1, "moderator": 2, "senior": 3, "admin": 4, "director": 5}
 
 
 def allows(rank: str | None, command: str) -> bool:
@@ -65,22 +65,30 @@ async def set_rank(
     sandbox: bool = False,
     actor_id: str | None = None,
     creator: bool = False,
+    panel_ceiling: int | None = None,
 ) -> None:
     if not re.fullmatch(r"[1-9][0-9]{0,19}", user_id):
         raise ValueError("Некорректный ID пользователя")
-    if rank is not None and rank not in _COMMANDS:
+    if rank is not None and rank not in (LEVEL if panel_ceiling else _COMMANDS):
         raise ValueError("Неизвестный ранг")
     if await db.scalar(_active_chat(chat, sandbox=sandbox).with_for_update(of=Chat)) is None:
         raise ValueError("Чат недоступен")
-    if actor_id is not None:
+    if panel_ceiling is not None:
+        current = await get_rank(db, chat, user_id)
+        if (
+            actor_id == user_id
+            or max(LEVEL.get(current or "", 0), LEVEL.get(rank or "", 0)) >= panel_ceiling
+        ):
+            raise PermissionError
+    elif actor_id is not None:
         if actor_id == user_id or not re.fullmatch(r"[1-9][0-9]{0,19}", actor_id):
             raise PermissionError
         # Native admins without a delegated rank outrank senior. A local rank caps
         # an admin's authority; neither peers nor higher ranks can be edited.
         actor_rank = None if creator else await get_rank(db, chat, actor_id)
         current = await get_rank(db, chat, user_id)
-        ceiling = 4 if actor_rank is None else _LEVEL.get(actor_rank, 0)
-        if (current and _LEVEL.get(current, 4) >= ceiling) or (rank and _LEVEL[rank] >= ceiling):
+        ceiling = 4 if actor_rank is None else min(4, LEVEL.get(actor_rank, 0))
+        if (current and LEVEL.get(current, 4) >= ceiling) or (rank and LEVEL[rank] >= ceiling):
             raise PermissionError
     if rank is None:
         await db.execute(
@@ -92,6 +100,8 @@ async def set_rank(
     stmt = insert(ChatRank).values(chat_id=chat.id, platform_user_id=user_id, rank=rank)
     await db.execute(
         stmt.on_conflict_do_update(
-            index_elements=[ChatRank.chat_id, ChatRank.platform_user_id], set_={"rank": rank}
+            index_elements=[ChatRank.chat_id, ChatRank.platform_user_id],
+            set_={"rank": rank, "panel_owner_id": None, "panel_rank": None},
+            where=ChatRank.rank != rank,
         )
     )

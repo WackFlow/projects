@@ -20,6 +20,9 @@ async def test_real_dashboard(client: AsyncClient) -> None:
         },
     )
     data = login.json()
+    from tests.conftest import complete_onboarding
+
+    await complete_onboarding(data["user"]["id"])
     auth = {"Authorization": f"Bearer {data['token']}"}
     assert (await client.get(URL, headers=auth)).status_code == 403
     async with get_session_factory()() as session:

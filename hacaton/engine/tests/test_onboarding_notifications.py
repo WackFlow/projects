@@ -13,7 +13,7 @@ from sqlalchemy import select
 from app.config import get_settings
 from app.db import get_session_factory
 from app.models.entities import Membership, Organization, TelegramNotification, User
-from tests.conftest import INTERNAL_HEADERS
+from tests.conftest import INTERNAL_HEADERS, complete_onboarding
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -65,6 +65,7 @@ async def test_explicit_create_pending_notifications_and_outbox(
     monkeypatch.setattr(settings, "superadmin_telegram_ids", "920001,920002")
 
     first = await _register(client, email="web-first@example.com", org_name="Первая веб")
+    await complete_onboarding(first["user"]["id"])
     assert first["org"]["status"] == "pending"
     assert first["org"]["is_demo"] is False
     first_org_id = int(first["org"]["id"])
@@ -456,6 +457,7 @@ async def test_web_decision_demo_preserved_statuses_and_allowlist_cancel(
     owner_token = registered["token"]
     me = await client.get("/api/panel/me", headers=_auth(owner_token))
     owner_user_id = int(me.json()["user"]["id"])
+    await complete_onboarding(owner_user_id, link=False)
     assert me.json()["org"]["status"] == "pending"
 
     issued = await _internal(

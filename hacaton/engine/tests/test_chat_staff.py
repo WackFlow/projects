@@ -29,6 +29,9 @@ async def _tenant(role: str, status: str = "approved") -> tuple[dict[str, str], 
         org = Organization(name=role, slug=role, status=status, is_demo=status == "demo")
         db.add_all([user, org])
         await db.flush()
+        user.telegram_id = 100000 + user.id
+        if role == "owner":
+            org.owner_user_id = user.id
         chat = Chat(org_id=org.id, external_id=role)
         db.add_all([chat, Membership(org_id=org.id, user_id=user.id, role=role)])
         token = await create_session(db, user.id)
@@ -44,7 +47,7 @@ async def test_staff_lifecycle_and_audit(client: AsyncClient) -> None:
         response = await client.put(url, headers=headers, json={"rank": rank})
         assert response.json() == {"ok": True}
     assert (await client.get(path, headers=headers)).json() == {
-        "items": [{"user_id": "123", "rank": "senior"}]
+        "items": [{"user_id": "123", "rank": "senior", "panel_access": False}]
     }
     async with get_session_factory()() as db:
         other = Chat(org_id=chat.org_id, external_id="other")

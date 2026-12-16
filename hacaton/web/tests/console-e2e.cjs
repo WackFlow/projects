@@ -180,6 +180,7 @@ function resetAndMigrateDb() {
   // A terminal action with no real platform destination. No dispatcher runs in E2E.
   runChecked(psql, ["-X", "-h", target.host, "-p", target.port, "-U", target.user,
     "-d", target.dbname, "-v", "ON_ERROR_STOP=1", "-c", `
+    UPDATE users SET telegram_id = 910000001, email_verified_at = now() WHERE email = '${E2E_EMAIL}';
     INSERT INTO action_executions (org_id, chat_id, platform, external_chat_id, action_type,
       verdict, attempt, result, ok, idempotency_key, status, attempts, next_attempt_at,
       dead_at, diagnostics, created_at)
@@ -396,7 +397,55 @@ function trackPage(page, pageErrors, serverErrors) {
   });
 }
 
-async function flowOnboarding(browser, webUrl) {
+// A loopback-only SMTP sink. Retain only the last code, never log mail or codes.
+async function startMailbox() {
+  let lastCode;
+  const server = net.createServer((socket) => {
+    socket.setTimeout(10000, () => socket.destroy());
+    socket.on("error", () => socket.destroy());
+    socket.write("220 localhost ESMTP\r\n");
+    let buffer = "";
+    let data = false;
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      if (buffer.length > 65536) return socket.destroy();
+      if (data) {
+        if (!buffer.endsWith("\r\n.\r\n")) return;
+        const [headers, body] = buffer.split("\r\n\r\n", 2);
+        const text = /Content-Transfer-Encoding: base64/i.test(headers)
+          ? Buffer.from(body, "base64").toString("utf8") : body.replace(/=\r\n/g, "");
+        lastCode = text.match(/\b\d{6}\b/)?.[0];
+        data = false;
+        buffer = "";
+        socket.write("250 received\r\n");
+        server.emit("delivered");
+        return;
+      }
+      if (!buffer.endsWith("\r\n")) return;
+      const command = buffer.trim().split(" ")[0].toUpperCase();
+      buffer = "";
+      if (command === "QUIT") return socket.end("221 bye\r\n");
+      data = command === "DATA";
+      socket.write(data ? "354 send message\r\n" : "250 localhost\r\n");
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return { server, port: server.address().port, async takeCode() {
+    if (!lastCode) {
+      await require("node:events").once(server, "delivered", { signal: AbortSignal.timeout(10000) });
+    }
+    assert.ok(lastCode, "Expected a verification code over SMTP");
+    const code = lastCode;
+    lastCode = undefined;
+    return code;
+  } };
+}
+
+async function flowOnboarding(browser, webUrl, engineBase, mailbox) {
   const context = await localContext(browser, webUrl);
   const page = await context.newPage();
   const pageErrors = [];
@@ -418,6 +467,26 @@ async function flowOnboarding(browser, webUrl) {
     await page.locator("#login-org").fill(orgName);
     assert.equal(sessionProbes, 0, "fresh login must not request the current user");
     await page.getByRole("button", { name: "Создать организацию", exact: true }).click();
+    const delivery = page.waitForResponse((r) => r.url().endsWith("/auth/email/verify/request"));
+    await page.locator("#verify-request").click();
+    assert.ok((await delivery).ok());
+    await page.locator("#verify-code").fill(await mailbox.takeCode()).catch(() => {
+      throw new Error("Could not enter email verification code");
+    });
+    await page.locator("#verify-submit").click();
+    await page.locator("#bind-code").waitFor();
+    await page.reload();
+    await page.locator("#bind-code").waitFor();
+    assert.equal(await page.getByRole("heading", { name: "Заявка на одобрении" }).count(), 0);
+    const issued = await fetch(`${engineBase}/internal/auth/code/issue`, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Internal-Token": INTERNAL_TOKEN },
+      body: JSON.stringify({ telegram_id: 910000002, name: "QA Pending" }),
+    });
+    assert.ok(issued.ok);
+    await page.locator("#bind-code").fill((await issued.json()).code).catch(() => {
+      throw new Error("Could not enter Telegram binding code");
+    });
+    await page.locator("#bind-submit").click();
     await page.waitForURL("**/app/overview");
     await page.getByRole("heading", { name: "Заявка на одобрении" }).waitFor();
     await page.getByText(orgName).first().waitFor();
@@ -440,9 +509,39 @@ async function flowOnboarding(browser, webUrl) {
     // Рабочие разделы для pending-организации остаются закрыты онбордингом.
     await page.goto(`${webUrl}/app/chats`, { waitUntil: "domcontentloaded" });
     await page.getByRole("heading", { name: "Заявка на одобрении" }).waitFor();
+    const recovery = await localContext(browser, webUrl);
+    try {
+      const fresh = await recovery.newPage();
+      trackPage(fresh, pageErrors, serverErrors);
+      await fresh.goto(`${webUrl}/login`);
+      await fresh.getByRole("button", { name: "Забыли пароль?" }).click();
+      await fresh.locator("#reset-email").fill(email);
+      const sent = fresh.waitForResponse((r) => r.url().endsWith("/auth/password/reset/request"));
+      await fresh.locator("#reset-request").click();
+      assert.ok((await sent).ok());
+      await fresh.locator("#reset-code").fill(await mailbox.takeCode()).catch(() => {
+        throw new Error("Could not enter recovery code");
+      });
+      const newPassword = require("node:crypto").randomBytes(24).toString("base64url") + "Aa1!";
+      await fresh.locator("#reset-password").fill(newPassword).catch(() => {
+        throw new Error("Could not enter replacement password");
+      });
+      await fresh.locator("#reset-submit").click();
+      await fresh.locator("#login-email").fill(email);
+      await fresh.locator("#login-password").fill(newPassword).catch(() => {
+        throw new Error("Could not enter login password");
+      });
+      await fresh.getByRole("button", { name: "Войти", exact: true }).click();
+      await fresh.getByRole("heading", { name: "Заявка на одобрении" }).waitFor();
+      await fresh.getByText(orgName).first().waitFor();
+    } finally {
+      await recovery.close();
+      recovery.checkErrors();
+    }
+    console.log("PASS recovery: SMTP reset and login with preserved organization");
     assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(serverErrors, [], `5xx responses: ${serverErrors.join("; ")}`);
-    console.log("PASS E2E flow 1: real registration, cookie session reload, pending onboarding gating");
+    console.log("PASS E2E flow 1: registration, SMTP, Telegram binding, reload, pending approval");
   } finally {
     await context.close();
     context.checkErrors();
@@ -767,6 +866,7 @@ async function main() {
   let engineProcess = null;
   let redisProcess = null;
   let appServer = null;
+  let mailbox;
   let browser = null;
   let engineBase = "";
   const extraEnv = {
@@ -808,6 +908,7 @@ async function main() {
     }
 
     appServer = await startAppServer(() => engineBase);
+    mailbox = await startMailbox();
     const webUrl = appServer.url;
     const enginePort = await freePort();
     engineBase = `http://127.0.0.1:${enginePort}`;
@@ -829,6 +930,12 @@ async function main() {
         env: {
           ...process.env,
           ...extraEnv,
+          SMTP_HOST: "127.0.0.1",
+          SMTP_PORT: String(mailbox.port),
+          SMTP_FROM: "qa@example.com",
+          SMTP_USER: "",
+          SMTP_PASSWORD: "",
+          SMTP_USE_TLS: "false",
           DATABASE_URL,
           REDIS_URL: redisUrl,
           CONTEXT_REDIS_URL: contextRedisUrl,
@@ -861,7 +968,7 @@ async function main() {
     assert.equal(ready.ready, true, `ready payload: ${JSON.stringify(ready)}`);
     assert.equal(ready.checks.database.ok, true);
     assert.equal(ready.checks.migrations.ok, true);
-    assert.equal(ready.checks.migrations.current, "0016_chat_ranks");
+    assert.equal(ready.checks.migrations.current, "0019_byok");
     assert.equal(ready.checks.redis.configured, true);
     assert.equal(ready.checks.redis.mode, "redis");
     assert.equal(ready.checks.redis.ok, true);
@@ -881,7 +988,7 @@ async function main() {
       headless: true,
       args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
     });
-    await flowOnboarding(browser, webUrl);
+    await flowOnboarding(browser, webUrl, engineBase, mailbox);
     const space = await startAppServer(() => null, SPACE_DIR);
     try {
       await mobileFlow(browser, space.url, async (page) => {
@@ -899,6 +1006,7 @@ async function main() {
     await flowConsole(browser, webUrl);
     console.log("PASS console-e2e (real API/PG/Redis, desktop + mobile)");
   } finally {
+    mailbox?.server.close();
     if (browser) await browser.close().catch(() => {});
     if (appServer) {
       await new Promise((resolve) => {

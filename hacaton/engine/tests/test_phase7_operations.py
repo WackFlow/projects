@@ -44,6 +44,9 @@ async def _register(client: AsyncClient, email: str, org_name: str) -> tuple[str
     )
     assert response.status_code == 200, response.text
     data = response.json()
+    from tests.conftest import complete_onboarding
+
+    await complete_onboarding(data["user"]["id"])
     return str(data["token"]), int(data["org"]["id"])
 
 
@@ -69,7 +72,7 @@ async def test_live_ready_migration_head_and_redis_outage(
     assert body["checks"]["redis"]["mode"] == "memory"
 
     head = migration_head()
-    assert head and head == "0016_chat_ranks"
+    assert head and head == "0019_byok"
     async with factory() as session:
         await session.execute(
             text(
@@ -166,6 +169,7 @@ async def test_metrics_prometheus_superadmin_json_and_token_protection(
     async with factory() as session:
         admin = User(
             email="metrics-admin@example.com",
+            email_verified_at=datetime.now(UTC),
             password_hash=None,
             name="Metrics Admin",
             telegram_id=900001,

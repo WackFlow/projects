@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.core.security import hash_token
 from app.db import get_session_factory
 from app.models.entities import AuthToken, Chat, Organization
-from tests.conftest import INTERNAL_HEADERS
+from tests.conftest import INTERNAL_HEADERS, complete_onboarding
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -42,6 +42,7 @@ async def _register(
     )
     assert response.status_code == 200, response.text
     data = response.json()
+    await complete_onboarding(data["user"]["id"], link=False)
     return data["token"], data
 
 

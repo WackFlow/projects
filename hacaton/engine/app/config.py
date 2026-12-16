@@ -72,6 +72,12 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:5173"
     secret_key: str = "dev-secret-key-change-me-please-32b=="
     jwt_secret: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_use_tls: bool = True
     llm_provider: str = "nanogpt"
     llm_base_url: str = "https://nano-gpt.com/api/v1"
     llm_model: str = "deepseek/deepseek-chat"

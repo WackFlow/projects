@@ -861,5 +861,6 @@ async def _make_superadmin_token(client: AsyncClient, admin_telegram_id: int) ->
         row = await session.get(User, user_id)
         assert row is not None
         row.telegram_id = admin_telegram_id
+        row.email_verified_at = datetime.now(UTC)
         await session.commit()
     return str(data["token"])

@@ -17,6 +17,7 @@ import { IntegrationsPanel } from "../components/panel/IntegrationsPanel";
 import { MembersPanel } from "../components/panel/MembersPanel";
 import { formatSeconds, useTelegramDeeplink } from "../hooks/useTelegramDeeplink";
 import { useConsole } from "../layouts/ConsoleLayout";
+import { fullAccess, scopedModerator } from "../panel-access";
 import { useBrandLinks } from "../useBrand";
 
 export function Settings() {
@@ -445,19 +446,19 @@ export function Settings() {
         </div>
       </div>
 
-      {orgActive && (
+      {orgActive && !scopedModerator(me) && (
         <div className="mt-20">
           <MembersPanel />
         </div>
       )}
 
-      {orgActive && (
+      {orgActive && !scopedModerator(me) && (
         <div className="mt-20">
           <IntegrationsPanel />
         </div>
       )}
 
-      {orgActive && (
+      {orgActive && fullAccess(me) && (
         <div className="mt-20">
           <AccessTab me={me} />
         </div>

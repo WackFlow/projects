@@ -10,7 +10,7 @@ from app.core.security import hash_token
 from app.db import get_session_factory
 from app.models.entities import ApiKey, Chat, ChatRank, ChatSettings, Membership, Organization, User
 from app.services.auth_service import issue_token
-from tests.conftest import INTERNAL_HEADERS, approve_test_org
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, complete_onboarding
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -232,6 +232,7 @@ async def test_unapproved_org_has_no_operational_access(client: AsyncClient, sta
     )
     assert registration.status_code == 200
     data = registration.json()
+    await complete_onboarding(data["user"]["id"], link=False)
     assert data["org"]["status"] == "pending"
     headers = _auth(data["token"])
     org_id = data["org"]["id"]

@@ -236,9 +236,12 @@ async def rollback_policy_version(
     *,
     version_id: int | None = None,
     target_version: int | None = None,
+    preserve_admins: bool = False,
     created_by_user_id: int | None = None,
 ) -> PolicyVersion:
-    stmt = select(PolicyVersion).where(PolicyVersion.chat_id == chat.id)
+    stmt = select(PolicyVersion).where(
+        PolicyVersion.chat_id == chat.id, PolicyVersion.org_id == chat.org_id
+    )
     if version_id is not None:
         stmt = stmt.where(PolicyVersion.id == version_id)
     elif target_version is not None:
@@ -249,6 +252,8 @@ async def rollback_policy_version(
     if row is None:
         raise LookupError("Версия политики не найдена")
     config = dict(row.config or {})
+    if preserve_admins:
+        config.pop("admins", None)
     values = validate_policy_document({"schema_version": "1.0", "config": config})
     apply_policy_config(chat, settings, values)
     return await bump_policy_version(session, chat, settings, created_by_user_id=created_by_user_id)

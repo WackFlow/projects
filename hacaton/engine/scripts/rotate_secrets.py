@@ -27,6 +27,7 @@ from app.services.stats import SENSITIVE_PREFIX  # noqa: E402
 
 ENCRYPTED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("organizations", "id", "llm_api_key_enc"),
+    ("organizations", "id", "byok_key_enc"),
     ("organizations", "id", "llm_strong_api_key_enc"),
     ("organizations", "id", "vk_group_token_enc"),
     ("organizations", "id", "vk_callback_secret_enc"),

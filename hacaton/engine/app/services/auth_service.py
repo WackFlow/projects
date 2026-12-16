@@ -249,7 +249,8 @@ async def register_email(
     )
 
     email = email.strip().lower()
-    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+    # Only accept a single plain mailbox, never display names, lists or controls.
+    if not re.fullmatch(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", email):
         return None
     validate_password_strength(password, email=email)
     existing = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
@@ -409,6 +410,8 @@ async def ensure_telegram_user(
 
 
 async def user_organizations(session: AsyncSession, user: User) -> dict[str, Any]:
+    from app.services.panel_access import PanelAccess
+
     rows = (
         await session.execute(
             select(Membership, Organization)
@@ -429,7 +432,7 @@ async def user_organizations(session: AsyncSession, user: User) -> dict[str, Any
                 "name": org.name,
                 "slug": org.slug,
                 "status": org.status,
-                "role": membership.role,
+                **PanelAccess(user, org, membership.role).capabilities(),
                 "is_demo": bool(org.is_demo),
                 "plan": org.plan,
                 "shadow_mode": bool(org.shadow_mode),

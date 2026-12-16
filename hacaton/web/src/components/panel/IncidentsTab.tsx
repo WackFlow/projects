@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ALL_CATEGORIES, ApiError, api, categoryLabel, clearToken } from "../../api";
 import { formatDateTime, prettyJson } from "../../format";
+import { useConsole } from "../../layouts/ConsoleLayout";
+import { scopedModerator } from "../../panel-access";
 import type { ExecutionItem, IncidentItem } from "../../panel-types";
 import { VerdictBadge } from "../VerdictBadge";
 import { AppealQueue, DryRunBadge } from "./AppealQueue";
@@ -60,6 +62,7 @@ function ExecutionResultCell({ item }: { item: ExecutionItem }) {
 }
 
 export function IncidentsTab() {
+  const readOnly = scopedModerator(useConsole().me);
   const navigate = useNavigate();
   const [statusFilter, setStatusFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
@@ -383,30 +386,34 @@ export function IncidentsTab() {
             </details>
 
             <div className="incident-actions">
-              <button
-                type="button"
-                className="btn btn-primary btn-small"
-                disabled={isBusy}
-                onClick={() => void patchIncident(incident.id, "approved", "warn")}
-              >
-                Подтвердить · warn
-              </button>
-              <button
-                type="button"
-                className="btn btn-accent btn-small"
-                disabled={isBusy}
-                onClick={() => void patchIncident(incident.id, "approved", "ban")}
-              >
-                Подтвердить · ban
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-small"
-                disabled={isBusy}
-                onClick={() => void patchIncident(incident.id, "rejected")}
-              >
-                Отклонить
-              </button>
+              {!readOnly && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-small"
+                    disabled={isBusy}
+                    onClick={() => void patchIncident(incident.id, "approved", "warn")}
+                  >
+                    Подтвердить · warn
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-accent btn-small"
+                    disabled={isBusy}
+                    onClick={() => void patchIncident(incident.id, "approved", "ban")}
+                  >
+                    Подтвердить · ban
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    disabled={isBusy}
+                    onClick={() => void patchIncident(incident.id, "rejected")}
+                  >
+                    Отклонить
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="btn btn-ghost btn-small"
@@ -414,14 +421,16 @@ export function IncidentsTab() {
               >
                 {isExpanded ? "Скрыть журнал исполнения" : "Журнал исполнения"}
               </button>
-              <button
-                type="button"
-                className="btn btn-danger btn-small"
-                disabled={isBusy}
-                onClick={() => void deleteIncident(incident.id)}
-              >
-                Удалить
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  className="btn btn-danger btn-small"
+                  disabled={isBusy}
+                  onClick={() => void deleteIncident(incident.id)}
+                >
+                  Удалить
+                </button>
+              )}
             </div>
 
             {isExpanded && (

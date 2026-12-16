@@ -135,7 +135,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/check \
 
 ## Качество и проверка
 
-Из корня Git: `pwsh -NoProfile -File hacaton/verify.ps1`. Нужны PostgreSQL с клиентскими утилитами, Redis для E2E, Chromium, `xh` и `ws`. Скрипт пересоздаёт `chat_shield_verify` и `chat_shield_verify_cycle`. Цикл Alembic до `0015_integrations`, Ruff, basedpyright, pytest, eval, Biome, tsc, обе сборки, API smoke, загрузка демоданных, зашифрованное восстановление, Playwright и скан репозитория обязательны. [Результаты](STATE.md).
+Из корня Git: `pwsh -NoProfile -File hacaton/verify.ps1`. Нужны PostgreSQL с клиентскими утилитами, Redis для E2E, Chromium, `xh` и `ws`. Скрипт пересоздаёт `chat_shield_verify` и `chat_shield_verify_cycle`. Цикл Alembic до `0019_byok`, Ruff, basedpyright, pytest, eval, Biome, tsc, обе сборки, API smoke, загрузка демоданных, зашифрованное восстановление, Playwright и скан репозитория обязательны. E2E принимает письма на одноразовом локальном SMTP-сервере. [Результаты](STATE.md).
 
 - Holdout — независимый корпус (190 сообщений: по 30 на 5 статических категорий + 40 безопасных, включая предупреждения и новости). Пороги зафиксированы в `engine/corpus/thresholds.json` (recall ≥ 0.70 по категориям, FP ≤ 5%) и могут только повышаться.
 - `dev.jsonl` — адаптированные 155 сообщений старого проекта, используется только для справки (корпус был подогнан под старые правила).

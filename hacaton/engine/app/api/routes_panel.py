@@ -10,19 +10,26 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import (
     AuthContext,
     get_auth_context,
+    get_onboarding_context,
+    onboarding_complete,
     optional_auth_context,
+    require_approved,
+    require_chat_access,
     require_editor,
+    require_full_org,
     require_org,
+    require_policy,
+    require_policy_editor,
     require_superadmin,
 )
 from app.api.routes_public import run_policy_check
@@ -58,11 +65,13 @@ from app.models.entities import (
     ApiKey,
     AudienceEvent,
     AuditLog,
+    AuthOtp,
     AuthSession,
     AuthToken,
     BlacklistEntry,
     Chat,
     ChatDailyStat,
+    ChatRank,
     ChatSettings,
     Incident,
     IncidentAppeal,
@@ -82,7 +91,7 @@ from app.models.entities import (
 )
 from app.pipeline.base import as_dict
 from app.pipeline.links import UnsafeUrlError
-from app.services import analytics_service, chat_staff, dashboard
+from app.services import analytics_service, chat_staff, dashboard, email_otp, panel_access
 from app.services.action_outbox import outbox_summary
 from app.services.analysis_service import analyze_text
 from app.services.analytics_service import (
@@ -114,7 +123,6 @@ from app.services.auth_service import (
     revoke_all_user_sessions,
     revoke_session_row,
     user_is_superadmin,
-    user_organizations,
 )
 from app.services.behavior_service import rule_fp_report
 from app.services.capabilities_service import capabilities_payload
@@ -611,7 +619,7 @@ async def auth_panel_link(
 async def auth_logout(
     request: Request,
     response: Response,
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(get_onboarding_context),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     token, _source = extract_session_token(request)
@@ -792,14 +800,16 @@ async def auth_2fa_disable(
 
 @router.post("/auth/email/verify/request")
 async def auth_email_verify_request(
-    ctx: AuthContext = Depends(get_auth_context),
+    request: Request,
+    ctx: AuthContext = Depends(get_onboarding_context),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     if not ctx.user.email:
         raise HTTPException(status_code=400, detail="У аккаунта нет email")
-    from app.services.auth_service import issue_token
-
-    token = await issue_token(session, kind="email_verify", user_id=ctx.user.id, ttl_seconds=86400)
+    email_otp.require_smtp()
+    await email_otp.throttle(request, ctx.user.email, "verify", sending=True)
+    if not await email_otp.issue(session, ctx.user.email, "verify", ctx.user.id):
+        raise HTTPException(400, "Невозможно подтвердить email")
     await audit(
         session,
         org_id=ctx.org.id if ctx.org else None,
@@ -807,31 +817,31 @@ async def auth_email_verify_request(
         action="auth.email_verify_request",
     )
     await session.commit()
-    base = get_settings().public_link_base.rstrip("/")
-    return {
-        "sent": True,
-        "verification_link": f"{base}/verify-email?token={token}",
-        "token": token,
-    }
+    return {"sent": True}
 
 
 class VerifyEmailRequest(BaseModel):
-    token: str
+    code: str = Field(pattern=r"^[0-9]{6}$")
 
 
 @router.post("/auth/email/verify")
 async def auth_email_verify(
+    request: Request,
     payload: VerifyEmailRequest,
+    ctx: AuthContext = Depends(get_onboarding_context),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    row = await consume_token(session, payload.token, "email_verify")
-    if row is None or row.user_id is None:
-        raise HTTPException(status_code=401, detail="Токен подтверждения недействителен")
-    user = await session.get(User, row.user_id)
-    if user is None:
-        raise HTTPException(status_code=401, detail="Пользователь не найден")
+    if not ctx.user.email:
+        raise HTTPException(400, "У аккаунта нет email")
+    await email_otp.throttle(request, ctx.user.email, "verify", sending=False)
+    user = await email_otp.consume(session, ctx.user.email, "verify", payload.code, ctx.user.id)
     user.email_verified_at = datetime.now(UTC)
-    await audit(session, org_id=row.org_id, actor_user_id=user.id, action="auth.email_verified")
+    await audit(
+        session,
+        org_id=ctx.org.id if ctx.org else None,
+        actor_user_id=user.id,
+        action="auth.email_verified",
+    )
     await session.commit()
     return {"ok": True, "verified": True, "email": user.email}
 
@@ -843,47 +853,47 @@ class PasswordResetRequest(BaseModel):
 @router.post("/auth/password/reset/request")
 async def auth_password_reset_request(
     payload: PasswordResetRequest,
-    session: AsyncSession = Depends(get_db),
+    request: Request,
+    background: BackgroundTasks,
 ) -> dict[str, Any]:
     email = payload.email.strip().lower()
-    user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
-    reset_link: str | None = None
-    if user is not None and user.password_hash:
-        from app.services.auth_service import issue_token
-
-        token = await issue_token(session, kind="password_reset", user_id=user.id, ttl_seconds=1800)
-        await audit(
-            session, org_id=None, actor_user_id=user.id, action="auth.password_reset_request"
-        )
-        await session.commit()
-        base = get_settings().public_link_base.rstrip("/")
-        reset_link = f"{base}/reset-password?token={token}"
-    return {"ok": True, "reset_link": reset_link}
+    email_otp.require_smtp()
+    await email_otp.throttle(request, email, "reset", sending=True)
+    background.add_task(email_otp.send_recovery, email)
+    return {"ok": True}
 
 
-class PasswordResetConfirm(BaseModel):
-    token: str
+class PasswordResetConfirm(PasswordResetRequest):
+    code: str = Field(pattern=r"^[0-9]{6}$")
     new_password: str = Field(min_length=8, max_length=200)
 
 
 @router.post("/auth/password/reset")
 async def auth_password_reset(
+    request: Request,
     payload: PasswordResetConfirm,
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    row = await consume_token(session, payload.token, "password_reset")
-    if row is None or row.user_id is None:
-        raise HTTPException(status_code=401, detail="Токен восстановления недействителен")
-    user = await session.get(User, row.user_id)
-    if user is None:
-        raise HTTPException(status_code=401, detail="Пользователь не найден")
+    email = payload.email.strip().lower()
+    await email_otp.throttle(request, email, "reset", sending=False)
     try:
         from app.core.auth_policy import validate_password_strength
 
-        validate_password_strength(payload.new_password, email=user.email)
+        validate_password_strength(payload.new_password, email=email)
     except PasswordPolicyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    user = await email_otp.consume(session, email, "reset", payload.code)
     user.password_hash = hash_password(payload.new_password)
+    await session.execute(update(AuthOtp).where(AuthOtp.user_id == user.id).values(digest=None))
+    await session.execute(
+        update(AuthToken)
+        .where(
+            AuthToken.user_id == user.id,
+            AuthToken.kind.in_(("magic_login", "tg_auth", "tg_code")),
+            AuthToken.used_at.is_(None),
+        )
+        .values(used_at=datetime.now(UTC))
+    )
     await revoke_all_user_sessions(session, user.id)
     await audit(session, org_id=None, actor_user_id=user.id, action="auth.password_reset")
     await session.commit()
@@ -902,7 +912,7 @@ async def auth_password_change(
     ctx: AuthContext = Depends(get_auth_context),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    user = await session.get(User, ctx.user.id)
+    user = await session.get(User, ctx.user.id, with_for_update=True, populate_existing=True)
     if user is None or not user.password_hash:
         raise HTTPException(status_code=400, detail="Пароль не задан")
     if not verify_password(payload.current_password, user.password_hash):
@@ -916,6 +926,7 @@ async def auth_password_change(
     token, _source = extract_session_token(request)
     current = await get_session_by_token(session, token) if token else None
     user.password_hash = hash_password(payload.new_password)
+    await session.execute(update(AuthOtp).where(AuthOtp.user_id == user.id).values(digest=None))
     revoked = await revoke_all_user_sessions(
         session, user.id, exclude_session_id=current.id if current else None
     )
@@ -939,9 +950,29 @@ class TelegramLinkStatusRequest(BaseModel):
 
 
 async def _panel_organizations_payload(session: AsyncSession, user: User) -> dict[str, Any]:
-    result = await user_organizations(session, user)
-    result.pop("org")
-    return result
+    choices = await panel_access.panel_organizations(session, user)
+    active = panel_access.selected(user, choices)
+    return {
+        "active_org_id": active.org.id if active.org else None,
+        "organizations": [
+            {
+                "id": ctx.org.id,
+                "name": ctx.org.name,
+                "slug": ctx.org.slug,
+                "status": ctx.org.status,
+                "is_demo": bool(ctx.org.is_demo),
+                "is_active": ctx is active,
+                **ctx.capabilities(),
+                **(
+                    {}
+                    if ctx.scoped
+                    else {"plan": ctx.org.plan, "shadow_mode": bool(ctx.org.shadow_mode)}
+                ),
+            }
+            for ctx in choices.values()
+            if ctx.org is not None
+        ],
+    }
 
 
 @router.get("/organizations")
@@ -990,17 +1021,8 @@ async def panel_select_organization(
     ctx: AuthContext = Depends(get_auth_context),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    membership = (
-        await session.execute(
-            select(Membership).where(
-                Membership.user_id == ctx.user.id,
-                Membership.org_id == payload.org_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if membership is None:
-        raise HTTPException(status_code=404, detail="Организация не найдена")
-    org = await session.get(Organization, payload.org_id)
+    choice = (await panel_access.panel_organizations(session, ctx.user)).get(payload.org_id)
+    org = choice.org if choice else None
     if org is None:
         raise HTTPException(status_code=404, detail="Организация не найдена")
     ctx.user.active_org_id = org.id
@@ -1020,14 +1042,14 @@ async def panel_select_organization(
 def _require_org_owner(ctx: AuthContext) -> None:
     if ctx.org is None:
         raise HTTPException(status_code=403, detail="Нет организации")
-    if ctx.role != "owner" and not user_is_superadmin(ctx.user):
+    if not ctx.owner and not user_is_superadmin(ctx.user):
         raise HTTPException(status_code=403, detail="Требуется роль владельца организации")
 
 
 def _require_org_admin(ctx: AuthContext) -> None:
     if ctx.org is None:
         raise HTTPException(status_code=403, detail="Нет организации")
-    if ctx.role not in {"owner", "admin"} and not user_is_superadmin(ctx.user):
+    if not ctx.full_access and ctx.role != "admin" and not user_is_superadmin(ctx.user):
         raise HTTPException(status_code=403, detail="Требуется роль владельца или администратора")
 
 
@@ -1172,6 +1194,12 @@ async def panel_transfer_owner(
     if current_membership is not None and current_membership.user_id != target.id:
         current_membership.role = "admin"
     membership.role = "owner"
+    if org.owner_user_id != target.id:
+        await session.execute(
+            update(ChatRank)
+            .where(ChatRank.chat_id.in_(select(Chat.id).where(Chat.org_id == org.id)))
+            .values(panel_owner_id=None, panel_rank=None)
+        )
     org.owner_user_id = target.id
     await audit(
         session,
@@ -1226,7 +1254,8 @@ async def panel_update_member_role(
     ctx: AuthContext = Depends(require_org),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    _require_org_owner(ctx)
+    if not ctx.full_access or payload.role == "owner":
+        _require_org_owner(ctx)
     assert ctx.org is not None
     row = (
         await session.execute(
@@ -1236,6 +1265,7 @@ async def panel_update_member_role(
     if row is None:
         raise HTTPException(status_code=404, detail="Участник не найден")
     if row.role == "owner" and payload.role != "owner":
+        _require_org_owner(ctx)
         owners = int(
             (
                 await session.execute(
@@ -1251,6 +1281,12 @@ async def panel_update_member_role(
     if payload.role == "owner":
         org = await session.get(Organization, ctx.org.id)
         if org is not None:
+            if org.owner_user_id != user_id:
+                await session.execute(
+                    update(ChatRank)
+                    .where(ChatRank.chat_id.in_(select(Chat.id).where(Chat.org_id == org.id)))
+                    .values(panel_owner_id=None, panel_rank=None)
+                )
             org.owner_user_id = user_id
     await audit(
         session,
@@ -1309,6 +1345,8 @@ async def panel_create_invitation(
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     _require_org_admin(ctx)
+    if payload.role == "owner":
+        _require_org_owner(ctx)
     assert ctx.org is not None
     row, raw = await create_invitation(
         session,
@@ -1446,12 +1484,12 @@ async def _onboarding_payload(session: AsyncSession, ctx: AuthContext) -> dict[s
         {
             "key": "email_verified",
             "title": "Подтвердите email",
-            "done": bool(ctx.user.email_verified_at is not None or user_is_superadmin(ctx.user)),
+            "done": ctx.user.email is None or ctx.user.email_verified_at is not None,
         },
         {
             "key": "telegram",
             "title": "Привяжите Telegram",
-            "done": bool(ctx.user.telegram_id is not None),
+            "done": org.is_demo or (ctx.user.telegram_id or 0) > 0,
         },
         {
             "key": "approved",
@@ -1494,9 +1532,33 @@ async def _onboarding_payload(session: AsyncSession, ctx: AuthContext) -> dict[s
 @router.get("/onboarding")
 @router.get("/onboarding/progress")
 async def panel_onboarding(
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(get_onboarding_context),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    if not onboarding_complete(ctx):
+        steps = [
+            {
+                "key": "email_verified",
+                "title": "Подтвердите email",
+                "done": ctx.user.email is None or ctx.user.email_verified_at is not None,
+            },
+            {
+                "key": "telegram",
+                "title": "Привяжите Telegram",
+                "done": (ctx.user.telegram_id or 0) > 0,
+            },
+        ]
+        completed = sum(1 for step in steps if step["done"])
+        return {
+            "org_id": ctx.org.id if ctx.org else None,
+            "steps": steps,
+            "completed": completed,
+            "total": 2,
+            "percent": completed * 50,
+            "next_step": next(step for step in steps if not step["done"]),
+        }
+    if ctx.org is None or ctx.scoped or (not ctx.org.is_demo and ctx.org.status != "approved"):
+        raise HTTPException(403, "Нужна одобренная организация")
     return await _onboarding_payload(session, ctx)
 
 
@@ -1548,13 +1610,16 @@ async def panel_set_plan(
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     is_super = user_is_superadmin(ctx.user)
+    if not is_super:
+        require_approved(ctx.org)
+        if not ctx.full_access:
+            raise HTTPException(403, "Требуется владелец или ранг 5")
     org: Organization | None = None
     if payload.org_id is not None:
         if not is_super and (ctx.org is None or ctx.org.id != payload.org_id):
             raise HTTPException(status_code=403, detail="Недостаточно прав")
         org = await session.get(Organization, payload.org_id)
     elif ctx.org is not None:
-        _require_org_owner(ctx)
         org = await session.get(Organization, ctx.org.id)
     else:
         raise HTTPException(status_code=403, detail="Нет организации")
@@ -1693,21 +1758,30 @@ async def panel_trainer_answer(
 @router.get("/chats/{chat_id}/policies/export")
 async def panel_export_policy(
     chat_id: int,
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(require_policy),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     chat = await _owned_chat(session, ctx, chat_id)
-    return export_policy_document(chat, ensure_settings(chat))
+    document = export_policy_document(chat, ensure_settings(chat))
+    document["config"] = _policy_view(ctx, document["config"])
+    return document
 
 
 @router.post("/chats/{chat_id}/policies/import")
 async def panel_import_policy(
     chat_id: int,
     document: dict[str, Any],
-    ctx: AuthContext = Depends(require_editor),
+    ctx: AuthContext = Depends(require_policy_editor),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     chat = await _owned_chat(session, ctx, chat_id)
+    config = document.get("config")
+    if (
+        ctx.scoped
+        and isinstance(config, dict)
+        and config.keys() & {"admins", "lols_api_key", "clear_lols_api_key"}
+    ):
+        raise HTTPException(403, "Нельзя менять администраторов или ключи")
     st = ensure_settings(chat)
     try:
         version = await import_policy_document(
@@ -1734,7 +1808,7 @@ async def panel_import_policy(
         "ok": True,
         "policy_version": chat.policy_version,
         "version_id": version.id if version else None,
-        "config": export_policy_document(chat, st)["config"],
+        "config": _policy_view(ctx, export_policy_document(chat, st)["config"]),
     }
 
 
@@ -1747,7 +1821,7 @@ class PolicyRollbackRequest(BaseModel):
 async def panel_rollback_policy(
     chat_id: int,
     payload: PolicyRollbackRequest,
-    ctx: AuthContext = Depends(require_editor),
+    ctx: AuthContext = Depends(require_policy_editor),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     chat = await _owned_chat(session, ctx, chat_id)
@@ -1759,6 +1833,7 @@ async def panel_rollback_policy(
             st,
             version_id=payload.version_id,
             target_version=payload.version,
+            preserve_admins=ctx.scoped,
             created_by_user_id=ctx.user.id,
         )
     except LookupError as exc:
@@ -1782,7 +1857,7 @@ async def panel_rollback_policy(
         "ok": True,
         "policy_version": chat.policy_version,
         "version_id": new_version.id,
-        "config": export_policy_document(chat, st)["config"],
+        "config": _policy_view(ctx, export_policy_document(chat, st)["config"]),
     }
 
 
@@ -1944,10 +2019,13 @@ async def panel_telegram_link_status(
 
 @router.get("/me")
 async def me(
-    ctx: AuthContext = Depends(get_auth_context), session: AsyncSession = Depends(get_db)
+    ctx: AuthContext = Depends(get_onboarding_context), session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
     chats_count = 0
-    if ctx.org is not None:
+    complete = onboarding_complete(ctx)
+    if complete and ctx.scoped:
+        chats_count = len(ctx.ranks)
+    elif complete and ctx.org is not None:
         chats_count = int(
             (
                 await session.execute(
@@ -1956,13 +2034,15 @@ async def me(
             ).scalar_one()
         )
     return {
+        "onboarding_complete": complete,
         "user": {
             "id": ctx.user.id,
             "email": ctx.user.email,
             "name": ctx.user.name,
             "telegram_id": ctx.user.telegram_id,
             "telegram_username": ctx.user.telegram_username,
-            "telegram_verified": ctx.user.telegram_id is not None,
+            "telegram_verified": (ctx.user.telegram_id or 0) > 0,
+            "email_verified": ctx.user.email_verified_at is not None,
             "is_superadmin": user_is_superadmin(ctx.user),
             "totp_enabled": bool(ctx.user.totp_enabled),
         },
@@ -1977,7 +2057,7 @@ async def me(
             if ctx.org
             else None
         ),
-        "role": ctx.role,
+        **ctx.capabilities(),
         "brand": await get_brand_name(session),
         "chats_count": chats_count,
         "public_url": get_settings().public_link_base,
@@ -1989,15 +2069,22 @@ async def _owned_chat(session: AsyncSession, ctx: AuthContext, chat_id: int) -> 
         raise HTTPException(status_code=403, detail="Нет организации")
     stmt = select(Chat).options(selectinload(Chat.settings)).where(Chat.id == chat_id)
     chat = (await session.execute(stmt)).scalar_one_or_none()
-    if chat is None or chat.org_id != ctx.org.id:
+    if chat is None or chat.org_id != ctx.org.id or (ctx.scoped and chat.id not in ctx.ranks):
         raise HTTPException(status_code=404, detail="Чат не найден")
     ensure_settings(chat)
     return chat
 
 
-def _chat_dict(chat: Chat) -> dict[str, Any]:
+def _policy_view(ctx: AuthContext, config: dict[str, Any]) -> dict[str, Any]:
+    if not ctx.scoped:
+        return config
+    return {k: v for k, v in config.items() if k not in {"admins", "lols_api_key_configured"}}
+
+
+def _chat_dict(chat: Chat, ctx: AuthContext) -> dict[str, Any]:
     st = ensure_settings(chat)
-    return {
+    data: dict[str, Any] = {
+        "panel_rank": ctx.chat_rank(chat.id),
         "id": chat.id,
         "platform": chat.platform,
         "external_id": chat.external_id,
@@ -2030,6 +2117,13 @@ def _chat_dict(chat: Chat) -> dict[str, Any]:
             "ro_until": st.ro_until.isoformat() if st.ro_until else None,
         },
     }
+    if ctx.scoped:
+        data.pop("network_id")
+        data.pop("log_chat_id")
+        data["settings"] = (
+            _policy_view(ctx, data["settings"]) if ctx.chat_rank(chat.id) >= 3 else {}
+        )
+    return data
 
 
 @router.get("/chats")
@@ -2037,7 +2131,7 @@ async def list_chats(
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     cursor: str | None = Query(default=None),
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(require_chat_access),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert ctx.org is not None
@@ -2045,14 +2139,13 @@ async def list_chats(
         cursor_id = decode_cursor_int(cursor)
     except CursorError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    filters = [Chat.org_id == ctx.org.id]
+    if ctx.scoped:
+        filters.append(Chat.id.in_(ctx.ranks.keys()))
     total = int(
-        (
-            await session.execute(
-                select(func.count()).select_from(Chat).where(Chat.org_id == ctx.org.id)
-            )
-        ).scalar_one()
+        (await session.execute(select(func.count()).select_from(Chat).where(*filters))).scalar_one()
     )
-    stmt = select(Chat).options(selectinload(Chat.settings)).where(Chat.org_id == ctx.org.id)
+    stmt = select(Chat).options(selectinload(Chat.settings)).where(*filters)
     if cursor_id is not None:
         stmt = stmt.where(Chat.id > cursor_id)
     elif offset:
@@ -2062,7 +2155,7 @@ async def list_chats(
     chats = rows[:limit]
     next_cursor = encode_cursor({"id": chats[-1].id}) if has_more and chats else None
     return {
-        "items": [_chat_dict(chat) for chat in chats],
+        "items": [_chat_dict(chat, ctx) for chat in chats],
         "total": total,
         "next_cursor": next_cursor,
         "has_more": has_more,
@@ -2092,10 +2185,12 @@ async def panel_unlink_chat(
 
 @router.get("/chats/{chat_id}")
 async def get_chat(
-    chat_id: int, ctx: AuthContext = Depends(require_org), session: AsyncSession = Depends(get_db)
+    chat_id: int,
+    ctx: AuthContext = Depends(require_chat_access),
+    session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     chat = await _owned_chat(session, ctx, chat_id)
-    return _chat_dict(chat)
+    return _chat_dict(chat, ctx)
 
 
 def _sandbox_chat(ctx: AuthContext, chat: Chat) -> bool:
@@ -2112,10 +2207,10 @@ def _sandbox_chat(ctx: AuthContext, chat: Chat) -> bool:
 
 async def _staff_chat(
     chat_id: int,
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(require_policy),
     session: AsyncSession = Depends(get_db),
 ) -> Chat:
-    if ctx.org is None or ctx.role not in {"owner", "admin"}:
+    if ctx.org is None or ctx.role not in {"owner", "admin", "chat_moderator"}:
         raise HTTPException(
             status_code=403, detail="Требуется владелец или администратор организации"
         )
@@ -2133,20 +2228,96 @@ async def _staff_chat(
 async def panel_chat_staff(
     chat: Chat = Depends(_staff_chat),
     session: AsyncSession = Depends(get_db),
-    ctx: AuthContext = Depends(require_org),
-) -> dict[str, list[dict[str, str]]]:
-    return {"items": await chat_staff.list_staff(session, chat, sandbox=_sandbox_chat(ctx, chat))}
+    ctx: AuthContext = Depends(require_chat_access),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    rows = await session.scalars(
+        select(ChatRank).where(ChatRank.chat_id == chat.id).order_by(ChatRank.platform_user_id)
+    )
+    return {
+        "items": [
+            {
+                "user_id": row.platform_user_id,
+                "rank": row.rank,
+                "panel_access": bool(
+                    row.panel_owner_id
+                    and row.panel_owner_id == ctx.org.owner_user_id
+                    and row.panel_rank == row.rank
+                ),
+            }
+            for row in rows
+        ]
+    }
+
+
+class PanelGrant(BaseModel):
+    enabled: bool = Field(strict=True)
+    expected_rank: str | None = Field(default=None, max_length=20)
+
+
+@router.put("/chats/{chat_id}/staff/{user_id}/panel-access")
+async def panel_grant_access(
+    user_id: str,
+    payload: PanelGrant,
+    chat: Chat = Depends(_staff_chat),
+    ctx: AuthContext = Depends(require_full_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, bool]:
+    if not ctx.owner or str(ctx.user.telegram_id) == user_id:
+        raise HTTPException(403, "Только владелец может предоставить доступ другому пользователю")
+    if (
+        chat.platform != "telegram"
+        or not user_id.isascii()
+        or not user_id.isdecimal()
+        or user_id.startswith("0")
+        or len(user_id) > 19
+        or int(user_id) >= 2**63
+    ):
+        raise HTTPException(422, "Нужен корректный Telegram ID в Telegram-чате")
+    row = await session.get(ChatRank, (chat.id, user_id), with_for_update=True)
+    if row is None:
+        raise HTTPException(404, "Сначала назначьте ранг")
+    if payload.enabled and payload.expected_rank is not None and payload.expected_rank != row.rank:
+        raise HTTPException(409, "Ранг изменился. Обновите список сотрудников")
+    row.panel_owner_id = ctx.user.id if payload.enabled else None
+    row.panel_rank = row.rank if payload.enabled else None
+    await audit(
+        session,
+        org_id=chat.org_id,
+        actor_user_id=ctx.user.id,
+        action="chat.panel.grant" if payload.enabled else "chat.panel.revoke",
+        details={"chat_id": chat.id, "user_id": user_id, "rank": row.rank},
+    )
+    await session.commit()
+    return {"ok": True}
 
 
 class StaffRank(BaseModel):
-    rank: str = Field(pattern="^(helper|moderator|senior)$")
+    rank: str = Field(pattern="^(helper|moderator|senior|admin|director)$")
 
 
 async def _change_staff(
     session: AsyncSession, ctx: AuthContext, chat: Chat, user_id: str, rank: str | None
 ) -> dict[str, bool]:
+    if chat.platform == "telegram" and not ctx.owner and ctx.org is not None:
+        owner_id = await session.scalar(
+            select(User.telegram_id).where(User.id == ctx.org.owner_user_id)
+        )
+        if owner_id and str(owner_id) == user_id:
+            raise HTTPException(403, "Нельзя менять ранг владельца")
     try:
-        await chat_staff.set_rank(session, chat, user_id, rank, sandbox=_sandbox_chat(ctx, chat))
+        ceiling = 6 if ctx.owner else (ctx.chat_rank(chat.id) or 4)
+        await chat_staff.set_rank(
+            session,
+            chat,
+            user_id,
+            rank,
+            sandbox=_sandbox_chat(ctx, chat),
+            actor_id=str(ctx.user.telegram_id) if chat.platform == "telegram" else None,
+            panel_ceiling=ceiling,
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, "Можно управлять только младшими рангами") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     await audit(
@@ -2165,7 +2336,7 @@ async def panel_set_staff(
     user_id: str,
     payload: StaffRank,
     chat: Chat = Depends(_staff_chat),
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(require_chat_access),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, bool]:
     return await _change_staff(session, ctx, chat, user_id, payload.rank)
@@ -2175,7 +2346,7 @@ async def panel_set_staff(
 async def panel_remove_staff(
     user_id: str,
     chat: Chat = Depends(_staff_chat),
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(require_chat_access),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, bool]:
     return await _change_staff(session, ctx, chat, user_id, None)
@@ -2196,10 +2367,15 @@ class ChatPatch(BaseModel):
 async def patch_chat(
     chat_id: int,
     payload: ChatPatch,
-    ctx: AuthContext = Depends(require_editor),
+    ctx: AuthContext = Depends(require_policy_editor),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     chat = await _owned_chat(session, ctx, chat_id)
+    if ctx.scoped and (
+        payload.model_fields_set - {"mode", "shadow_mode", "settings"}
+        or payload.settings.keys() & {"admins", "lols_api_key", "clear_lols_api_key"}
+    ):
+        raise HTTPException(403, "Разрешено изменять только правила чата")
     if (
         ctx.org is not None
         and ctx.org.is_demo
@@ -2293,7 +2469,7 @@ async def patch_chat(
         details={"chat_id": chat.id, "fields": audit_fields},
     )
     await session.commit()
-    return _chat_dict(chat)
+    return _chat_dict(chat, ctx)
 
 
 # ---------------- Заявки на вход, аудитория, массовые операции ----------------
@@ -2928,7 +3104,7 @@ async def export_audience(
 @router.get("/chats/{chat_id}/policies")
 async def get_chat_policies(
     chat_id: int,
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(require_policy),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     chat = await _owned_chat(session, ctx, chat_id)
@@ -2938,11 +3114,12 @@ async def get_chat_policies(
             {
                 "id": item.id,
                 "version": item.version,
-                "config": item.config,
+                "config": _policy_view(ctx, item.config),
                 "created_at": item.created_at.isoformat(),
                 "created_by_user_id": item.created_by_user_id,
             }
             for item in versions
+            if item.org_id == chat.org_id
         ]
     }
 
@@ -2983,7 +3160,7 @@ async def list_incidents_panel(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     cursor: str | None = Query(default=None),
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(require_chat_access),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert ctx.org is not None
@@ -2992,6 +3169,8 @@ async def list_incidents_panel(
     except CursorError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     filters = [Incident.org_id == ctx.org.id]
+    if ctx.scoped:
+        filters.append(Incident.chat_id.in_(ctx.ranks.keys()))
     if chat_id is not None:
         filters.append(Incident.chat_id == chat_id)
     if status:
@@ -3062,13 +3241,17 @@ async def list_incidents_panel(
 @router.get("/incidents/{incident_id}/executions")
 async def list_incident_executions(
     incident_id: int,
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(require_chat_access),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     if ctx.org is None:
         raise HTTPException(status_code=403, detail="Нет организации")
     incident = await session.get(Incident, incident_id)
-    if incident is None or incident.org_id != ctx.org.id:
+    if (
+        incident is None
+        or incident.org_id != ctx.org.id
+        or (ctx.scoped and incident.chat_id not in ctx.ranks)
+    ):
         raise HTTPException(status_code=404, detail="Инцидент не найден")
     rows = list(
         (
@@ -3077,6 +3260,7 @@ async def list_incident_executions(
                 .where(
                     ActionExecution.org_id == ctx.org.id,
                     ActionExecution.incident_id == incident_id,
+                    ActionExecution.chat_id == incident.chat_id,
                 )
                 .order_by(ActionExecution.id.asc())
             )
@@ -3373,7 +3557,7 @@ class ApiKeyRotate(BaseModel):
 
 @router.get("/api-keys")
 async def list_api_keys(
-    ctx: AuthContext = Depends(require_org), session: AsyncSession = Depends(get_db)
+    ctx: AuthContext = Depends(require_full_org), session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
     assert ctx.org is not None
     rows = list(
@@ -3408,7 +3592,7 @@ async def list_api_keys(
 @router.post("/api-keys")
 async def create_api_key(
     payload: ApiKeyCreate,
-    ctx: AuthContext = Depends(require_editor),
+    ctx: AuthContext = Depends(require_full_org),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     if ctx.org is None:
@@ -3467,7 +3651,7 @@ async def create_api_key(
 @router.delete("/api-keys/{key_id}")
 async def revoke_api_key(
     key_id: int,
-    ctx: AuthContext = Depends(require_editor),
+    ctx: AuthContext = Depends(require_full_org),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     if ctx.org is None:
@@ -3493,7 +3677,7 @@ async def revoke_api_key(
 async def rotate_api_key(
     key_id: int,
     payload: ApiKeyRotate,
-    ctx: AuthContext = Depends(require_editor),
+    ctx: AuthContext = Depends(require_full_org),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     if ctx.org is None:
@@ -3627,6 +3811,9 @@ async def get_llm_panel(
     ctx: AuthContext = Depends(require_org), session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
     assert ctx.org is not None
+    if ctx.org.is_demo:
+        return {"effective": {"enabled": False}, "has_org_override": False}
+    await require_full_org(ctx)
     org = await session.get(Organization, ctx.org.id)
     assert org is not None
     return {
@@ -3648,7 +3835,7 @@ async def get_llm_panel(
 @router.put("/llm")
 async def put_llm_panel(
     payload: LLMSettingsPayload,
-    ctx: AuthContext = Depends(require_editor),
+    ctx: AuthContext = Depends(require_full_org),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     if ctx.org is None:
@@ -4055,12 +4242,16 @@ class AppealUpdate(BaseModel):
 async def create_incident_appeal(
     incident_id: int,
     payload: AppealCreate,
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(require_chat_access),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert ctx.org is not None
     incident = await session.get(Incident, incident_id)
-    if incident is None or incident.org_id != ctx.org.id:
+    if (
+        incident is None
+        or incident.org_id != ctx.org.id
+        or (ctx.scoped and incident.chat_id not in ctx.ranks)
+    ):
         raise HTTPException(status_code=404, detail="Инцидент не найден")
     now = datetime.now(UTC)
     sla_hours = max(1, int(get_settings().appeal_sla_hours))
@@ -4097,12 +4288,16 @@ async def create_incident_appeal(
 async def incident_feedback(
     incident_id: int,
     payload: AppealFeedback,
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(require_chat_access),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert ctx.org is not None
     incident = await session.get(Incident, incident_id)
-    if incident is None or incident.org_id != ctx.org.id:
+    if (
+        incident is None
+        or incident.org_id != ctx.org.id
+        or (ctx.scoped and incident.chat_id not in ctx.ranks)
+    ):
         raise HTTPException(status_code=404, detail="Инцидент не найден")
     appeal = IncidentAppeal(
         org_id=ctx.org.id,
@@ -4132,6 +4327,20 @@ async def incident_feedback(
     }
 
 
+def _appeal_filters(ctx: AuthContext):
+    assert ctx.org is not None
+    filters = [IncidentAppeal.org_id == ctx.org.id]
+    if ctx.scoped:
+        filters.append(
+            IncidentAppeal.incident_id.in_(
+                select(Incident.id).where(
+                    Incident.org_id == ctx.org.id, Incident.chat_id.in_(ctx.ranks.keys())
+                )
+            )
+        )
+    return filters
+
+
 @router.get("/appeals")
 async def list_appeals(
     kind: str | None = Query(default=None, pattern="^(appeal|feedback)$"),
@@ -4139,12 +4348,12 @@ async def list_appeals(
     overdue: bool = False,
     limit: int = Query(default=200, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(require_chat_access),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert ctx.org is not None
     now = datetime.now(UTC)
-    filters = [IncidentAppeal.org_id == ctx.org.id]
+    filters = _appeal_filters(ctx)
     if kind:
         filters.append(IncidentAppeal.kind == kind)
     if status:
@@ -4209,13 +4418,14 @@ async def list_appeals(
 async def update_appeal(
     appeal_id: int,
     payload: AppealUpdate,
-    ctx: AuthContext = Depends(require_editor),
+    ctx: AuthContext = Depends(require_chat_access),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert ctx.org is not None
+    await require_editor(ctx)
     row = await session.scalar(
         select(IncidentAppeal)
-        .where(IncidentAppeal.id == appeal_id, IncidentAppeal.org_id == ctx.org.id)
+        .where(IncidentAppeal.id == appeal_id, *_appeal_filters(ctx))
         .with_for_update()
     )
     if row is None:
@@ -5494,7 +5704,8 @@ async def superadmin_orgs(
                 "llm_enabled": bool(org.llm_enabled),
                 "llm_daily_token_limit": int(org.llm_daily_token_limit or 0),
                 "incident_retention_days": int(org.incident_retention_days or 30),
-                "llm_key_configured": bool(org.llm_api_key_enc),
+                "llm_key_configured": bool(org.byok_key_enc or org.llm_api_key_enc),
+                "byok_configured": bool(org.byok_key_enc),
                 "vk_connected": bool(org.vk_group_id and org.vk_group_token_enc),
                 "vk_callback_configured": bool(org.vk_group_id and org.vk_callback_secret_enc),
                 "tgstat_key_configured": bool(org.tgstat_api_key_enc),

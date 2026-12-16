@@ -7,12 +7,16 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api import (
     routes_actions,
     routes_bots_internal,
+    routes_byok,
     routes_grids,
     routes_panel,
     routes_public,
@@ -218,7 +222,19 @@ def create_app() -> FastAPI:
     application.add_middleware(RequestContextMiddleware)
     application.include_router(routes_public.router)
     application.include_router(routes_bots_internal.router)
+
+    @application.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # FastAPI normally echoes invalid input (including nested payloads and secrets).
+        path = request.scope.get("path", "").rstrip("/")
+        if "/auth/" in path:
+            return JSONResponse({"detail": "Некорректные данные авторизации"}, status_code=422)
+        if path.endswith(("/byok", "/byok/test", "/llm")):
+            return JSONResponse({"detail": "Некорректные настройки ИИ"}, status_code=422)
+        return await request_validation_exception_handler(request, exc)
+
     application.include_router(routes_panel.router)
+    application.include_router(routes_byok.router)
     application.include_router(routes_grids.router)
     application.include_router(routes_actions.router)
     return application

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hmac
-from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import Depends, Header, HTTPException, Request, status
@@ -19,8 +18,10 @@ from app.core.session_security import (
     validate_request_origin,
 )
 from app.db import get_db, set_tenant_context
-from app.models.entities import ApiKey, Organization, User
-from app.services.auth_service import get_user_by_session, is_superadmin_telegram, user_primary_org
+from app.models.entities import ApiKey, Organization
+from app.services.auth_service import get_user_by_session, is_superadmin_telegram
+from app.services.panel_access import PanelAccess as AuthContext
+from app.services.panel_access import panel_organizations, selected
 
 
 async def require_internal(
@@ -73,7 +74,7 @@ async def _enforce_api_key_request(request: Request, row: ApiKey) -> None:
 
 
 def require_approved(org: Organization | None) -> None:
-    if org is None or org.is_demo or org.status != "approved":
+    if org is None or org.is_demo or org.status != "approved" or org.deleted_at is not None:
         raise HTTPException(status_code=403, detail="Нужна одобренная организация")
 
 
@@ -125,14 +126,15 @@ async def require_api_key(
     return row.org_id
 
 
-@dataclass(slots=True)
-class AuthContext:
-    user: User
-    org: Organization | None
-    role: str
+def onboarding_complete(ctx: AuthContext) -> bool:
+    if ctx.org and ctx.org.is_demo and ctx.org.owner_user_id == ctx.user.id and not ctx.user.email:
+        return True
+    return (ctx.user.telegram_id or 0) > 0 and (
+        ctx.user.email is None or ctx.user.email_verified_at is not None
+    )
 
 
-async def get_auth_context(
+async def get_onboarding_context(
     request: Request,
     session: AsyncSession = Depends(get_db),
 ) -> AuthContext:
@@ -148,9 +150,15 @@ async def get_auth_context(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Сессия недействительна"
         )
-    org, role = await user_primary_org(session, user)
-    await set_tenant_context(session, org.id if org is not None else None)
-    return AuthContext(user=user, org=org, role=role)
+    ctx = selected(user, await panel_organizations(session, user))
+    await set_tenant_context(session, ctx.org.id if ctx.org else None)
+    return ctx
+
+
+async def get_auth_context(ctx: AuthContext = Depends(get_onboarding_context)) -> AuthContext:
+    if not onboarding_complete(ctx):
+        raise HTTPException(status_code=403, detail="Подтвердите email и привяжите Telegram")
+    return ctx
 
 
 async def optional_auth_context(
@@ -169,17 +177,42 @@ async def optional_auth_context(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Сессия недействительна"
         )
-    org, role = await user_primary_org(session, user)
-    await set_tenant_context(session, org.id if org is not None else None)
-    return AuthContext(user=user, org=org, role=role)
+    ctx = selected(user, await panel_organizations(session, user))
+    await set_tenant_context(session, ctx.org.id if ctx.org else None)
+    return ctx
 
 
-async def require_org(ctx: AuthContext = Depends(get_auth_context)) -> AuthContext:
+async def require_chat_access(ctx: AuthContext = Depends(get_auth_context)) -> AuthContext:
     if ctx.org is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет организации")
     if not ctx.org.is_demo:
         require_approved(ctx.org)
     return ctx
+
+
+async def require_org(ctx: AuthContext = Depends(require_chat_access)) -> AuthContext:
+    if ctx.scoped:
+        raise HTTPException(403, "Доступ ограничен назначенными чатами")
+    return ctx
+
+
+async def require_full_org(ctx: AuthContext = Depends(require_org)) -> AuthContext:
+    require_approved(ctx.org)
+    if not ctx.full_access:
+        raise HTTPException(403, "Требуется владелец или ранг 5")
+    return ctx
+
+
+async def require_policy(
+    chat_id: int, ctx: AuthContext = Depends(require_chat_access)
+) -> AuthContext:
+    if ctx.scoped and ctx.chat_rank(chat_id) < 3:
+        raise HTTPException(403, "Требуется ранг 3 или выше в этом чате")
+    return ctx
+
+
+async def require_policy_editor(ctx: AuthContext = Depends(require_policy)) -> AuthContext:
+    return await require_editor(ctx)
 
 
 async def require_editor(ctx: AuthContext = Depends(require_org)) -> AuthContext:

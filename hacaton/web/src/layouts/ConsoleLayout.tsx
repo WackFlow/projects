@@ -12,8 +12,10 @@ import {
   selectOrganization,
 } from "../api";
 import { BrandMark } from "../components/BrandMark";
+import { IdentityGate, identityReady } from "../components/IdentityGate";
 import { Onboarding } from "../components/panel/Onboarding";
 import { getLang, type Lang, setLang, translate } from "../i18n";
+import { scopedModerator, sectionAllowed } from "../panel-access";
 import type { MeData, OrganizationItem } from "../panel-types";
 import { useBrandLinks } from "../useBrand";
 
@@ -79,10 +81,15 @@ export function ConsoleLayout() {
   const sessionRequest = useRef(0);
   const fetchSession = useCallback(async () => {
     const request = ++sessionRequest.current;
-    const [meData, orgsData] = await Promise.all([
-      api<MeData>("/api/panel/me"),
-      fetchOrganizations(),
-    ]);
+    const meData = await api<MeData>("/api/panel/me");
+    if (request !== sessionRequest.current) return;
+    if (!identityReady(meData)) {
+      setMe(meData);
+      setOrganizations([]);
+      setActiveOrgId(null);
+      return;
+    }
+    const orgsData = await fetchOrganizations();
     if (request !== sessionRequest.current) return;
     setMe(meData);
     setOrganizations(orgsData.organizations);
@@ -239,9 +246,29 @@ export function ConsoleLayout() {
   }
 
   if (!me) return null;
+  if (!identityReady(me)) {
+    return (
+      <IdentityGate key={me.user.id} me={me} onRefresh={refreshOnboarding} onLogout={logout} />
+    );
+  }
 
   const activeOrg = organizations.find((org) => org.id === activeOrgId) ?? null;
   const currentOrg = activeOrg ?? me.org;
+  if (
+    activeOrg &&
+    (activeOrg.id !== me.org?.id ||
+      activeOrg.role !== me.role ||
+      (activeOrg.panel_rank !== undefined && activeOrg.panel_rank !== me.panel_rank) ||
+      (activeOrg.full_access !== undefined && activeOrg.full_access !== me.full_access))
+  ) {
+    return (
+      <div className="console-loading">
+        <button type="button" className="btn btn-primary" onClick={() => void loadAll()}>
+          Доступ изменился. Обновить консоль
+        </button>
+      </div>
+    );
+  }
   const orgActive = currentOrg?.status === "approved" || currentOrg?.status === "demo";
   const gatedRouteAllowed =
     pathname.startsWith("/app/settings") ||
@@ -273,6 +300,15 @@ export function ConsoleLayout() {
   }
 
   const gatedMode = !orgActive;
+  const scoped = scopedModerator(me);
+  const section = pathname.toLowerCase().replace(/\/+$/, "");
+  const routeAllowed =
+    NAV_ITEMS.some((item) => item.to === section) ||
+    section === "/app/superadmin" ||
+    section === "/app";
+  if (orgActive && (!routeAllowed || !sectionAllowed(me, section))) {
+    return <Navigate to="/app/chats" replace />;
+  }
   const isActiveDemo = Boolean(activeOrg?.is_demo ?? me.org?.is_demo);
   const telegramVerified = Boolean(me.user.telegram_id || me.user.telegram_verified);
   const telegramUsername = me.user.telegram_username || me.user.username || "";
@@ -431,24 +467,30 @@ export function ConsoleLayout() {
                     : "НЕТ ОРГАНИЗАЦИИ"}
                 </span>
               )}
-              <span className="badge">{(activeOrg?.role || me.role || "роль").toUpperCase()}</span>
+              <span className="badge">
+                {me.role === "chat_moderator"
+                  ? `Ранг ${me.panel_rank}`
+                  : (activeOrg?.role || me.role || "роль").toUpperCase()}
+              </span>
               {orgSwitching && <span className="spinner" />}
             </div>
             {orgError && <div className="error-text">{orgError}</div>}
-            <button
-              type="button"
-              className="btn btn-quiet btn-small"
-              style={{ marginTop: 8 }}
-              onClick={() => {
-                setNewOrgError("");
-                setNewOrgOpen((value) => !value);
-              }}
-              aria-expanded={newOrgOpen}
-              aria-controls="console-new-org-form"
-            >
-              {newOrgOpen ? "Отмена" : "Новая организация"}
-            </button>
-            {newOrgOpen && (
+            {!scoped && (
+              <button
+                type="button"
+                className="btn btn-quiet btn-small"
+                style={{ marginTop: 8 }}
+                onClick={() => {
+                  setNewOrgError("");
+                  setNewOrgOpen((value) => !value);
+                }}
+                aria-expanded={newOrgOpen}
+                aria-controls="console-new-org-form"
+              >
+                {newOrgOpen ? "Отмена" : "Новая организация"}
+              </button>
+            )}
+            {!scoped && newOrgOpen && (
               <form id="console-new-org-form" className="console-new-org" onSubmit={onCreateOrg}>
                 <label className="field-label" htmlFor="console-new-org-name">
                   Название новой организации
@@ -495,7 +537,9 @@ export function ConsoleLayout() {
             </nav>
           ) : (
             <nav className="console-nav" aria-label="Разделы консоли">
-              {NAV_ITEMS.map((item) => (
+              {NAV_ITEMS.filter(
+                (item) => sectionAllowed(me, item.to) && !(scoped && item.key === "settings"),
+              ).map((item) => (
                 <NavLink
                   key={item.to}
                   to={item.to}
@@ -551,7 +595,11 @@ export function ConsoleLayout() {
         </aside>
 
         <main id="app-main" className="console-main" tabIndex={-1}>
-          <Outlet key={activeOrgId} />
+          {!orgSwitching && (
+            <Outlet
+              key={`${me.user.id}:${activeOrgId}:${me.role}:${me.panel_rank}:${me.full_access}`}
+            />
+          )}
         </main>
       </div>
     </ConsoleContext.Provider>

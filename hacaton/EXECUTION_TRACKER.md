@@ -2,6 +2,8 @@
 
 ## CURRENT_STATE
 
+- Wave 2: mandatory Telegram identity, SMTP email verification and recovery, organization BYOK and owner-granted panel ranks. Release gates include loopback SMTP delivery, Telegram binding, rank boundaries and the Alembic cycle. Live mail, bot and model provider checks require separate operator approval.
+
 - Wave 1: Telegram permissions and delivery, explicit group linking, private command replies, transliteration, panel integrations and rules. Organization sync covered by both code and deep-link tests on disposable PostgreSQL. Live provider checks and VPS rollout are separate operator gates.
 
 - Phase 8 local release baseline: `release-phase8-green` (parent `ab89074`). Benchmark: 1,000 requests at 12.0 req/s with LLM disabled (BENCH.md). Hosted CI and live rollout not verified.

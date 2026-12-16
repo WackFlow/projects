@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import select
@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.core.security import decrypt_secret, encrypt_secret
 from app.models.entities import Organization, PlatformSetting
+from app.services.byok import BASE_URLS, saved_key
 
 
 @dataclass(slots=True)
@@ -18,7 +19,7 @@ class LLMConfig:
     provider: str
     base_url: str
     model: str
-    api_key: str
+    api_key: str = field(repr=False)
     max_tokens: int
     timeout_seconds: float
     enabled: bool
@@ -31,11 +32,14 @@ class LLMConfig:
     strong_provider: str = ""
     strong_base_url: str = ""
     strong_model: str = ""
-    strong_api_key: str = ""
+    strong_api_key: str = field(default="", repr=False)
     strong_input_cost_per_million_micros: int = 0
     strong_output_cost_per_million_micros: int = 0
     daily_usd_limit_micros: int = 0
     strong_prompt_version: str = ""
+    vision_model: str | None = None
+    stt_model: str | None = None
+    byok_org_id: int | None = None
 
     def for_tier(self, tier: str) -> LLMConfig:
         if tier != "strong" or not (self.strong_model or self.strong_provider):
@@ -44,7 +48,12 @@ class LLMConfig:
             provider=self.strong_provider or self.provider,
             base_url=self.strong_base_url or self.base_url,
             model=self.strong_model or self.model,
-            api_key=self.strong_api_key or self.api_key,
+            api_key=self.strong_api_key
+            or (
+                self.api_key
+                if not self.strong_base_url or self.strong_base_url == self.base_url
+                else ""
+            ),
             max_tokens=self.max_tokens,
             timeout_seconds=self.timeout_seconds,
             enabled=self.enabled,
@@ -145,12 +154,19 @@ async def get_llm_config(
     strong_input_cost = int(platform_cfg.get("strong_input_cost_per_million_micros", 0) or 0)
     strong_output_cost = int(platform_cfg.get("strong_output_cost_per_million_micros", 0) or 0)
     is_byok = False
+    vision_model = stt_model = None
+    byok_org_id = None
     daily_usd_limit_micros = int(platform_cfg.get("daily_usd_limit_micros", 0) or 0)
 
     if org_id is not None:
         org = await session.get(Organization, org_id)
         if org is not None:
             provider = org.llm_provider or provider
+            # Never forward managed credentials to an organization-specified destination.
+            if org.llm_base_url and org.llm_base_url != base_url:
+                api_key = ""
+                if not strong_base_url:
+                    strong_api_key = ""
             base_url = org.llm_base_url or base_url
             model = org.llm_model or model
             org_key = decrypt_secret(org.llm_api_key_enc or "")
@@ -162,6 +178,8 @@ async def get_llm_config(
             if org.llm_strong_provider:
                 strong_provider = org.llm_strong_provider
             if org.llm_strong_base_url:
+                if org.llm_strong_base_url != (strong_base_url or base_url):
+                    strong_api_key = ""
                 strong_base_url = org.llm_strong_base_url
             if org.llm_strong_model:
                 strong_model = org.llm_strong_model
@@ -186,6 +204,20 @@ async def get_llm_config(
                 enabled = False
             if org.is_demo:
                 enabled = False
+            if org.byok_key_enc is not None or org.byok_provider is not None:
+                # Replace the entire route atomically, including the ambiguous/strong tier.
+                # A broken credential must not silently bill another provider or tenant.
+                enabled = enabled and org.status == "approved" and provider.lower() != "disabled"
+                provider = org.byok_provider or ""
+                base_url = BASE_URLS.get(provider, "")
+                model = org.byok_text_model or ""
+                api_key = saved_key(org.byok_key_enc)
+                strong_provider = strong_base_url = strong_model = strong_api_key = ""
+                vision_model = org.byok_vision_model
+                stt_model = org.byok_stt_model
+                byok_org_id = org.id
+                is_byok = True
+                enabled = enabled and bool(base_url and model and api_key)
     if provider.strip().lower() == "disabled":
         enabled = False
     return LLMConfig(
@@ -202,6 +234,9 @@ async def get_llm_config(
         output_cost_per_million_micros=output_cost,
         prompt_version=prompt_version,
         is_byok=is_byok,
+        vision_model=vision_model,
+        stt_model=stt_model,
+        byok_org_id=byok_org_id,
         strong_provider=strong_provider,
         strong_base_url=strong_base_url,
         strong_model=strong_model,
@@ -224,7 +259,7 @@ async def get_brand_name(session: AsyncSession) -> str:
 
 
 def mask_org_secret(org: Organization) -> bool:
-    return bool(org.llm_api_key_enc)
+    return bool(org.byok_key_enc or org.llm_api_key_enc)
 
 
 async def get_blacklist_values(

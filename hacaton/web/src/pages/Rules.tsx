@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ALL_CATEGORIES, ApiError, api, categoryLabel, clearToken } from "../api";
 import { PolicyTools } from "../components/panel/UsagePanel";
 import { useConsole } from "../layouts/ConsoleLayout";
+import { chatRank, scopedModerator } from "../panel-access";
 import type { PanelChat, PunishmentStage } from "../panel-types";
 
 function parseStopWords(raw: string): string[] {
@@ -26,7 +27,7 @@ const EXTERNAL_PROVIDERS = [
 
 export function Rules() {
   const navigate = useNavigate();
-  const { activeOrgId, organizations } = useConsole();
+  const { activeOrgId, organizations, me } = useConsole();
   const org = organizations.find((item) => item.id === activeOrgId);
   const [params, setParams] = useSearchParams();
   const requestedId = Number(params.get("chat"));
@@ -88,7 +89,9 @@ export function Rules() {
     setError("");
     try {
       const data = await api<{ items: PanelChat[] }>("/api/panel/chats");
-      setChats(data.items);
+      setChats(
+        scopedModerator(me) ? data.items.filter((chat) => chatRank(me, chat) >= 3) : data.items,
+      );
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         clearToken();
@@ -99,7 +102,7 @@ export function Rules() {
     } finally {
       setLoading(false);
     }
-  }, [navigate]);
+  }, [navigate, me]);
 
   useEffect(() => {
     void loadChats();
@@ -111,8 +114,8 @@ export function Rules() {
   const canEdit =
     org?.status === "approved" &&
     !org.is_demo &&
-    (org.role === "owner" || org.role === "admin") &&
-    selectedChat?.status === "active";
+    selectedChat?.status === "active" &&
+    (me.role === "admin" || chatRank(me, selectedChat) >= 3);
 
   function onChatChange(nextId: number) {
     setParams({ chat: String(nextId) }, { replace: true });
@@ -321,9 +324,9 @@ export function Rules() {
       antiraid,
     };
 
-    if (clearLolsKey) {
+    if (!scopedModerator(me) && clearLolsKey) {
       settingsPayload.clear_lols_api_key = true;
-    } else if (lolsKey.trim() !== "") {
+    } else if (!scopedModerator(me) && lolsKey.trim() !== "") {
       settingsPayload.lols_api_key = lolsKey.trim();
     }
 
@@ -762,45 +765,47 @@ export function Rules() {
                     </div>
                   </div>
 
-                  <div className="lols-key-box mt-12">
-                    <div>
-                      <label className="field-label" htmlFor="rules-lols-key">
-                        lols_api_key — BYOK ключ (только на запись)
-                      </label>
-                      <input
-                        id="rules-lols-key"
-                        type="password"
-                        autoComplete="new-password"
-                        value={lolsKey}
-                        disabled={clearLolsKey}
-                        onChange={(event) => setLolsKey(event.target.value)}
-                        placeholder={
-                          lolsKeyConfigured
-                            ? "Ключ сохранён — введите новый для замены"
-                            : "Введите ключ LOLS"
-                        }
-                      />
-                      <p className="inline-note">
-                        Сохранённый ключ никогда не показывается и не возвращается API. Пустое поле
-                        не меняет ключ.
-                      </p>
-                    </div>
-                    <div className="lols-key-status">
-                      <span className={lolsKeyConfigured ? "badge badge-ok" : "badge"}>
-                        {lolsKeyConfigured ? "ключ сохранён" : "ключ не задан"}
-                      </span>
-                      {lolsKeyConfigured && (
-                        <label className="checkbox-inline">
-                          <input
-                            type="checkbox"
-                            checked={clearLolsKey}
-                            onChange={(event) => setClearLolsKey(event.target.checked)}
-                          />
-                          Очистить сохранённый ключ
+                  {!scopedModerator(me) && (
+                    <div className="lols-key-box mt-12">
+                      <div>
+                        <label className="field-label" htmlFor="rules-lols-key">
+                          lols_api_key — BYOK ключ (только на запись)
                         </label>
-                      )}
+                        <input
+                          id="rules-lols-key"
+                          type="password"
+                          autoComplete="new-password"
+                          value={lolsKey}
+                          disabled={clearLolsKey}
+                          onChange={(event) => setLolsKey(event.target.value)}
+                          placeholder={
+                            lolsKeyConfigured
+                              ? "Ключ сохранён — введите новый для замены"
+                              : "Введите ключ LOLS"
+                          }
+                        />
+                        <p className="inline-note">
+                          Сохранённый ключ никогда не показывается и не возвращается API. Пустое
+                          поле не меняет ключ.
+                        </p>
+                      </div>
+                      <div className="lols-key-status">
+                        <span className={lolsKeyConfigured ? "badge badge-ok" : "badge"}>
+                          {lolsKeyConfigured ? "ключ сохранён" : "ключ не задан"}
+                        </span>
+                        {lolsKeyConfigured && (
+                          <label className="checkbox-inline">
+                            <input
+                              type="checkbox"
+                              checked={clearLolsKey}
+                              onChange={(event) => setClearLolsKey(event.target.checked)}
+                            />
+                            Очистить сохранённый ключ
+                          </label>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
 
                 <div className="form-section">

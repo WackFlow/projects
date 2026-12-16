@@ -1,0 +1,328 @@
+// Built SPA, intercepted in Chromium: no HTTP server, account, DB or provider required.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const fs = require("node:fs");
+if (!process.env.PLAYWRIGHT_BROWSERS_PATH && fs.existsSync("W:\\cache\\playwright")) {
+  process.env.PLAYWRIGHT_BROWSERS_PATH = "W:\\cache\\playwright";
+}
+const cache = "W:\\cache\\npm\\_npx";
+const paths =
+  process.platform === "win32" && fs.existsSync(cache)
+    ? fs.readdirSync(cache).map((entry) => path.join(cache, entry))
+    : [];
+const { chromium } = require(
+  process.env.PLAYWRIGHT_MODULE || require.resolve("playwright", { paths: [__dirname, ...paths] }),
+);
+const origin = "https://console.invalid";
+const dist = path.resolve(__dirname, "../dist");
+const names = ["helper", "moderator", "senior", "admin", "director"];
+const empty = {
+  configured: false,
+  provider: null,
+  key_masked: null,
+  text_model: null,
+  vision_model: null,
+  stt_model: null,
+};
+
+async function scenario(browser, rank, owner = false) {
+  const page = await browser.newPage({ serviceWorkers: "block" });
+  page.setDefaultTimeout(5000);
+  await page.context().addCookies([{ name: "ec_csrf", value: "fixture", url: origin }]);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.name));
+  const role = owner ? "owner" : "chat_moderator";
+  const access = { role, panel_rank: rank, full_access: rank === 5 };
+  const org = { id: 1, name: "Test", status: "approved", is_demo: false, ...access };
+  const chat = {
+    id: 42,
+    title: "Assigned",
+    platform: "telegram",
+    external_id: "-123",
+    status: "active",
+    panel_rank: rank,
+    mode: "balanced",
+    policy_version: 1,
+    settings: { review_threshold: 40, block_threshold: 75, rules_text: "Existing" },
+  };
+  const incident = {
+    id: 8,
+    verdict: "review",
+    text: "Assigned incident",
+    status: "new",
+    platform: "telegram",
+    chat_id: "-123",
+    trace: { step: "fixture-trace" },
+    created_at: new Date().toISOString(),
+  };
+  const staff = names.map((name, index) => ({
+    user_id: String(201 + index),
+    rank: name,
+    panel_access: false,
+  }));
+  const calls = [];
+  let resolved = false;
+  let byok = empty;
+  let fail = false;
+  const sample = `fixture-only-${crypto.randomUUID()}`;
+  await page.route("**/*", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname.startsWith("/app/"))
+      return route.fulfill({ path: path.join(dist, "index.html") });
+    if (/^\/assets\/[\w.-]+$/.test(url.pathname))
+      return route.fulfill({ path: path.join(dist, url.pathname) });
+    if (!url.pathname.startsWith("/api/")) return route.abort();
+    const method = request.method();
+    const endpoint = url.pathname.replace(/^\/api\/panel/, "");
+    const body = request.postDataJSON() || {};
+    if (method !== "GET" && request.headers()["x-csrf-token"] !== "fixture") errors.push("csrf");
+    const { api_key, ...fields } = body;
+    calls.push({ method, endpoint, fields, hasKey: api_key !== undefined });
+    const ok = (json) => route.fulfill({ json });
+    if (endpoint === "/api/public/config") return ok({});
+    if (endpoint === "/me")
+      return ok({
+        ...access,
+        org,
+        onboarding_complete: true,
+        user: { id: 101, telegram_id: 101, telegram_verified: true },
+      });
+    if (endpoint === "/organizations") return ok({ active_org_id: 1, organizations: [org] });
+    if (endpoint === "/auth/sessions") return ok({ items: [] });
+    if (endpoint === "/chats")
+      return ok({
+        items: [
+          chat,
+          ...(rank < 5
+            ? [
+                { ...chat, id: 43, title: "Junior", panel_rank: 1 },
+                { ...chat, id: 44, title: "Unassigned", panel_rank: 0 },
+              ]
+            : []),
+        ],
+      });
+    if (endpoint === "/chats/42/staff" && rank >= 3) return ok({ items: staff });
+    if (endpoint.startsWith("/chats/42/staff/") && rank >= 3) return ok({ ok: true });
+    if (endpoint === "/chats/42" && method === "PATCH" && rank >= 3)
+      return ok({ ...chat, ...body });
+    if (endpoint === "/incidents") return ok({ items: [incident], total: 1 });
+    if (endpoint === "/incidents/8/executions") return ok({ items: [] });
+    if (endpoint === "/appeals")
+      return ok({
+        items: resolved
+          ? []
+          : [
+              {
+                id: 3,
+                incident_id: 8,
+                incident,
+                status: "open",
+                reason: "Review",
+                created_at: incident.created_at,
+              },
+            ],
+        total: resolved ? 0 : 1,
+        can_resolve: true,
+      });
+    if (endpoint === "/appeals/3" && method === "PATCH") {
+      resolved = true;
+      return ok({ ok: true });
+    }
+    if (rank === 5 && endpoint === "/llm" && method === "GET")
+      return ok({ effective: { enabled: true } });
+    if (rank === 5 && ["/byok", "/byok/test"].includes(endpoint)) {
+      if (api_key !== undefined && api_key !== sample) errors.push("Unexpected key");
+      if (fail) return route.fulfill({ status: 422, json: { detail: sample } });
+      if (endpoint === "/byok/test" && method === "POST") return ok({ ok: true });
+      if (method === "PUT") byok = { ...fields, configured: true, key_masked: "********1234" };
+      if (method === "DELETE") byok = empty;
+      return ok(byok);
+    }
+    errors.push(`${method} ${endpoint}`);
+    return route.fulfill({ status: 403, json: { detail: "Denied" } });
+  });
+  const go = (section) => page.goto(`${origin}/app/${section}`);
+  const loc = (selector) => page.locator(selector);
+  const absent = async (selector) => assert.equal(await loc(selector).count(), 0, selector);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const wait = (text) => page.getByText(text, { exact: true }).first().waitFor();
+  const last = (endpoint) => calls.findLast((call) => call.endpoint === endpoint);
+  const noLeak = async () =>
+    assert.ok(
+      !(await page.evaluate(
+        (s) =>
+          [
+            document.body.textContent,
+            JSON.stringify(localStorage),
+            JSON.stringify(sessionStorage),
+            location.href,
+          ].some((value) => value.includes(s)),
+        sample,
+      )),
+    );
+  try {
+    await go(rank < 5 ? "llm" : "chats");
+    await wait("Assigned");
+    if (rank < 5) {
+      assert.equal(new URL(page.url()).pathname, "/app/chats");
+      assert.deepEqual(
+        await loc(".console-nav a").evaluateAll((links) => links.map((a) => a.pathname)),
+        ["/app/chats", "/app/incidents", ...(rank >= 3 ? ["/app/rules"] : [])],
+      );
+      await absent('[role="tablist"],#chat-title,[data-action="panel-access"]');
+      assert.equal(await page.getByText("Unassigned").count(), 0);
+      if (rank <= 2) {
+        await absent('#chat-shadow,#staff-add,a[href*="rules"]');
+        await go("rules?chat=42");
+        await wait("Assigned");
+        assert.equal(new URL(page.url()).pathname, "/app/chats");
+      }
+      await go("settings");
+      await wait("Аккаунт");
+      await absent("#members-title");
+      await go("incidents");
+      await loc(".incident-actions").waitFor();
+      assert.equal(await loc(".incident-actions button").count(), 1);
+      await page.getByText("Trace JSON", { exact: true }).click();
+      await loc("article:not([data-appeal-id]) pre").filter({ hasText: "fixture-trace" }).waitFor();
+      await button("Журнал исполнения").click();
+      await wait("Журнал исполнения действий");
+      await loc('[data-testid="appeal-trace"] summary').click();
+      await loc('[data-testid="appeal-trace"] pre').filter({ hasText: "fixture-trace" }).waitFor();
+      await Promise.all([
+        page.waitForResponse((response) => response.url().includes("/appeals?")),
+        page.getByTestId(rank % 2 ? "appeal-accept" : "appeal-reject").click(),
+      ]);
+      assert.equal(last("/appeals/3").fields.status, rank % 2 ? "resolved" : "rejected");
+      await go("chats");
+      await wait("Assigned");
+    }
+    if (rank >= 3) {
+      await loc("#staff-add").waitFor();
+      assert.equal(await loc("#staff-rank option").count(), owner ? 5 : rank - 1);
+      await loc("#staff-user-id").fill("101");
+      assert.ok(await loc("#staff-add").isDisabled());
+      await loc("#staff-user-id").fill("333");
+      await loc("#staff-add").click();
+      const row = '[data-staff-id="333"]';
+      await loc(row).waitFor();
+      assert.equal(last("/chats/42/staff/333").fields.rank, "helper");
+      if (owner) {
+        const toggle = loc(`${row} [data-action="panel-access"]`);
+        for (const enabled of [true, false, true]) {
+          page.once("dialog", (d) => d.accept());
+          await toggle.click();
+          await button(enabled ? "Отозвать доступ к панели" : "Выдать доступ к панели")
+            .first()
+            .waitFor();
+          await loc(`${row} button[data-action="panel-access"]`)
+            .filter({ hasText: enabled ? "Отозвать" : "Выдать" })
+            .waitFor();
+          assert.deepEqual(
+            last("/chats/42/staff/333/panel-access").fields,
+            enabled ? { enabled, expected_rank: "helper" } : { enabled },
+          );
+        }
+      } else {
+        await absent(`[data-staff-id="${200 + rank}"] button,[data-action="panel-access"]`);
+      }
+      await loc(`${row} select`).selectOption("moderator");
+      await loc(`${row} [data-action="save"]`).click();
+      await loc(`${row} [data-rank="moderator"]`).waitFor();
+      if (owner)
+        await loc(`${row} [data-action="panel-access"]`).filter({ hasText: "Выдать" }).waitFor();
+      await loc(`${row} [data-action="remove"]`).click();
+      await loc(`${row} [data-action="confirm"]`).click();
+      await loc(row).waitFor({ state: "detached" });
+      assert.equal(last("/chats/42/staff/333").method, "DELETE");
+      if (rank < 5) {
+        await page.getByText("Junior", { exact: true }).click();
+        await absent('#chat-shadow,#staff-add,a[href*="?chat="]');
+        await go("rules?chat=43");
+        await loc("#rules-chat-select").waitFor();
+        await absent('#rules-chat-select option[value="43"],#rules-lols-key');
+        await go("rules?chat=42");
+        await loc("#rules-text").fill("New rules");
+        await button("Сохранить настройки").click();
+        await loc(".success-text").waitFor();
+        const patch = last("/chats/42").fields;
+        assert.equal(patch.settings.rules_text, "New rules");
+        assert.ok(!("lols_api_key" in patch.settings || "admins" in patch.settings));
+      }
+    }
+    if (rank === 5) {
+      await go("llm");
+      await wait("Ключ не подключён");
+      const key = loc("#byok-key");
+      assert.equal(await key.getAttribute("type"), "password");
+      await loc("#byok-provider").selectOption("openrouter");
+      await loc("#byok-text_model").fill("org/model-v1");
+      await button("Подключить BYOK").click();
+      assert.equal(last("/byok").method, "GET");
+      await key.fill(sample);
+      await loc("#byok-vision_model").fill("vision");
+      await loc("#byok-stt_model").fill("whisper");
+      fail = true;
+      await button("Проверить ключ").click();
+      await wait("Проверьте формат ключа и идентификаторы моделей.");
+      await noLeak();
+      fail = false;
+      await button("Проверить ключ").click();
+      await page.getByText(/Ключ принят/).waitFor();
+      assert.ok(last("/byok/test").hasKey);
+      await button("Подключить BYOK").click();
+      await wait("Настройки BYOK сохранены.");
+      assert.deepEqual(calls.find((c) => c.endpoint === "/byok" && c.method === "PUT").fields, {
+        provider: "openrouter",
+        text_model: "org/model-v1",
+        vision_model: "vision",
+        stt_model: "whisper",
+      });
+      await wait("Подключён openrouter · ••••1234");
+      assert.ok(!(await key.inputValue()));
+      await noLeak();
+      await button("Проверить ключ").click();
+      await page.getByText(/Ключ принят/).waitFor();
+      assert.ok(!last("/byok/test").hasKey);
+      await loc("#byok-text_model").fill("changed");
+      await loc("#byok-stt_model").fill("");
+      await button("Обновить BYOK").click();
+      await wait("Настройки BYOK сохранены.");
+      assert.equal(byok.text_model, "changed");
+      assert.equal(byok.stt_model, null);
+      assert.ok(!calls.findLast((c) => c.method === "PUT").hasKey);
+      await loc("#byok-provider").selectOption("nanogpt");
+      assert.ok(await key.evaluate((el) => el.required));
+      await key.fill(sample);
+      await button("Обновить BYOK").click();
+      await wait("Подключён nanogpt · ••••1234");
+      page.once("dialog", (d) => d.dismiss());
+      await button("Удалить ключ BYOK").click();
+      assert.ok(byok.configured);
+      page.once("dialog", (d) => d.accept());
+      await button("Удалить ключ BYOK").click();
+      await wait("Ключ BYOK удалён.");
+      assert.ok(!byok.configured);
+      await noLeak();
+    }
+    assert.deepEqual(errors, []);
+    console.log(`PASS mocked console: ${owner ? "owner" : `rank ${rank}`}`);
+  } finally {
+    await page.close();
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const rank of [1, 2, 3, 4, 5]) await scenario(browser, rank);
+    await scenario(browser, 5, true);
+  } finally {
+    await browser.close();
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

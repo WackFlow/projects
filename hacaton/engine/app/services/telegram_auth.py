@@ -67,6 +67,10 @@ async def _link_telegram(
     target = await session.get(User, target_id, with_for_update=True, populate_existing=True)
     if target is None:
         raise HTTPException(status_code=401, detail="Сессия недействительна")
+    if telegram_id <= 0 or (not target.email and target.telegram_id is None):
+        raise HTTPException(403, "Невозможно привязать Telegram")
+    if target.email and target.email_verified_at is None:
+        raise HTTPException(403, "Сначала подтвердите email")
     if target.telegram_id not in (None, telegram_id):
         raise HTTPException(status_code=409, detail="К аккаунту уже привязан другой Telegram")
     other = await session.scalar(
@@ -162,6 +166,8 @@ async def confirm_tg_deeplink(
     username: str | None,
     name: str | None,
 ) -> dict[str, Any]:
+    if telegram_id <= 0:
+        raise HTTPException(400, "Некорректный Telegram ID")
     token = _normalize_auth_token(auth_token)
     stmt = (
         select(AuthToken)
@@ -274,6 +280,8 @@ async def issue_tg_code(
     name: str | None = None,
 ) -> tuple[str, int]:
     normalized_username = _normalize_username(username)
+    if telegram_id <= 0:
+        raise HTTPException(400, "Некорректный Telegram ID")
     user, _org, _membership = await ensure_telegram_user(
         session,
         telegram_id=telegram_id,

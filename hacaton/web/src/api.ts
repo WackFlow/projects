@@ -489,6 +489,33 @@ export async function registerEmail(payload: {
   });
 }
 
+export function requestEmailVerification() {
+  return api<{ sent: boolean }>("/api/panel/auth/email/verify/request", { method: "POST" });
+}
+
+export function verifyEmail(code: string) {
+  return api<{ verified: boolean }>("/api/panel/auth/email/verify", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
+
+export function requestPasswordReset(email: string) {
+  return api<{ ok: boolean }>("/api/panel/auth/password/reset/request", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+    skipAuth: true,
+  });
+}
+
+export function resetPassword(email: string, code: string, newPassword: string) {
+  return api<{ ok: boolean }>("/api/panel/auth/password/reset", {
+    method: "POST",
+    body: JSON.stringify({ email, code, new_password: newPassword }),
+    skipAuth: true,
+  });
+}
+
 export async function loginMagic(token: string): Promise<AuthTokenResponse> {
   return api<AuthTokenResponse>("/api/panel/auth/magic", {
     method: "POST",

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -20,7 +19,7 @@ from app.models.entities import (
 )
 from app.services.auth_service import create_session
 from app.services.digest_service import run_digest_cycle
-from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, complete_onboarding, provision_groups
 
 PASSWORD = "hard-pass-98765"
 
@@ -59,6 +58,7 @@ async def _register(
     response = await client.post("/api/panel/auth/register", json=payload)
     assert response.status_code == 200, response.text
     data = response.json()
+    await complete_onboarding(data["user"]["id"])
     if approve:
         await approve_test_org(int(data["org"]["id"]))
     return str(data["token"]), data
@@ -87,7 +87,7 @@ async def _create_chat(client: AsyncClient, org_id: int, external_id: str) -> in
 
 
 async def test_manual_approval_verified_domain_invite_auto_approval_and_onboarding(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, mailbox: dict[str, str]
 ) -> None:
     _token, pending = await _register(client, "pending@example.com", "Pending Org", approve=False)
     assert pending["org"]["status"] == "pending"
@@ -104,6 +104,7 @@ async def test_manual_approval_verified_domain_invite_auto_approval_and_onboardi
     async with get_session_factory()() as session:
         admin = User(
             email="sa@example.com",
+            email_verified_at=datetime.now(UTC),
             password_hash=None,
             name="Superadmin",
             telegram_id=900001,
@@ -183,7 +184,8 @@ async def test_manual_approval_verified_domain_invite_auto_approval_and_onboardi
     assert verify_req.status_code == 200, verify_req.text
     verified = await client.post(
         "/api/panel/auth/email/verify",
-        json={"token": verify_req.json()["token"]},
+        headers=_auth(token_domain),
+        json={"code": mailbox["owner@corp.example"]},
     )
     assert verified.status_code == 200 and verified.json()["verified"] is True
     onboarding_domain = await client.get("/api/panel/onboarding", headers=_auth(token_domain))
@@ -315,6 +317,7 @@ async def test_rbac_owner_admin_viewer_matrix_transfer_and_org_delete(
 
 async def test_password_reset_change_and_session_revocation(
     client: AsyncClient,
+    mailbox: dict[str, str],
 ) -> None:
     token, data = await _register(client, "recovery@example.com", "Recovery Org")
     login_two = await client.post(
@@ -344,26 +347,17 @@ async def test_password_reset_change_and_session_revocation(
         "/api/panel/auth/password/reset/request", json={"email": "recovery@example.com"}
     )
     assert reset_req.status_code == 200
-    reset_link = reset_req.json()["reset_link"]
-    assert reset_link
-    match = re.search(r"token=([^&]+)", reset_link)
-    assert match is not None
-    reset_token = match.group(1)
+    assert reset_req.json() == {"ok": True}
+    challenge = {"email": "recovery@example.com", "code": mailbox["recovery@example.com"]}
     bad_reset = await client.post(
         "/api/panel/auth/password/reset",
-        json={"token": reset_token, "new_password": "password123"},
+        json={**challenge, "new_password": "password123"},
     )
     assert bad_reset.status_code == 400
-    # Token was consumed before validation; issue a fresh reset token and confirm.
-    reset_req2 = await client.post(
-        "/api/panel/auth/password/reset/request", json={"email": "recovery@example.com"}
-    )
-    match2 = re.search(r"token=([^&]+)", reset_req2.json()["reset_link"])
-    assert match2 is not None
-    token2 = match2.group(1)
+    # Password policy rejection does not consume the code.
     reset_ok = await client.post(
         "/api/panel/auth/password/reset",
-        json={"token": token2, "new_password": "brand-new-pass-24680"},
+        json={**challenge, "new_password": "brand-new-pass-24680"},
     )
     assert reset_ok.status_code == 200, reset_ok.text
     assert (await client.get("/api/panel/me", headers=_auth(token))).status_code == 401
@@ -379,7 +373,7 @@ async def test_password_reset_change_and_session_revocation(
     assert new_login.status_code == 200, new_login.text
     invalid_reset = await client.post(
         "/api/panel/auth/password/reset",
-        json={"token": "invalid-token", "new_password": "another-pass-97531"},
+        json={**challenge, "new_password": "another-pass-97531"},
     )
     assert invalid_reset.status_code == 401
     _ = data
@@ -488,6 +482,7 @@ async def test_plans_usage_quotas_and_trial_free_pro_enterprise(
     async with get_session_factory()() as session:
         admin = User(
             email="sa-plans@example.com",
+            email_verified_at=datetime.now(UTC),
             password_hash=None,
             name="SA",
             telegram_id=900001,

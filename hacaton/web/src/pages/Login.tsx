@@ -12,6 +12,7 @@ import {
   submitTelegramCode,
 } from "../api";
 import { BrandMark } from "../components/BrandMark";
+import { EmailOtp } from "../components/EmailOtp";
 import { formatSeconds, useTelegramDeeplink } from "../hooks/useTelegramDeeplink";
 import { useBrandLinks } from "../useBrand";
 
@@ -23,6 +24,8 @@ export function Login() {
   const [searchParams] = useSearchParams();
   const [tab, setTab] = useState<AuthTab>("email");
   const [mode, setMode] = useState<"login" | "register">("login");
+  const [recovering, setRecovering] = useState(false);
+  const [passwordChanged, setPasswordChanged] = useState(false);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -168,7 +171,11 @@ export function Login() {
             role="tab"
             aria-selected={tab === "email"}
             className={tab === "email" ? "active" : ""}
-            onClick={() => setTab("email")}
+            disabled={codeLoading || deeplink.starting}
+            onClick={() => {
+              deeplink.reset();
+              setTab("email");
+            }}
           >
             Почта и пароль
           </button>
@@ -177,14 +184,31 @@ export function Login() {
             role="tab"
             aria-selected={tab === "telegram"}
             className={tab === "telegram" ? "active" : ""}
+            disabled={emailLoading || recovering}
             onClick={() => setTab("telegram")}
           >
             Через Telegram (@{links.configBot.username})
           </button>
         </div>
 
-        {tab === "email" && (
+        {recovering && (
+          <EmailOtp
+            email={email}
+            onCancel={() => setRecovering(false)}
+            onComplete={(address) => {
+              setEmail(address);
+              setRecovering(false);
+              setPasswordChanged(true);
+            }}
+          />
+        )}
+        {tab === "email" && !recovering && (
           <form className="auth-section" onSubmit={onEmailSubmit}>
+            {passwordChanged && (
+              <p role="status" className="success-text">
+                Пароль изменён. Войдите с новым паролем.
+              </p>
+            )}
             <div className="tabs" style={{ marginBottom: 16 }}>
               <button
                 type="button"
@@ -292,10 +316,30 @@ export function Login() {
               {emailLoading && <span className="spinner" />}
               {emailLoading ? "Подождите..." : mode === "login" ? "Войти" : "Создать организацию"}
             </button>
-            {emailError && <div className="error-text">{emailError}</div>}
+            {emailError && (
+              <div role="alert" className="error-text">
+                {emailError}
+              </div>
+            )}
+            {mode === "login" && (
+              <button
+                type="button"
+                className="btn btn-quiet mt-12"
+                disabled={emailLoading}
+                onClick={() => {
+                  setPassword("");
+                  setTotpCode("");
+                  setEmailError("");
+                  setPasswordChanged(false);
+                  setRecovering(true);
+                }}
+              >
+                Забыли пароль?
+              </button>
+            )}
             <p className="muted mt-12" style={{ fontSize: 12 }}>
-              Telegram можно привязать позже в настройках — это подтверждает владение аккаунтом @
-              {links.configBot.username}.
+              Для доступа к консоли подтвердите почту кодом из письма и обязательно привяжите
+              Telegram через @{links.configBot.username}.
             </p>
           </form>
         )}
@@ -306,7 +350,7 @@ export function Login() {
               <h3 style={{ marginBottom: 6 }}>Вход через @{links.configBot.username}</h3>
               <p className="muted" style={{ fontSize: 13 }}>
                 Нажмите «Войти через Telegram», откройте бота по появившейся ссылке и подтвердите
-                вход. Страница сама дождётся подтверждения.
+                вход. Для регистрации нужен подтверждённый аккаунт Telegram.
               </p>
               <button
                 type="button"
@@ -315,7 +359,9 @@ export function Login() {
                   setTelegramError("");
                   void deeplink.start();
                 }}
-                disabled={deeplink.phase === "starting" || deeplink.phase === "waiting"}
+                disabled={
+                  codeLoading || deeplink.phase === "starting" || deeplink.phase === "waiting"
+                }
                 style={{ width: "100%" }}
               >
                 {deeplink.starting && <span className="spinner" />}
@@ -397,7 +443,12 @@ export function Login() {
               <button
                 type="submit"
                 className="btn btn-accent"
-                disabled={codeLoading || code.length !== 6}
+                disabled={
+                  codeLoading ||
+                  code.length !== 6 ||
+                  deeplink.starting ||
+                  deeplink.phase === "waiting"
+                }
                 style={{ width: "100%" }}
               >
                 {codeLoading && <span className="spinner" />}

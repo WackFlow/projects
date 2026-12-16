@@ -184,9 +184,10 @@ async function createMocks(page, initial) {
       id: 1,
       email: "user@example.com",
       name: "Тестовый пользователь",
-      telegram_id: null,
+      email_verified: true,
+      telegram_id: 555001,
       telegram_username: null,
-      telegram_verified: false,
+      telegram_verified: true,
       is_superadmin: false,
     },
     orgs: [],
@@ -227,8 +228,13 @@ async function createMocks(page, initial) {
     const mePayload = () => {
       const org = currentOrg();
       const telegramId = state.user.telegram_id ?? (state.boundTelegram ? 555001 : null);
-      const verified = Boolean(telegramId);
+      const verified = state.boundTelegram || state.user.telegram_verified;
       return {
+        onboarding_complete:
+          state.complete ??
+          Boolean(verified && telegramId > 0 && (!state.user.email || state.user.email_verified)),
+        full_access: state.role === "owner",
+        panel_rank: 5,
         user: {
           ...state.user,
           telegram_id: telegramId,
@@ -305,7 +311,40 @@ async function createMocks(page, initial) {
     if (pathname === "/api/panel/auth/sessions" && method === "GET") {
       return fulfillJson(route, 200, { items: [] });
     }
+    const auth = pathname.replace(/^\/api\/panel\/auth\//, "");
+    if (method === "POST" && ["register", "login", "magic"].includes(auth)) {
+      return fulfillJson(route, 200, { token: "mock-session" });
+    }
+    if (method === "POST" && ["email/verify/request", "password/reset/request"].includes(auth)) {
+      if (state.mailFailure) return fail(state.mailFailure, "mail unavailable");
+      return fulfillJson(route, 200, auth.startsWith("email") ? { sent: true } : { ok: true });
+    }
+    if (method === "POST" && ["email/verify", "password/reset"].includes(auth)) {
+      if (body.code !== "012345") return fail(401, "expired");
+      if (auth === "password/reset") return fulfillJson(route, 200, { ok: true });
+      state.user.email_verified = true;
+      return fulfillJson(route, 200, { ok: true, verified: true, email: state.user.email });
+    }
+    if (method === "POST" && auth === "telegram/deeplink/start") {
+      state.purpose = body.purpose;
+      return fulfillJson(route, 200, {
+        token: "mock-poll",
+        deep_link: "https://t.me/Example_bot?start=mock",
+        expires_in: 300,
+      });
+    }
+    if (method === "POST" && auth === "telegram/deeplink/status") {
+      if (body.token !== "mock-poll") return fail(404, "invalid");
+      if (state.pollStatus) return fulfillJson(route, 200, { status: state.pollStatus });
+      if (state.purpose === "login")
+        return fulfillJson(route, 200, { status: "confirmed", token: "mock-session" });
+      state.boundTelegram = true;
+      return fulfillJson(route, 200, { status: "confirmed", linked: true });
+    }
     if (pathname === "/api/panel/auth/telegram/code" && method === "POST") {
+      if (body.code !== "123456") return fail(state.codeFailure ?? 401, "invalid");
+      if (state.guest && !request.headers().authorization)
+        return fulfillJson(route, 200, { token: "mock-session" });
       state.boundTelegram = true;
       return fulfillJson(route, 200, { linked: true, user: mePayload().user });
     }
@@ -425,6 +464,12 @@ async function createMocks(page, initial) {
       });
     }
 
+    if (method === "GET" && pathname === "/api/panel/outbox/summary") {
+      return fulfillJson(route, 200, { queue_depth: 0, dead: 0, platforms: {} });
+    }
+    if (method === "GET" && pathname === "/api/panel/outbox/dead") {
+      return fulfillJson(route, 200, { items: [] });
+    }
     return fail(404, `Unmocked API ${method} ${pathname}`);
   });
 
@@ -436,7 +481,11 @@ async function openPage(browser, baseUrl, stateSetup) {
   const page = await context.newPage();
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
-  await context.addCookies([{ name: "ec_csrf", value: "smoke-csrf", url: baseUrl }]);
+  await context.route("**/*", (route) =>
+    new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort(),
+  );
+  if (!stateSetup.guest)
+    await context.addCookies([{ name: "ec_csrf", value: "smoke-csrf", url: baseUrl }]);
   const state = await createMocks(page, stateSetup);
   return { context, page, state, pageErrors };
 }
@@ -448,6 +497,7 @@ async function flowPendingUserTelegramBinding(browser, baseUrl) {
     user: {
       id: 1,
       email: "pending@example.com",
+      email_verified: true,
       name: "Pending User",
       telegram_id: null,
       telegram_username: null,
@@ -457,6 +507,9 @@ async function flowPendingUserTelegramBinding(browser, baseUrl) {
   });
   try {
     await page.goto(`${baseUrl}/app/overview`);
+    await page.locator("#bind-code").fill("123456");
+    assertGated(state);
+    await page.locator("#bind-submit").click();
     await page.getByRole("heading", { name: "Заявка на одобрении" }).waitFor();
     await page.getByText("Ожидающая организация").first().waitFor();
     assert.equal(state.operationalCalls.length, 0, "pending onboarding must not call work APIs");
@@ -471,10 +524,11 @@ async function flowPendingUserTelegramBinding(browser, baseUrl) {
       "settings for pending org must not call api-keys",
     );
 
-    await page.locator("#settings-code").fill("123456");
-    await page.getByRole("button", { name: "Привязать", exact: true }).click();
-    await page.getByText("Telegram подтверждён и привязан к аккаунту.").waitFor();
-    await page.locator(".banner-success").waitFor();
+    await page
+      .locator(".banner-success")
+      .filter({ hasText: /Telegram подтверждён/ })
+      .waitFor();
+    assert.equal(await page.locator("#settings-code").count(), 0);
     assert.equal(state.boundTelegram, true, "Telegram code binding should complete");
     assert.equal(state.operationalCalls.length, 0, "Telegram binding must not call work APIs");
     assert.deepEqual(state.mockedErrors, [], "no failed API calls expected in pending flow");
@@ -698,6 +752,189 @@ async function flowChatSettings(browser, baseUrl) {
   }
 }
 
+function assertGated(state) {
+  assert.deepEqual(state.operationalCalls, []);
+  assert.equal(
+    state.calls.some(
+      ({ path }) =>
+        path.startsWith("/api/panel/") &&
+        path !== "/api/panel/me" &&
+        !path.startsWith("/api/panel/auth/"),
+    ),
+    false,
+  );
+  assert.equal(
+    state.calls.some(({ path }) => path.endsWith("/auth/sessions")),
+    false,
+  );
+}
+
+async function flowEmailRegistration(browser, baseUrl) {
+  const { context, page, state, pageErrors } = await openPage(browser, baseUrl, {
+    guest: true,
+    user: { id: 5, email: "new@example.com", email_verified: false, telegram_verified: false },
+    orgs: [orgItem(50, "Тест", "approved", true)],
+    activeOrgId: 50,
+    mailFailure: 503,
+  });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(`${baseUrl}/login`);
+    await page.getByRole("button", { name: "Регистрация" }).click();
+    await page.locator("#login-email").fill(state.user.email);
+    await page.locator("#login-password").fill("example-passphrase");
+    await page.getByRole("button", { name: "Создать организацию" }).click();
+    await page.locator("#verify-request").click();
+    await page.getByRole("alert").filter({ hasText: /SMTP/ }).waitFor();
+    assert.equal(await page.locator("#bind-code").count(), 0);
+    state.mailFailure = 429;
+    await page.locator("#verify-request").click();
+    await page.getByText(/Слишком много попыток/).waitFor();
+    state.mailFailure = null;
+    await page.locator("#verify-request").click();
+    await page.getByText(/Код отправлен на почту/).waitFor();
+    assert(await page.locator("#verify-request").isDisabled());
+    await page.locator("#verify-code").fill("abc123");
+    assert(await page.locator("#verify-submit").isDisabled());
+    await page.locator("#verify-code").fill("111111");
+    await page.locator("#verify-submit").click();
+    await page.getByText(/Код неверный или истёк/).waitFor();
+    await page.locator("#verify-code").fill("012345");
+    await page.locator("#verify-submit").click();
+    await page.getByText("Почта подтверждена.").waitFor();
+    for (const [status, text] of [
+      [401, /Код недействителен/],
+      [409, /уже привязан/],
+      [429, /Слишком много попыток/],
+    ]) {
+      state.codeFailure = status;
+      await page.locator("#bind-code").fill("000000");
+      await page.locator("#bind-submit").click();
+      await page.getByRole("alert").filter({ hasText: text }).waitFor();
+    }
+    assertGated(state);
+    await page.locator("#bind-code").fill("123456");
+    await page.locator("#bind-submit").click();
+    await page.getByRole("heading", { name: "Обзор", exact: true }).waitFor();
+    assert(state.boundTelegram && state.user.email_verified);
+    assert.deepEqual(
+      state.mockedErrors.map((e) => e.status),
+      [503, 429, 401, 401, 409, 429],
+    );
+    assert.deepEqual(pageErrors, []);
+    console.log(
+      "PASS email registration, SMTP unavailable, rate limiting, OTP, mandatory Telegram",
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+async function flowRecovery(browser, baseUrl) {
+  const { context, page, state, pageErrors } = await openPage(browser, baseUrl, {
+    guest: true,
+    mailFailure: 503,
+  });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(`${baseUrl}/login`);
+    await page.getByText("Забыли пароль?").click();
+    await page.locator("#reset-email").fill(state.user.email);
+    await page.locator("#reset-request").click();
+    await page.getByRole("alert").filter({ hasText: /SMTP/ }).waitFor();
+    assert.equal(await page.locator("#reset-password").count(), 0);
+    state.mailFailure = null;
+    await page.locator("#reset-request").click();
+    await page.getByText(/Если адрес зарегистрирован/).waitFor();
+    assert(await page.locator("#reset-request").isDisabled());
+    assert.equal(await page.locator("#reset-email").isEditable(), false);
+    await page.locator("#reset-code").fill("111111");
+    await page.locator("#reset-password").fill("short");
+    await page.locator("#reset-submit").click();
+    assert.equal(state.calls.filter((c) => c.path.endsWith("/password/reset")).length, 0);
+    await page.locator("#reset-password").fill("new-passphrase");
+    await page.locator("#reset-submit").click();
+    await page.getByText(/Код неверный или истёк/).waitFor();
+    await page.locator("#reset-code").fill("012345");
+    await page.locator("#reset-submit").click();
+    await page.getByText(/Пароль изменён/).waitFor();
+    assert.equal(await page.locator("#login-password").inputValue(), "");
+    assert.equal(await page.locator("#login-email").inputValue(), state.user.email);
+    assert.deepEqual(state.calls.at(-1).body, {
+      email: state.user.email,
+      code: "012345",
+      new_password: "new-passphrase",
+    });
+    assert(!state.calls.some((c) => c.path.endsWith("/me")));
+    assert.deepEqual(pageErrors, []);
+    console.log("PASS recovery, generic delivery notice, SMTP failure, expiry, no auto-login");
+  } finally {
+    await context.close();
+  }
+}
+
+async function flowTelegram(browser, baseUrl, mode) {
+  const { context, page, state, pageErrors } = await openPage(browser, baseUrl, {
+    guest: true,
+    user: { id: 7, email: null, telegram_id: 777, telegram_verified: mode === "login" },
+    orgs: [orgItem(51, "Тест", "approved", true)],
+    activeOrgId: 51,
+  });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(`${baseUrl}/login`);
+    await page.getByRole("tab", { name: /Через Telegram/ }).click();
+    if (mode === "login") {
+      await page.getByRole("button", { name: "Войти через Telegram" }).click();
+    } else {
+      await page.locator("#login-code").fill("123456");
+      await page.getByRole("button", { name: "Войти по коду" }).click();
+      const link = page.getByRole("button", { name: "Привязать Telegram" });
+      state.pollStatus = "expired";
+      await link.click();
+      await page.getByText(/Время ожидания истекло/).waitFor();
+      state.pollStatus = "pending";
+      await link.click();
+      await page.getByText(/Ждём подтверждение/).waitFor();
+      await page.getByRole("button", { name: "Отменить" }).click();
+      assertGated(state);
+      state.pollStatus = null;
+      await link.click();
+    }
+    await page.getByRole("heading", { name: "Обзор", exact: true }).waitFor();
+    assert.equal(state.purpose, mode);
+    assert.equal(state.boundTelegram, mode === "link");
+    assert.deepEqual(pageErrors, []);
+    console.log(`PASS Telegram ${mode} deep link and server profile check`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function flowDirectRoutes(browser, baseUrl) {
+  const { context, page, state, pageErrors } = await openPage(browser, baseUrl, {
+    isSuperadmin: true,
+    complete: false,
+  });
+  page.setDefaultTimeout(5000);
+  try {
+    for (const route of ["settings", "superadmin", "chats"]) {
+      await page.goto(`${baseUrl}/app/${route}`);
+      await page.getByText(/Профиль ещё не подтверждён/).waitFor();
+      assertGated(state);
+    }
+    state.complete = true;
+    state.user.telegram_verified = false;
+    await page.reload();
+    await page.locator("#bind-code").waitFor();
+    assertGated(state);
+    assert.deepEqual(pageErrors, []);
+    console.log("PASS direct routes gated even for superadmin and inconsistent verification");
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
     throw new Error("web/dist not found; run `npm run build` before smoke test");
@@ -709,12 +946,17 @@ async function main() {
   const { server, url } = await startStaticServer(DIST_DIR);
   const browser = await chromium.launch({ headless: true });
   try {
+    await flowEmailRegistration(browser, url);
+    await flowRecovery(browser, url);
+    await flowTelegram(browser, url, "login");
+    await flowTelegram(browser, url, "link");
+    await flowDirectRoutes(browser, url);
     await flowPendingUserTelegramBinding(browser, url);
     await flowSwitchBackToApprovedOrg(browser, url);
     await flowSuperadminWithoutApprovedOrgs(browser, url);
     await flowApprovedUserCreatesNewOrg(browser, url);
     await flowChatSettings(browser, url);
-    console.log("PASS onboarding browser smoke (5 flows)");
+    console.log("PASS onboarding browser smoke (10 flows)");
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));

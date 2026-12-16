@@ -37,7 +37,8 @@ def llm_breaker_key(config: LLMConfig) -> str:
     target = hashlib.sha256(
         f"{provider}|{str(config.base_url or '').rstrip('/')}".encode()
     ).hexdigest()[:16]
-    return f"llm:{provider}:{target}"
+    scope = f":byok:{config.byok_org_id}" if config.byok_org_id is not None else ""
+    return f"llm:{provider}:{target}{scope}"
 
 
 class JudgeDecision(BaseModel):
@@ -106,6 +107,7 @@ def _cache_key(
     raw = json.dumps(
         {
             "org_id": org_id,
+            "byok_org_id": config.byok_org_id,
             "chat_id": chat_id,
             "policy_version": policy_version,
             "context": normalized_context,
@@ -189,6 +191,7 @@ async def judge_message_detailed(
 
     if (
         not config.enabled
+        or (config.byok_org_id is not None and config.byok_org_id != org_id)
         or str(config.provider).strip().lower() == "disabled"
         or not config.api_key
         or not config.base_url
@@ -372,6 +375,8 @@ async def judge_message_detailed(
             error="schema validation failed",
             latency_ms=elapsed(),
         )
+    if config.api_key in decision.explanation:
+        decision.explanation = decision.explanation.replace(config.api_key, "[redacted]")
     if decision.category not in CATEGORY_CODES:
         decision.category = "RULES"
     breaker.record_success()

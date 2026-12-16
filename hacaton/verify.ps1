@@ -57,7 +57,8 @@ $verificationEnvNames = @(
     "LLM_STRONG_API_KEY", "LLM_INPUT_USD_PER_MTOK", "LLM_OUTPUT_USD_PER_MTOK",
     "DB_SLOW_QUERY_MS", "E2E_EXTERNAL_REDIS_URL", "E2E_ALLOW_NONVERIFY",
     "E2E_KEEP_LOGS", "REDIS_SERVER_BIN", "PYTHON_BIN", "PLAYWRIGHT_MODULE",
-    "PLAYWRIGHT_BROWSERS_PATH"
+    "PLAYWRIGHT_BROWSERS_PATH", "SMTP_HOST", "SMTP_PORT", "SMTP_FROM",
+    "SMTP_USER", "SMTP_PASSWORD", "SMTP_USE_TLS"
 )
 foreach ($name in $verificationEnvNames) {
     Remove-Item -Path ("Env:" + $name) -ErrorAction SilentlyContinue
@@ -192,7 +193,21 @@ Invoke-Section "2/8 PostgreSQL и Alembic на отдельной тестово
     try {
         Reset-TestDb $cycleDb
         $env:DATABASE_URL = "postgresql+asyncpg://${pgUser}@${pgHost}:${pgPort}/${cycleDb}"
+        function Get-CycleSchema {
+            # pg_dump randomizes the psql restrict token on each invocation.
+            $schema = & pg_dump -h $pgHost -p $pgPort -U $pgUser -d $cycleDb --schema-only --no-owner --no-privileges
+            if ($LASTEXITCODE -ne 0) { throw "Cannot inspect migration cycle schema" }
+            return ($schema -notmatch '^\\(un)?restrict ') -join "`n"
+        }
+        # 0001 creates current ORM metadata, so reach the old schema via downgrade.
+        Invoke-Native "alembic fresh install" $alembic @("-c", "alembic.ini", "upgrade", "head") $engine
+        Invoke-Native "alembic Wave 1 baseline" $alembic @("-c", "alembic.ini", "downgrade", "0016_chat_ranks") $engine
+        $waveOne = Get-CycleSchema
+        if ($waveOne -match 'auth_otp|panel_owner_id|panel_rank|byok_(key_enc|provider|text_model|vision_model|stt_model)') { throw "Wave 2 schema left behind" }
         Invoke-Native "alembic upgrade head (одноразовая БД)" $alembic @("-c", "alembic.ini", "upgrade", "head") $engine
+        Invoke-Native "alembic downgrade Wave 1" $alembic @("-c", "alembic.ini", "downgrade", "0016_chat_ranks") $engine
+        if ($waveOne -cne (Get-CycleSchema)) { throw "Wave 2 downgrade changed Wave 1 schema" }
+        Invoke-Native "alembic re-upgrade Wave 2" $alembic @("-c", "alembic.ini", "upgrade", "head") $engine
         Invoke-Native "alembic downgrade base (одноразовая БД)" $alembic @("-c", "alembic.ini", "downgrade", "base") $engine
         Invoke-Native "alembic upgrade head повторно (одноразовая БД)" $alembic @("-c", "alembic.ini", "upgrade", "head") $engine
     } finally {
@@ -306,10 +321,10 @@ Invoke-Section "7/8 Smoke API, operational scripts и Playwright E2E (real API/P
             throw "Smoke: /live вернул неожиданный ответ"
         }
         $ready = Invoke-RestMethod -Uri "http://127.0.0.1:$port/ready" -TimeoutSec 10
-        if (-not $ready.ready -or -not $ready.checks.database.ok -or -not $ready.checks.migrations.ok -or $ready.checks.migrations.current -ne "0016_chat_ranks") {
+        if (-not $ready.ready -or -not $ready.checks.database.ok -or -not $ready.checks.migrations.ok -or $ready.checks.migrations.current -ne "0019_byok") {
             throw "Smoke: /ready не ready: $($ready | ConvertTo-Json -Compress -Depth 6)"
         }
-        Write-Host "  /live -> ok, /ready -> ready (PG + migrations 0016)" -ForegroundColor Green
+        Write-Host "  /live -> ok, /ready -> ready (PG + migrations 0019)" -ForegroundColor Green
 
         $phishRaw = & xh --ignore-stdin --print b --timeout 15 POST "http://127.0.0.1:$port/api/v1/check" "text=Срочно! Ваш аккаунт Госуслуг заблокирован, подтвердите на gosuslugi-pay.ru"
         if ($LASTEXITCODE -ne 0) {
@@ -381,6 +396,7 @@ Invoke-Section "7/8 Smoke API, operational scripts и Playwright E2E (real API/P
         Pop-Location
     }
 
+    Invoke-Native "Playwright panel smoke" "npm.cmd" @("run", "test:smoke") $web
     # Playwright E2E: сам поднимает временный Redis, uvicorn и прокси на реальной БД.
     Invoke-Native "Playwright onboarding/console E2E (real API/PG/Redis)" "node" @("tests\console-e2e.cjs") $web
 }
