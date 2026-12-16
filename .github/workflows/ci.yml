@@ -77,7 +77,14 @@ jobs:
         run: |
           python -m ruff check app scripts migrations tests
           python -m ruff format --check app scripts migrations tests
-          basedpyright app
+          # Keep the engine's checking rules, but resolve imports from setup-python.
+          python - <<'PY' > pyrightconfig.ci.json
+          import json, tomllib
+          with open('pyproject.toml', 'rb') as project:
+              config = tomllib.load(project)['tool']['basedpyright']
+          print(json.dumps({k: v for k, v in config.items() if k not in ('venvPath', 'venv')}))
+          PY
+          basedpyright --project pyrightconfig.ci.json --pythonpath "$(command -v python)" app
 
       - name: Ruff bots
         working-directory: hacaton

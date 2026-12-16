@@ -1,0 +1,14 @@
+# Synthetic registration and login passwords (including the retired benchmark fixture).
+1d052aff9a01f20fad7ab32a3647751199b5912e:hacaton/engine/tests/test_chaos_resilience.py:generic-api-key:429
+ab89074b9915acd9b9d564f1efd9a46436e83cbf:hacaton/engine/scripts/bench_check.py:generic-api-key:43
+ab89074b9915acd9b9d564f1efd9a46436e83cbf:hacaton/web/tests/console-e2e.cjs:generic-api-key:34
+04ed51c2d1b08166df9c1bfa1f56870652c43c14:hacaton/engine/tests/test_integrations_phase6.py:generic-api-key:30
+bd34ee82a2eab47deb427415e6a6c5d8362129b4:hacaton/engine/tests/test_product_governance.py:generic-api-key:25
+bd34ee82a2eab47deb427415e6a6c5d8362129b4:hacaton/engine/tests/test_product_governance.py:generic-api-key:329
+7370cd03f2b0dfadc66cf34a35d442418d645831:hacaton/engine/tests/test_phase4_llm_governance.py:generic-api-key:36
+2369e00d0b7580276493eb5e9505bac7971d27db:hacaton/engine/tests/test_security_hardening.py:generic-api-key:51
+# Mock Max webhook secret: test settings, fixture and two request headers.
+04ed51c2d1b08166df9c1bfa1f56870652c43c14:hacaton/engine/tests/test_integrations_phase6.py:generic-api-key:145
+04ed51c2d1b08166df9c1bfa1f56870652c43c14:hacaton/engine/tests/test_integrations_phase6.py:generic-api-key:155
+04ed51c2d1b08166df9c1bfa1f56870652c43c14:hacaton/engine/tests/test_integrations_phase6.py:generic-api-key:178
+04ed51c2d1b08166df9c1bfa1f56870652c43c14:hacaton/engine/tests/test_integrations_phase6.py:generic-api-key:185
