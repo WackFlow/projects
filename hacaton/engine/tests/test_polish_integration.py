@@ -126,6 +126,28 @@ async def test_simhash_counts_each_match_within_organization() -> None:
     assert sizes == [1, 1, 2, 3]
 
 
+async def test_campaign_variants_do_not_merge_unrelated_conversations() -> None:
+    cache = MemoryCache()
+    template = (
+        "Weekly community bulletin please visit the main hall to register for our upcoming "
+        "workshop today"
+    )
+    variants = [
+        template + " @alpha 1200 \u2605",
+        template + " @beta 3400 \u2606",
+        template.replace("today", "tomorrow") + " @beta 3400 \u2606",
+    ]
+    clusters = set()
+    for size, message in enumerate(variants, start=1):
+        result = await assign_simhash_cluster(cache, text=message, org_id=42, network_id=size)
+        assert result is not None and result.cluster_size == size
+        clusters.add(result.cluster_id)
+    assert len(clusters) == 1
+    for message in ("What time is the train?", "The build passed on the second attempt"):
+        other = await assign_simhash_cluster(cache, text=message, org_id=42)
+        assert other is not None and not other.matched and other.cluster_size == 1
+
+
 async def test_platform_polls_share_persisted_global_budget(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

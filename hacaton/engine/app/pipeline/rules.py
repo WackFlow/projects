@@ -1463,6 +1463,11 @@ def detect_rules(text: str, rules: tuple[Rule, ...] | None = None) -> list[Findi
             continue
         if not ctx.match(rule.match):
             continue
+        if rule.id == "tox_ml_harassment_call":
+            # In this noun phrase, "spam" is not an imperative. Keep other triggers.
+            revised = re.sub(r"\bspam(?= detection\b)", "topic", ctx.normalized)
+            if revised != ctx.normalized and not MatchContext(revised).match(rule.match):
+                continue
         factor = context_multiplier(
             context,
             rule.detector,

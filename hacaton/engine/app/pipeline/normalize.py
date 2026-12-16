@@ -543,12 +543,21 @@ def _join_spaced_letters(text: str) -> str:
     )
 
 
+def _fold_text(text: str) -> str:
+    value = unicodedata.normalize("NFKC", _cap(text)).casefold().replace("ё", "е")
+    # Decompose Latin accents only: decomposing all scripts would turn й into и.
+    value = re.sub(
+        r"[\u00c0-\u024f\u1e00-\u1eff]",
+        lambda match: unicodedata.normalize("NFD", match.group()),
+        value,
+    )
+    return strip_invisible(value)
+
+
 def normalize_text(text: str) -> str:
     if not text:
         return ""
-    value = unicodedata.normalize("NFKC", _cap(text))
-    value = strip_invisible(value)
-    value = value.casefold().replace("ё", "е")
+    value = _fold_text(text)
     value = _join_spaced_letters(value)
     value = TOKEN_RE.sub(lambda match: _decode_token(match.group(0)), value)
     return re.sub(r"\s+", " ", value).strip()
@@ -557,8 +566,7 @@ def normalize_text(text: str) -> str:
 def latin_skeleton(text: str, *, deleet: bool = False) -> str:
     if not text:
         return ""
-    value = unicodedata.normalize("NFKC", _cap(text))
-    value = strip_invisible(value).casefold().replace("ё", "е")
+    value = _fold_text(text)
     value = value.translate(CYRILLIC_TO_LATIN_TRANSLIT).translate(GREEK_TO_LATIN)
     if deleet:
         value = value.translate(LEET_LATIN)
@@ -597,6 +605,7 @@ def _looks_like_leet(token: str) -> bool:
 def has_obfuscation(text: str) -> bool:
     if not text:
         return False
+    text = unicodedata.normalize("NFC", text)
     if any(
         ch in ZERO_WIDTH_AND_BIDI or unicodedata.category(ch) in {"Cf", "Mn", "Me"} for ch in text
     ):
