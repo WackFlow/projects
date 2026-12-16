@@ -1,6 +1,6 @@
 # EasyContur: обновление действующего VPS
 
-Дополнение к [DEPLOY.md, разделы 2–7](../DEPLOY.md) для Ubuntu и Docker Compose v2. Переход с `5ffb798` на принятый коммит `overnight-polish`, Alembic `0008_onboarding` → `0015_integrations`. Это не разрешение на выпуск. Если фактическая база или цель другая, сначала пересмотрите разницу и план восстановления.
+Дополнение к [DEPLOY.md, разделы 2–7](../DEPLOY.md) для Ubuntu и Docker Compose v2. Переход с `5ffb798` на принятый коммит `final-demo-polish`, Alembic `0008_onboarding` → `0015_integrations` → `0016_chat_ranks` (head). Это не разрешение на выпуск. Если фактическая база или цель другая, сначала пересмотрите разницу и план восстановления.
 
 ## Переменные
 
@@ -106,19 +106,21 @@ sha256sum -c "$DIR/SHA256SUMS"
 
 Только после проверки копии установите подготовленное окружение штатным защищённым способом в `/opt/easycontur/hacaton/.env` с правами `0600`. Блок ниже разделяет запуск из §7: сначала инфраструктура, миграция и приложение, затем поллеры. Ограничение входа сохраняйте; учтите, что сам движок может начать фоновые записи и доставку.
 
+Пересоберите весь стек приложения, включая всех четырёх ботов. В этой версии `migrate` и боты используют общий образ `easycontur-backend:latest`, собираемый через `engine`. Compose может пропустить сервисы без собственного `build:`. Поэтому ниже обязательны пересоздание контейнеров и сравнение ID образов, а не только перезапуск.
+
 ```bash
 git merge --ff-only "$RELEASE"
 test "$(git rev-parse HEAD)" = "$RELEASE"
 docker compose config -q
-docker compose build engine caddy
+docker compose build engine caddy telegram_moderator telegram_config telegram_support vk_adapter
 docker compose up -d --no-build --pull never --wait --wait-timeout 240 engine caddy
 docker compose ps -a
 test "$(docker inspect -f '{{.State.Status}}:{{.State.ExitCode}}' "$(docker compose ps -aq migrate)")" = exited:0
-docker compose exec -T engine alembic current
+docker compose exec -T engine alembic current | grep -F '0016_chat_ranks (head)'
 docker compose exec -T engine python -c 'import asyncio; from app.cache.base import get_context_cache, RedisCache; c=get_context_cache(); assert isinstance(c, RedisCache) and asyncio.run(c.health())'
 ```
 
-Требуется `0015_integrations (head)`. При тайм-ауте сначала выясните, завершился ли `migrate`; не прерывайте работающую миграцию и не запускайте вторую. При ошибке оставьте вход закрытым и переходите к решению об откате.
+Требуется `0016_chat_ranks (head)`. При тайм-ауте сначала выясните, завершился ли `migrate`; не прерывайте работающую миграцию и не запускайте вторую. При ошибке оставьте вход закрытым и переходите к решению об откате.
 
 ## Проверки
 
@@ -131,7 +133,7 @@ status() { curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$BASE$1"; }
 test "$(status /health)" = 200
 curl -fsS --max-time 10 "$BASE/health" | jq -e '.status == "ok" and .database == "ok"' >/dev/null
 test "$(status /ready)" = 200
-curl -fsS --max-time 10 "$BASE/ready" | jq -e '.ready == true and .checks.redis.mode == "redis"' >/dev/null
+curl -fsS --max-time 10 "$BASE/ready" | jq -e '.ready == true and .checks.redis.mode == "redis" and .checks.migrations.current == "0016_chat_ranks"' >/dev/null
 test "$(status /internal/metrics)" = 404
 test "$(status /metrics)" = 404
 ```
@@ -141,7 +143,10 @@ test "$(status /metrics)" = 404
 При успехе разрешите обработку очередей и запустите единственный комплект адаптеров на VPS:
 
 ```bash
-docker compose up -d --no-deps --no-build --pull never --wait --wait-timeout 240 telegram_moderator telegram_config telegram_support vk_adapter
+docker compose up -d --no-deps --force-recreate --no-build --pull never --wait --wait-timeout 240 telegram_moderator telegram_config telegram_support vk_adapter
+for bot in telegram_moderator telegram_config telegram_support vk_adapter; do
+  test "$(running_image "$bot")" = "$(running_image engine)"
+done
 docker compose ps -a
 ```
 
@@ -149,7 +154,7 @@ docker compose ps -a
 
 ## Откат
 
-**Быстрый путь только при подтверждённой совместимости** схемы, формата данных, ключей и очередей с прежним кодом. Для `5ffb798` требуется неповреждённая `0008_onboarding` без частичных изменений: старый образ сам вызывает `alembic upgrade head` и не знает `0015_integrations`. Совпадения строки версии недостаточно. После успешной миграции на `0015` прямой откат на `0008` запрещён.
+**Быстрый путь только при подтверждённой совместимости** схемы, формата данных, ключей и очередей с прежним кодом. Для `5ffb798` требуется неповреждённая `0008_onboarding` без частичных изменений: старый образ сам вызывает `alembic upgrade head` и не знает `0016_chat_ranks`. Совпадения строки версии недостаточно. После успешной миграции на `0016` прямой откат на `0008` запрещён.
 
 1. Закройте вход и остановите писателей командой из раздела «Копия и восстановление». Убедитесь, что миграция не выполняется и PostgreSQL доступен. При неизвестном состоянии остановитесь и привлеките ответственного за БД.
 2. При несовместимости сохраните текущее состояние отдельно. Согласуйте потерю или перенос записей после копии. Восстановите проверенный дамп **в новый изолированный кластер** по §6 с восстановлением ролей, прав и ключей. Проверьте данные и очереди. Отдельно согласуйте переключение: Compose задаёт адрес PostgreSQL для движка, простой замены `DATABASE_URL` в файле недостаточно. Следующий блок не переключает БД.

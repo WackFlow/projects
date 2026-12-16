@@ -38,7 +38,8 @@ def _normalize_origin(raw: str) -> str | None:
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(ROOT.parent / ".env", ROOT / ".env"),
+        # Pydantic builds the dotenv source before settings_customise_sources runs.
+        env_file=None if verification_mode() else (ROOT.parent / ".env", ROOT / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )

@@ -4190,7 +4190,7 @@ async def list_appeals(
                 if incident is not None
                 else None,
             }
-            for row, incident in rows.tuples()
+            for row, incident in rows
         ],
     }
 

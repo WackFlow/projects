@@ -27,12 +27,14 @@ from app.services.stats import SENSITIVE_PREFIX  # noqa: E402
 
 ENCRYPTED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("organizations", "id", "llm_api_key_enc"),
+    ("organizations", "id", "llm_strong_api_key_enc"),
     ("organizations", "id", "vk_group_token_enc"),
     ("organizations", "id", "vk_callback_secret_enc"),
     ("organizations", "id", "vk_confirmation_code_enc"),
     ("organizations", "id", "max_bot_token_enc"),
     ("organizations", "id", "tgstat_api_key_enc"),
     ("webhooks", "id", "secret_enc"),
+    ("webhooks", "id", "secret_secondary_enc"),
     ("chat_settings", "chat_id", "lols_api_key_enc"),
     ("users", "id", "totp_secret_enc"),
 )
@@ -116,7 +118,7 @@ def _rotate_envelopes(conn: Connection, *, dry_run: bool) -> dict[str, int]:
 
 
 def rotate_all(*, dry_run: bool = False, url: str | None = None) -> dict[str, object]:
-    engine = create_engine(url or _database_url(), poolclass=NullPool)
+    engine = create_engine(url or _database_url(), poolclass=NullPool, hide_parameters=True)
     stats: dict[str, int] = {}
     try:
         with engine.begin() as conn:
@@ -142,26 +144,28 @@ def rotate_all(*, dry_run: bool = False, url: str | None = None) -> dict[str, ob
             rows = conn.execute(
                 text("SELECT key, value FROM platform_settings WHERE key = 'llm'")
             ).all()
-            platform_rotated = 0
+            fields = ("api_key_enc", "strong_api_key_enc")
+            for field in fields:
+                stats[f"platform_settings.llm.{field}"] = 0
             for key, value in rows:
                 if not isinstance(value, dict):
                     continue
-                enc = value.get("api_key_enc")
-                if not isinstance(enc, str) or not enc:
-                    continue
-                rotated_value = rotate_secret(enc)
-                if rotated_value and rotated_value != enc:
-                    platform_rotated += 1
-                    if not dry_run:
-                        new_value = dict(value)
-                        new_value["api_key_enc"] = rotated_value
-                        conn.execute(
-                            text(
-                                "UPDATE platform_settings SET value = CAST(:value AS json) WHERE key = :key"
-                            ),
-                            {"value": json.dumps(new_value, ensure_ascii=False), "key": key},
-                        )
-            stats["platform_settings.llm.api_key_enc"] = platform_rotated
+                new_value = dict(value)
+                for field in fields:
+                    enc = value.get(field)
+                    if not isinstance(enc, str) or not enc:
+                        continue
+                    rotated_value = rotate_secret(enc)
+                    if rotated_value and rotated_value != enc:
+                        stats[f"platform_settings.llm.{field}"] += 1
+                        new_value[field] = rotated_value
+                if not dry_run and new_value != value:
+                    conn.execute(
+                        text(
+                            "UPDATE platform_settings SET value = CAST(:value AS json) WHERE key = :key"
+                        ),
+                        {"value": json.dumps(new_value, ensure_ascii=False), "key": key},
+                    )
             stats.update(_rotate_envelopes(conn, dry_run=dry_run))
     finally:
         engine.dispose()
