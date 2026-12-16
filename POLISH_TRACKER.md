@@ -2,16 +2,23 @@
 
 ## CURRENT_PASS
 
-Pass 4. Local branch `overnight-polish` from `main` = `release-phase8-green` = `88ab047`. Resume by reading this file and `git log -n 5 --oneline`. Use the first unchecked item. No push, merge, live services, credentials or deployment. Preserve unrelated root AGENTS.md.
+All four local passes complete within the scope below. Review `git log --oneline main..overnight-polish`. Base `main` = `release-phase8-green` = `88ab047`. No push, merge, live services or deployment. Preserve unrelated root AGENTS.md. Hosted CI and operator acceptance remain open in [STATE](hacaton/STATE.md).
 
 - [x] Pass 1: populated 0008 -> head -> 0008 -> head and functional integration. Full verification 8/8 exit 0 including repository scan, workspace 483 passed/1 skipped, 0 type errors. Historical Column.copy deprecation: 98 warnings.
 - [x] Pass 2 (reliability only): synthetic concurrency and failure handling. Full verification 8/8 exit 0 including scan, workspace 488 passed/1 skipped, 0 type errors. Offensive red-team and bypass testing not performed.
 - [x] Pass 3: offline moderation quality, clean holdout, profile and benchmark. Full rerun 8/8 exit 0 including both builds and scan, 358 engine and 143 bot tests passed, one skipped. Workspace zero type errors. Not exhaustive adversarial coverage.
-- [ ] Pass 4: local browser QA, release materials and briefing. Verify, scan, commit.
+- [x] Pass 4: local browser QA, [pitch](hacaton/docs/PITCH_AND_QA.md), [upgrade runbook](hacaton/docs/VPS_UPGRADE_RUNBOOK.md) and release checks. Ready for review, not deployed.
 
 Each gate: isolated `ws check` from hacaton, synchronous `pwsh -NoProfile -File W:\projects\hacaton\verify.ps1` without skips, `ws scan W:\projects`, staged diff check. Never overlap PostgreSQL suites.
 
 ## FINDINGS_LOG
+
+- P4 final: isolated `ws check` 501 passed/1 skipped, Ruff clean, basedpyright 0 errors/warnings, 98 historical SQLAlchemy deprecations. Synchronous `verify.ps1` without skip flags: 8/8 exit 0. Engine 358 passed/1 skipped, bots 143 passed (acceptance reruns 34 and 24, not additive); holdout unchanged, mock L2 passed. Migration cycle, encrypted restore (61 tables, 46 rows), both builds, Chromium and separate `ws scan W:\projects` passed. Existing pytest-asyncio, Biome (4 CSS warnings and config notices), npm and Vite import/chunk warnings remain.
+- P4: both Vite builds and real local Chromium desktop/mobile rerun passed, including returning login and authenticated trainer. Added two-minute demo, verified-only metrics and 15 judge answers. Existing template assignments unchanged; runbook now checks both template revisions before comparison.
+- P4: login regression passed. Mobile public Playground then logged a failed trainer scenarios request; the trainer requires an organization but rendered only on the public page. Moved it to console Playground and check for loaded scenarios there and no anonymous trainer.
+- P4: added console error assertions. Initial onboarding failed on the anonymous login page's unnecessary `/api/panel/me` request. Guarded the probe with the console's session hint; added anonymous and returning-user checks. The offline Space check permits only the explicitly aborted branding request's blocked-client console diagnostic.
+- P4: local Chromium reproduced stale Rules values after import. Refresh after import/rollback and per-chat draft isolation passed real-stack regression. Desktop/mobile, public, auth, onboarding, diagnostics, usage, policy, incident, outbox, superadmin and offline Space smoke passed. Shadow and appeal mutations used browser API, not dedicated controls. No live messaging or exhaustive accessibility audit.
+- P4: tracked environment template adds 21 unique names vs 5ffb798, removes none, duplicates VK_GROUPS. Runbook requires an operator-approved release SHA, verified restore before upgrade and schema compatibility before image rollback. No remote commands executed.
 
 - P3: second verification exited 1 in the Space build. Standalone `npm.cmd run build:space` immediately succeeded and regenerated the same asset names. Cause not isolated; no suppression or build changes.
 
@@ -29,7 +36,7 @@ Each gate: isolated `ws check` from hacaton, synchronous `pwsh -NoProfile -File 
 - P1 fixed: protected incident and audit envelopes included in rotation with bounded streaming, dry-run and original-value checks. Synthetic DSR export after retiring old key passed; mocked connection, not a production rotation drill.
 
 - P1 fixed: shadow threshold decisions suppress execution and mark incidents, replay retains dry_run, Redis JSON writes now pair with GET, rolling SimHash counts active members. All seven integration and twelve related tests passed. Wipe inline contract retained; actual duplicate dispatch unconfirmed.
-- P1: transaction-local tenant context, not database RLS; existing maintenance/bot/superadmin tests exercise separate flows. Explicit SPA/Space origins and DSR key overlap passed offline. Wildcard cross-site cookie flows not established. Rotation script omits protected incident/audit envelopes.
+- P1: transaction-local tenant context, not database RLS; existing maintenance/bot/superadmin tests exercise separate flows. Explicit SPA/Space origins and DSR key overlap passed offline. Wildcard cross-site cookie flows not established. Initial rotation omission fixed above.
 
 - P1: fresh 0001 uses current ORM metadata, so test derives and checks the 0008 schema by downgrade before seeding. Populated 22 synthetic rows in 11 tables; head -> 0008 -> head after seeding, API reads and committed incident PATCH passed locally. No migration fix indicated.
 - P1 candidates: early raid/flood decisions in shadow, missing replay flag, duplicate-author Redis representation, SimHash counts, inline versus persisted wipe dispatch. Confirm with focused tests before patching.

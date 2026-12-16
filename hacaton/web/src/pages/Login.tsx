@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ApiError,
   api,
+  hasAuthSession,
   loginDemo,
   loginEmail,
   loginMagic,
@@ -82,7 +83,7 @@ export function Login() {
   }, [searchParams, navigate]);
 
   useEffect(() => {
-    if (searchParams.get("token")) return;
+    if (searchParams.get("token") || !hasAuthSession()) return;
     let cancelled = false;
     api("/api/panel/me", { skipAuth: true })
       .then(() => {

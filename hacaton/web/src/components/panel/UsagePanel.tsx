@@ -183,7 +183,13 @@ export function UsageAndOnboardingPanels() {
   );
 }
 
-export function PolicyTools({ chatId }: { chatId: number }) {
+export function PolicyTools({
+  chatId,
+  onApplied,
+}: {
+  chatId: number;
+  onApplied: () => Promise<void>;
+}) {
   const [documentText, setDocumentText] = useState("");
   const [rollbackVersion, setRollbackVersion] = useState("");
   const [message, setMessage] = useState("");
@@ -209,6 +215,7 @@ export function PolicyTools({ chatId }: { chatId: number }) {
       const parsed = JSON.parse(documentText) as Record<string, unknown>;
       const { importPolicy } = await import("../../api");
       const result = await importPolicy(chatId, parsed);
+      await onApplied();
       setMessage(`Политика импортирована, версия ${String(result.policy_version ?? "?")}`);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "Некорректный JSON или ошибка импорта");
@@ -227,6 +234,7 @@ export function PolicyTools({ chatId }: { chatId: number }) {
     try {
       const { rollbackPolicy } = await import("../../api");
       const result = await rollbackPolicy(chatId, version);
+      await onApplied();
       setMessage(
         `Выполнен откат к версии ${version}, новая версия ${String(result.policy_version ?? "?")}`,
       );

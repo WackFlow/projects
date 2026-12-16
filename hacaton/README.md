@@ -12,6 +12,7 @@
 - [Подключение чатов и апелляции](docs/USER_GUIDE.md) · [демо](docs/DEMO_RUNBOOK.md) · [API и подписи](docs/API_GUIDE.md)
 - [Архитектура](docs/ARCHITECTURE.md) · [данные и 152-ФЗ](docs/PRIVACY_152FZ.md) · [условия](docs/TERMS.md) · [SLA](docs/SLA.md) · [MIT](LICENSE)
 - [Статус и ручная приёмка](STATE.md) · [деплой и бэкапы](DEPLOY.md) · [замеры](BENCH.md) · [изменения](CHANGELOG.md) · [правила разработки](AGENTS.md)
+- [Обновление с 0008 и откат](docs/VPS_UPGRADE_RUNBOOK.md) · [Двухминутный показ и вопросы жюри](docs/PITCH_AND_QA.md)
 
 ## Быстрый старт (локально, Windows)
 

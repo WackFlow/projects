@@ -698,7 +698,7 @@ export function Playground({ embedded = false }: PlaygroundProps) {
           </div>
         </div>
       </section>
-      {!embedded && <TrainerPanel />}
+      {embedded && <TrainerPanel />}
     </main>
   );
 }

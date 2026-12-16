@@ -2,11 +2,11 @@
  *
  * Запускает:
  *   - временный Redis (redis-server из REDIS_SERVER_BIN / PATH / W:\cache\redis)
- *   - uvicorn app.main:app на реальной PostgreSQL (одноразовая *_verify/*_e2e/*_test БД)
+ *   - uvicorn app.main:app на локальной одноразовой БД chat_shield_verify
  *   - статический сервер web/dist с real HTTP reverse proxy /api -> engine
- * Без page.route и без моков API. Проверяет /live, /ready (redis+migrations),
- * /metrics с токеном, регистрацию/онбординг, вход, обзор, Playground и создание
- * API-ключа через cookie-сессию + CSRF после reload.
+ * Только локальный трафик, без моков API. Проверяет /live, /ready (redis+migrations),
+ * /metrics с токеном, регистрацию, вход, Playground, Demo, настройки, очередь,
+ * версии правил, апелляцию, метрики суперадмина и статическую сборку Space.
  *
  * Запуск (из web/):
  *   node tests/console-e2e.cjs
@@ -24,6 +24,8 @@ const path = require("node:path");
 const ROOT = path.resolve(__dirname, "..", "..");
 const ENGINE_DIR = path.join(ROOT, "engine");
 const DIST_DIR = path.join(ROOT, "web", "dist");
+const SPACE_DIR = path.join(ROOT, "web", "dist-space");
+const ADMIN_TG_ID = 990000041;
 const IS_WIN = process.platform === "win32";
 const PYTHON =
   process.env.PYTHON_BIN || path.join(ROOT, ".venv", IS_WIN ? "Scripts/python.exe" : "bin/python");
@@ -102,9 +104,12 @@ function parsePgUrl(rawUrl) {
   if (!/^[A-Za-z0-9_]+$/.test(dbname)) {
     throw new Error(`Небезопасное имя БД: ${dbname}`);
   }
-  const safe = dbname.endsWith("_test") || dbname.includes("_verify") || dbname.includes("_e2e");
-  if (!safe && !process.env.E2E_ALLOW_NONVERIFY) {
-    throw new Error(`E2E пишет только в *_verify/*_e2e/*_test БД, получено ${dbname}`);
+  if (
+    dbname !== "chat_shield_verify" ||
+    !["localhost", "127.0.0.1"].includes(parsed.hostname) ||
+    parsed.search
+  ) {
+    throw new Error("E2E requires local chat_shield_verify");
   }
   return {
     host: parsed.hostname || "localhost",
@@ -150,6 +155,9 @@ function resetAndMigrateDb() {
   const engineEnv = {
     ...process.env,
     HACATON_VERIFICATION: "1",
+    LLM_PROVIDER: "disabled",
+    ENABLE_RDAP: "false",
+    BOTS_DRY_RUN: "true",
     DATABASE_URL,
     PYTHONPATH: `${ROOT}${path.delimiter}${ENGINE_DIR}`,
   };
@@ -169,6 +177,15 @@ function resetAndMigrateDb() {
     ],
     { cwd: ENGINE_DIR, env: engineEnv, label: "seed_demo.py" },
   );
+  // A terminal action with no real platform destination. No dispatcher runs in E2E.
+  runChecked(psql, ["-X", "-h", target.host, "-p", target.port, "-U", target.user,
+    "-d", target.dbname, "-v", "ON_ERROR_STOP=1", "-c", `
+    INSERT INTO action_executions (org_id, chat_id, platform, external_chat_id, action_type,
+      verdict, attempt, result, ok, idempotency_key, status, attempts, next_attempt_at,
+      dead_at, diagnostics, created_at)
+    SELECT org_id, id, platform, external_id, 'warn', '{}', '{}', '{}', false,
+      'e2e-terminal', 'dead', 5, now(), now(), '{"dead_reason":"e2e_terminal"}', now()
+    FROM chats ORDER BY id LIMIT 1`], { env, label: "seed terminal action" });
 }
 
 function freePort() {
@@ -242,15 +259,6 @@ function stopChild(child) {
   }
 }
 
-function readTail(filePath) {
-  try {
-    const data = fs.readFileSync(filePath, "utf8");
-    return data.slice(-3000);
-  } catch {
-    return "";
-  }
-}
-
 function mimeType(filePath) {
   const map = {
     ".html": "text/html; charset=utf-8",
@@ -265,7 +273,7 @@ function mimeType(filePath) {
   return map[path.extname(filePath)] || "application/octet-stream";
 }
 
-function startAppServer(getEngineBase) {
+function startAppServer(getEngineBase, dist = DIST_DIR) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const parsed = new URL(req.url || "/", "http://127.0.0.1");
@@ -311,8 +319,8 @@ function startAppServer(getEngineBase) {
       try {
         let relative = decodeURIComponent(pathname);
         if (relative === "/") relative = "/index.html";
-        let filePath = path.join(DIST_DIR, relative);
-        if (!filePath.startsWith(DIST_DIR)) {
+        let filePath = path.join(dist, relative);
+        if (!filePath.startsWith(dist + path.sep)) {
           res.writeHead(403);
           res.end("forbidden");
           return;
@@ -323,7 +331,7 @@ function startAppServer(getEngineBase) {
             res.end("not found");
             return;
           }
-          filePath = path.join(DIST_DIR, "index.html");
+          filePath = path.join(dist, "index.html");
         }
         res.writeHead(200, {
           "Content-Type": mimeType(filePath),
@@ -347,17 +355,49 @@ function startAppServer(getEngineBase) {
   });
 }
 
+async function localContext(browser, origin, mobile = false, space = false) {
+  const context = await browser.newContext({
+    viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 },
+    isMobile: mobile, hasTouch: mobile, serviceWorkers: "block",
+  });
+  const unexpected = [];
+  const blockedBranding = new Set();
+  const consoleErrors = [];
+  context.on("console", (message) => {
+    if (message.type() !== "error") return;
+    const { url, lineNumber } = message.location();
+    if (blockedBranding.has(url) && message.text().includes("net::ERR_BLOCKED_BY_CLIENT")) return;
+    // Keep diagnostics free of console payloads and URL parameters.
+    consoleErrors.push(`console.error at ${url?.split(/[?#]/)[0].split("/").pop() || "page"}:${lineNumber}`);
+  });
+  await context.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin) return route.continue();
+    // Space embeds the public API origin. Abort even its optional branding fetch.
+    const branding = space && url.origin === "https://easycontur.cloud-ip.cc" &&
+      url.pathname === "/api/public/config";
+    if (branding) blockedBranding.add(route.request().url());
+    else unexpected.push(url.pathname);
+    return route.abort("blockedbyclient");
+  });
+  context.checkErrors = () => {
+    assert.deepEqual(unexpected, [], "unexpected external requests");
+    assert.deepEqual(consoleErrors, [], "unexpected browser console errors");
+  };
+  return context;
+}
+
 function trackPage(page, pageErrors, serverErrors) {
   page.on("pageerror", (err) => pageErrors.push(err.message));
   page.on("response", (response) => {
     if (response.status() >= 500) {
-      serverErrors.push(`${response.status()} ${response.url()}`);
+      serverErrors.push(`${response.status()} ${new URL(response.url()).pathname}`);
     }
   });
 }
 
 async function flowOnboarding(browser, webUrl) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const context = await localContext(browser, webUrl);
   const page = await context.newPage();
   const pageErrors = [];
   const serverErrors = [];
@@ -365,6 +405,10 @@ async function flowOnboarding(browser, webUrl) {
   try {
     const email = `e2e-pending-${Date.now()}@example.com`;
     const orgName = `E2E Pending Org ${Date.now() % 100000}`;
+    let sessionProbes = 0;
+    page.on("request", (request) => {
+      if (request.url() === `${webUrl}/api/panel/me`) sessionProbes++;
+    });
     await page.goto(`${webUrl}/login`, { waitUntil: "domcontentloaded" });
     await page.getByRole("heading", { name: "Вход в консоль" }).waitFor();
     await page.getByRole("button", { name: "Регистрация", exact: true }).click();
@@ -372,6 +416,7 @@ async function flowOnboarding(browser, webUrl) {
     await page.locator("#login-password").fill("Pending-pass-12345");
     await page.locator("#login-name").fill("E2E Pending User");
     await page.locator("#login-org").fill(orgName);
+    assert.equal(sessionProbes, 0, "fresh login must not request the current user");
     await page.getByRole("button", { name: "Создать организацию", exact: true }).click();
     await page.waitForURL("**/app/overview");
     await page.getByRole("heading", { name: "Заявка на одобрении" }).waitFor();
@@ -382,6 +427,10 @@ async function flowOnboarding(browser, webUrl) {
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByRole("heading", { name: "Заявка на одобрении" }).waitFor();
     await page.getByText(orgName).first().waitFor();
+
+    await page.goto(`${webUrl}/login`);
+    await page.waitForURL("**/app/overview");
+    await page.getByRole("heading", { name: "Заявка на одобрении" }).waitFor();
 
     await page.getByRole("link", { name: "Настройки и Telegram" }).first().click();
     await page.waitForURL("**/app/settings");
@@ -396,11 +445,131 @@ async function flowOnboarding(browser, webUrl) {
     console.log("PASS E2E flow 1: real registration, cookie session reload, pending onboarding gating");
   } finally {
     await context.close();
+    context.checkErrors();
   }
 }
 
+async function fits(page) {
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  assert.ok(overflow <= 1, `${new URL(page.url()).pathname}: horizontal overflow ${overflow}px`);
+}
+
+async function mobileFlow(browser, origin, run, space = false) {
+  const context = await localContext(browser, origin, true, space);
+  const page = await context.newPage();
+  const errors = [];
+  trackPage(page, errors, errors);
+  try {
+    await page.goto(origin);
+    await page.getByRole("link", { name: "Открыть Playground", exact: true }).waitFor();
+    await fits(page);
+    await run(page);
+  } finally {
+    await context.close();
+    context.checkErrors();
+    assert.deepEqual(errors, []);
+  }
+}
+
+async function publicDemo(page) {
+  await page.getByRole("link", { name: "Открыть Playground", exact: true }).click();
+  await page.locator("#pg-text").fill("Привет! Как прошёл экзамен по математике?");
+  await page.getByRole("button", { name: "Проверить", exact: true }).click();
+  await page.locator(".verdict-badge").filter({ hasText: "allow" }).first().waitFor();
+  assert.equal(await page.locator("#trainer-title").count(), 0);
+  await fits(page);
+  await page.goBack();
+  await page.getByRole("button", { name: "Попробовать демо", exact: true }).click();
+  await page.waitForURL("**/app/overview");
+  await page.getByRole("progressbar", { name: "Прогресс онбординга" }).waitFor();
+  await fits(page);
+  await page.goto(new URL("/app/chats", page.url()).href);
+  await page.getByText(/Демо-организация: просмотр/).waitFor();
+  await fits(page);
+}
+
+async function codeLogin(page, engineBase) {
+  const issued = await fetch(`${engineBase}/internal/auth/code/issue`, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Internal-Token": INTERNAL_TOKEN },
+    body: JSON.stringify({ telegram_id: ADMIN_TG_ID, name: "QA Admin" }),
+  });
+  assert.equal(issued.status, 200);
+  await page.goto(new URL("/login", page.url()).href);
+  await page.getByRole("tab", { name: /Через Telegram/ }).click();
+  const { code } = await issued.json();
+  await page.locator("#login-code").fill(code).catch(() => {
+    throw new Error("Could not enter the local verification code");
+  });
+  await page.getByRole("button", { name: "Войти по коду" }).click();
+  await page.waitForURL("**/app/overview");
+  await page.goto(new URL("/app/superadmin", page.url()).href);
+  await page.getByRole("heading", { name: "Операционные метрики за 7 дней" }).waitFor();
+  await page.getByRole("row").filter({ hasText: "Инцидентов (в периоде / всего)" }).getByText(/\d+ \/ \d+/).waitFor();
+  await page.getByRole("row").filter({ hasText: "Вызовов LLM" }).getByText("0", { exact: true }).waitFor();
+  await fits(page);
+}
+
+// The SPA has no controls for these two mutations. Use its normal same-origin
+// cookie + CSRF contract and verify the persisted state independently.
+async function panelMutation(page, endpoint, method, body) {
+  return page.evaluate(async ({ endpoint, method, body }) => {
+    const csrf = document.cookie.split("; ").find((entry) => entry.startsWith("ec_csrf="));
+    const response = await fetch(`/api/panel/${endpoint}`, {
+      method, headers: { "Content-Type": "application/json", "X-CSRF-Token": decodeURIComponent(csrf.slice(8)) },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`${endpoint}: ${response.status}`);
+    return response.json();
+  }, { endpoint, method, body });
+}
+
+async function exerciseRules(page, webUrl) {
+  await page.goto(`${webUrl}/app/rules`);
+  const selector = page.locator("#rules-chat-select");
+  const chat = Number(await selector.inputValue());
+  const text = page.locator("#rules-text");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await text.fill("QA saved rules");
+  await button("Сохранить настройки").click();
+  await page.getByText(/Настройки сохранены · policy_version/).waitFor();
+  await button("Экспорт JSON").click();
+  await page.getByText(/Политика экспортирована/).waitFor();
+  const json = page.locator("#policy-json");
+  const doc = JSON.parse(await json.inputValue());
+  assert.equal(doc.schema_version, "1.0");
+  assert.equal(doc.chat.id, chat);
+  assert.equal(doc.config.rules_text, "QA saved rules");
+  doc.config.rules_text = "QA imported rules";
+  await json.fill(JSON.stringify(doc));
+  await button("Импорт JSON").click();
+  await page.getByText(`Политика импортирована, версия ${doc.policy_version + 1}`).waitFor();
+  await page.getByText(`policy_version: ${doc.policy_version + 1}`, { exact: true }).first().waitFor();
+  assert.equal(await text.inputValue(), doc.config.rules_text);
+  await page.getByLabel("Номер версии политики для отката").fill(String(doc.policy_version));
+  await button("Откатить").click();
+  await page.getByText(`Выполнен откат к версии ${doc.policy_version}, новая версия ${doc.policy_version + 2}`).waitFor();
+  await page.getByText(`policy_version: ${doc.policy_version + 2}`, { exact: true }).first().waitFor();
+  assert.equal(await text.inputValue(), "QA saved rules");
+  await selector.selectOption({ index: 1 });
+  assert.equal(await json.inputValue(), "", "policy draft carried over to another chat");
+  for (const shadow_mode of [false, true]) {
+    const updated = await panelMutation(page, `chats/${chat}`, "PATCH", { shadow_mode });
+    assert.equal(updated.shadow_mode, shadow_mode);
+    const [response] = await Promise.all([page.waitForResponse(`${webUrl}/api/panel/chats`), page.reload()]);
+    assert.equal((await response.json()).items.find((item) => item.id === chat).shadow_mode, shadow_mode);
+    assert.equal(await text.inputValue(), "QA saved rules");
+  }
+  await page.goto(`${webUrl}/app/incidents`);
+  const card = page.locator(".incident-card").first();
+  const id = (await card.innerText()).match(/#(\d+) ·/)[1];
+  const appeal = await panelMutation(page, `incidents/${id}/appeal`, "POST", { reason: "QA review" });
+  assert.ok(appeal.id && appeal.sla_due_at);
+  await page.reload();
+  await card.getByText("status: appealed").waitFor();
+}
+
 async function flowConsole(browser, webUrl) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const context = await localContext(browser, webUrl);
   const page = await context.newPage();
   const pageErrors = [];
   const serverErrors = [];
@@ -418,6 +587,17 @@ async function flowConsole(browser, webUrl) {
     await page.locator(".metric-card").first().waitFor();
     await page.locator(".incident-text").first().waitFor();
     assert.ok(await page.locator("#console-org-select").inputValue(), "org selector must be set");
+    const progress = page.getByRole("progressbar", { name: "Прогресс онбординга" });
+    const percent = Number(await progress.getAttribute("aria-valuenow"));
+    assert.ok(percent > 0 && percent <= 100);
+    await page.getByText(`${percent}%`, { exact: true }).first().waitFor();
+    const usage = page.getByRole("region", { name: "Использование и квоты" });
+    await usage.getByText(/Чатов: 3, здоровых: \d+, с нехваткой прав: \d+/).waitFor();
+    assert.match(await usage.locator("dd").first().innerText(), /^3 \/ (\d+|∞)$/);
+    assert.equal(await usage.locator("dd").count(), 5);
+    await page.getByRole("row").filter({ hasText: "e2e_terminal" }).getByRole("button", { name: "Вернуть в очередь" }).click();
+    await page.getByText("Dead-действий нет.").waitFor();
+    await page.getByText("dead-записей для разбора: 0").waitFor();
 
     // Реальные данные из PostgreSQL сохраняются после reload (cookie auth).
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -428,6 +608,8 @@ async function flowConsole(browser, webUrl) {
     await page.getByRole("link", { name: "Playground", exact: true }).first().click();
     await page.waitForURL("**/app/playground");
     await page.getByRole("heading", { name: "Playground", exact: true }).waitFor();
+    await page.getByRole("region", { name: "Тренажёр анти-фишинга" })
+      .getByRole("button", { name: "Безопасно", exact: true }).first().waitFor();
     await page.getByRole("button", { name: "Проверить", exact: true }).click();
     const verdict = page.locator(".verdict-badge").first();
     await verdict.waitFor();
@@ -447,12 +629,14 @@ async function flowConsole(browser, webUrl) {
     await keyInput.fill("E2E Playwright key");
     await page.getByRole("button", { name: "Создать ключ", exact: true }).click();
     await page.getByText(/Ключ «E2E Playwright key» создан/).waitFor({ timeout: 15000 });
+    await exerciseRules(page, webUrl);
 
     assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(serverErrors, [], `5xx responses: ${serverErrors.join("; ")}`);
-    console.log("PASS E2E flow 2: real login, overview, Playground, CSRF API-key mutation");
+    console.log("PASS console: login, overview, progress, diagnostics, quotas, dead requeue, Playground, key creation, rules, JSON, rollback, shadow, appeal");
   } finally {
     await context.close();
+    context.checkErrors();
   }
 }
 
@@ -464,6 +648,9 @@ async function main() {
     process.env.PLAYWRIGHT_BROWSERS_PATH = "W:\\cache\\playwright";
   }
   const externalRedisUrl = (process.env.E2E_EXTERNAL_REDIS_URL || "").trim();
+  if (externalRedisUrl && !["localhost", "127.0.0.1"].includes(new URL(externalRedisUrl).hostname)) {
+    throw new Error("E2E Redis must be local");
+  }
   let redisBin = null;
   if (!externalRedisUrl) {
     const redisCandidates = [];
@@ -551,6 +738,8 @@ async function main() {
           SECRET_KEY,
           METRICS_TOKEN: E2E_METRICS_TOKEN,
           LLM_PROVIDER: "disabled",
+          SUPERADMIN_TELEGRAM_IDS: String(ADMIN_TG_ID),
+          BOTS_DRY_RUN: "true",
           LLM_API_KEY: "",
           LLM_BASE_URL: "http://127.0.0.1:9",
           ENABLE_RDAP: "false",
@@ -590,16 +779,27 @@ async function main() {
     assert.ok(metricsText.includes("easycontur_actions_depth"));
     console.log("PASS E2E infra: real PostgreSQL ready + real Redis ready + protected /metrics");
 
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({
+      headless: true,
+      args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
+    });
     await flowOnboarding(browser, webUrl);
+    const space = await startAppServer(() => null, SPACE_DIR);
+    try {
+      await mobileFlow(browser, space.url, async (page) => {
+        assert.ok(await page.evaluate(() => document.styleSheets.length > 0));
+      }, true);
+    } finally {
+      space.server.close();
+      space.server.closeAllConnections();
+    }
+    console.log("PASS Space static landing");
+    await mobileFlow(browser, webUrl, publicDemo);
+    console.log("PASS mobile landing, Playground and Demo");
+    await mobileFlow(browser, webUrl, (page) => codeLogin(page, engineBase));
+    console.log("PASS mobile code login and superadmin metrics");
     await flowConsole(browser, webUrl);
-    console.log("PASS console-e2e (real API/PG/Redis, 2 flows)");
-  } catch (err) {
-    const redisTail = readTail(redisLog);
-    const engineTail = readTail(engineLog);
-    if (redisTail.trim()) console.error(`--- redis log ---\n${redisTail}`);
-    if (engineTail.trim()) console.error(`--- engine log ---\n${engineTail}`);
-    throw err;
+    console.log("PASS console-e2e (real API/PG/Redis, desktop + mobile)");
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (appServer) {

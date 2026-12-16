@@ -734,7 +734,17 @@ export function Rules() {
               </span>
             </div>
           )}
-          {selectedChat && <PolicyTools chatId={selectedChat.id} />}
+          {selectedChat && (
+            <PolicyTools
+              key={selectedChat.id}
+              chatId={selectedChat.id}
+              onApplied={() => {
+                setSaveSuccess("");
+                setSaveError("");
+                return loadChats();
+              }}
+            />
+          )}
         </div>
       )}
     </>
