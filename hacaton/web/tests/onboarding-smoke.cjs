@@ -296,15 +296,49 @@ async function createMocks(page, initial) {
       state.activeOrgId = orgId;
       return fulfillJson(route, 200, organizationsPayload());
     }
+    if (pathname === "/api/panel/auth/sessions" && method === "GET") {
+      return fulfillJson(route, 200, { items: [] });
+    }
     if (pathname === "/api/panel/auth/telegram/code" && method === "POST") {
       state.boundTelegram = true;
       return fulfillJson(route, 200, { linked: true, user: mePayload().user });
+    }
+    if (pathname === "/api/panel/chats" && method === "GET") {
+      return fulfillJson(route, 200, { items: [] });
+    }
+    if (pathname === "/api/panel/analytics/dashboard" && method === "GET") {
+      return fulfillJson(route, 200, {
+        series: [],
+        categories: {},
+        actions: {},
+        chats: [],
+        cascade: { l0: 0, l1: 0, cache: 0, l2: 0, tokens_saved: 0, usd_saved: 0 },
+        appeals: { open: 0, overdue: 0, resolved: 0, rejected: 0, within_sla: 0 },
+      });
     }
     if (pathname === "/api/panel/stats" && method === "GET") {
       return fulfillJson(route, 200, statsFixture());
     }
     if (pathname === "/api/panel/incidents" && method === "GET") {
       return fulfillJson(route, 200, { items: [], total: 0 });
+    }
+    if (pathname === "/api/panel/superadmin/outbox" && method === "GET") {
+      return fulfillJson(route, 200, {
+        summary: {
+          now: new Date().toISOString(),
+          org_id: null,
+          pending: 0,
+          in_progress: 0,
+          completed: 0,
+          dead: 0,
+          queue_depth: 0,
+          oldest_age_seconds: null,
+          oldest_created_at: null,
+          platforms: {},
+        },
+        dead: [],
+        dead_total: 0,
+      });
     }
     if (pathname === "/api/panel/superadmin/overview" && method === "GET") {
       return fulfillJson(route, 200, superadminOverviewFixture());
@@ -357,7 +391,7 @@ async function openPage(browser, baseUrl, stateSetup) {
   const page = await context.newPage();
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
-  await page.addInitScript(() => localStorage.setItem("cs_panel_token", "smoke-token"));
+  await context.addCookies([{ name: "ec_csrf", value: "smoke-csrf", url: baseUrl }]);
   const state = await createMocks(page, stateSetup);
   return { context, page, state, pageErrors };
 }
