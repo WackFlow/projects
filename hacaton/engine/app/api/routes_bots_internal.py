@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -20,6 +20,7 @@ from app.models.entities import (
     Chat,
     ChatDailyStat,
     Incident,
+    IncidentAppeal,
     Membership,
     Organization,
     Ticket,
@@ -795,20 +796,36 @@ class SupportAppealRequest(BaseModel):
 async def support_appeal(
     payload: SupportAppealRequest, session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
-    incident = await session.get(Incident, payload.incident_id)
+    incident = await session.scalar(
+        select(Incident)
+        .join(Organization, Organization.id == Incident.org_id)
+        .where(
+            Incident.id == payload.incident_id,
+            Incident.platform == "telegram",
+            Incident.platform_user_id == str(payload.telegram_id),
+            Organization.is_demo.is_(False),
+            Organization.status == "approved",
+            Organization.deleted_at.is_(None),
+        )
+        .with_for_update(of=Incident)
+    )
     if incident is None:
         raise HTTPException(status_code=404, detail="Инцидент не найден")
     user = (
         await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
     ).scalar_one_or_none()
-    org: Organization | None = None
-    if user is not None:
-        org, _ = await user_primary_org(session, user)
-    owns_incident = str(incident.platform_user_id or "") == str(payload.telegram_id)
-    if org is not None and incident.org_id != org.id and not owns_incident:
-        raise HTTPException(status_code=404, detail="Инцидент не найден")
-    if org is None and not owns_incident:
-        raise HTTPException(status_code=404, detail="Инцидент не найден")
+    subject = f"Апелляция на решение #{incident.id}"
+    existing = await session.scalar(
+        select(Ticket).where(
+            Ticket.org_id == incident.org_id,
+            Ticket.incident_id == incident.id,
+            Ticket.platform == "telegram",
+            Ticket.platform_user_id == str(payload.telegram_id),
+            Ticket.subject == subject,
+        )
+    )
+    if existing:
+        return {"ticket_id": existing.id, "status": existing.status, "incident_id": incident.id}
     ticket = Ticket(
         org_id=incident.org_id,
         chat_id=incident.chat_id,
@@ -816,11 +833,20 @@ async def support_appeal(
         platform="telegram",
         platform_user_id=str(payload.telegram_id),
         username=(payload.username or "")[:120] or None,
-        subject=f"Апелляция на решение #{incident.id}",
+        subject=subject,
         text=redact_support_text(payload.text) or "Апелляция",
         status="open",
     )
     session.add(ticket)
+    session.add(
+        IncidentAppeal(
+            org_id=incident.org_id,
+            incident_id=incident.id,
+            reason=ticket.text,
+            created_by_user_id=user.id if user else None,
+            sla_due_at=datetime.now(UTC) + timedelta(hours=24),
+        )
+    )
     await session.flush()
     await audit(
         session,

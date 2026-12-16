@@ -427,6 +427,12 @@ async def test_support_tickets_statuses_superadmin_and_secrets(
     )
     assert appeal_ok.status_code == 200
     appeal_id = int(appeal_ok.json()["ticket_id"])
+    repeat = await client.post(
+        "/internal/support/appeal",
+        headers=INTERNAL_HEADERS,
+        json={"telegram_id": 99, "incident_id": incident_id},
+    )
+    assert repeat.json() == appeal_ok.json()
     appeal_other = await client.post(
         "/internal/support/appeal",
         headers=INTERNAL_HEADERS,

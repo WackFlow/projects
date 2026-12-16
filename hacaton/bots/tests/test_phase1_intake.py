@@ -72,6 +72,9 @@ def _settings() -> Any:
 
 
 class FakeBot:
+    async def get_chat_member(self, **kwargs: Any) -> Any:
+        return SimpleNamespace(status="administrator" if kwargs["user_id"] == 10 else "member")
+
     def __init__(self) -> None:
         self.id = BOT_ID
 

@@ -22,6 +22,7 @@ from bots.common.telegram import (
     CachedAdminChecker,
     TelegramExecutor,
     admin_rights_report,
+    build_review_keyboard,
     callback_to_event,
     chat_to_dict,
     diagnose_bot_rights,
@@ -69,6 +70,10 @@ MODERATOR_COMMANDS: tuple[str, ...] = (
     "delwl",
     "un",
     "diag",
+    "staff",
+    "rank",
+    "dryrun",
+    "del",
     "report",
     "pin",
     "unpin",
@@ -150,6 +155,10 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "delwl": "Удалить из белого списка",
     "un": "Снять наказания",
     "diag": "Диагностика прав бота",
+    "staff": "Список модераторов чата",
+    "rank": "Ранг: ID helper|moderator|senior|remove",
+    "dryrun": "Тестовый режим: on|off|status",
+    "del": "Удалить сообщение в ответе",
     "report": "Жалоба администраторам",
     "pin": "Закрепить сообщение",
     "unpin": "Открепить сообщение",
@@ -315,6 +324,8 @@ def _is_anonymous_admin(message: Message) -> bool:
 async def _is_fresh_chat_admin(message: Message, bot: Bot, chat_id: Any) -> bool:
     if _is_anonymous_admin(message):
         return True
+    if getattr(message, "sender_chat", None) is not None:
+        return False
     from_user = getattr(message, "from_user", None)
     if from_user is None:
         return False
@@ -516,6 +527,34 @@ async def _handle_link_code(
     await _send_reply(executor, chat_id, text, message.message_id)
 
 
+def _incident_buttons(actions: list[dict[str, Any]], incident_id: int, chat_id: str) -> None:
+    # A log chat's admins cannot authorize moderation in the source chat.
+    for action in actions:
+        if action.get("type") != "notify":
+            continue
+        params = dict(action.get("params") or {})
+        if str(params.get("log_chat_id") or chat_id) != chat_id:
+            params.pop("review", None)
+        action["params"] = params
+
+    for kind in ("reply", "notify"):
+        for action in actions:
+            if action.get("type") != kind:
+                continue
+            params = action["params"]
+            if params.get("reply_markup") or str(params.get("log_chat_id") or chat_id) != chat_id:
+                continue
+            rows = []
+            if params.get("review"):
+                keyboard = build_review_keyboard(incident_id)
+                rows = keyboard.model_dump(exclude_none=True)["inline_keyboard"]
+            rows.append([{"text": "Обжаловать", "callback_data": f"appeal:{incident_id}"}])
+            params["reply_markup"] = {"inline_keyboard": rows}
+            if kind == "reply":
+                params["allow_sending_without_reply"] = True
+            return
+
+
 async def _handle_event(
     event: dict[str, Any],
     message: Message | None,
@@ -536,6 +575,8 @@ async def _handle_event(
         if raise_on_error or is_retryable_engine_error(exc):
             raise
         return
+    if response.get("dry_run"):
+        return
     raw_actions = response.get("actions") or []
     if not raw_actions:
         return
@@ -545,6 +586,8 @@ async def _handle_event(
     reply_target = message.message_id if message is not None else message_id
     actions = _attach_reply_target(raw_actions, reply_target)
     incident_id = _coerce_incident_id(response.get("incident_id"))
+    if incident_id and incident_id > 0 and event.get("type") in {"message", "edit"}:
+        _incident_buttons(actions, incident_id, chat_id)
     results = await execute_actions(actions, executor, chat_id=chat_id, callback_id=callback_id)
     verdict = _event_verdict(response, incident_id)
     items = _journal_items(
@@ -599,7 +642,14 @@ async def _handle_command(
     except EngineError as exc:
         await _send_reply(executor, chat_id, f"Ошибка: {exc}", message.message_id)
         return
-    if response.get("requires_confirmation"):
+    if response.get("ok") is not True or response.get("error"):
+        response = {
+            **response,
+            "ok": False,
+            "actions": [],
+            "text": response.get("text") or response.get("error") or "Команда отклонена.",
+        }
+    elif response.get("requires_confirmation"):
         token = str(response.get("confirmation_token") or "")
         text = str(response.get("text") or "Подтвердите действие.")
         await executor.reply(
@@ -792,8 +842,11 @@ async def on_message(
                         chat.title,
                     )
                     return
-                if parsed.command not in {"check", "stats"}:
-                    is_admin = await _is_fresh_chat_admin(message, bot, chat_id)
+                if not _is_anonymous_admin(message) and (
+                    message.from_user is None or getattr(message, "sender_chat", None) is not None
+                ):
+                    return
+                is_admin = await _is_fresh_chat_admin(message, bot, chat_id)
                 await _handle_command(parsed, message, client, executor, is_admin)
                 return
     if message.text is None and message.caption is None:
@@ -951,11 +1004,31 @@ async def on_callback_query(
     chat = getattr(message, "chat", None) if message is not None else None
     from_user = getattr(callback, "from_user", None)
     is_admin = False
-    if checker is not None and chat is not None and from_user is not None:
-        try:
-            is_admin = await checker.is_admin(chat.id, from_user.id)
-        except Exception:
-            is_admin = False
+    data = getattr(callback, "data", None) or ""
+    if data.startswith("appeal:"):
+        match = re.fullmatch(r"appeal:([1-9][0-9]{0,18})", data)
+        notice = "Апелляция недоступна."
+        if match and chat is not None and from_user is not None:
+            try:
+                ticket = await client.support_appeal(
+                    telegram_id=from_user.id,
+                    username=getattr(from_user, "username", None),
+                    incident_id=int(match[1]),
+                )
+                if ticket.get("ticket_id"):
+                    notice = f"Апелляция принята: #{ticket['ticket_id']}"
+            except EngineError:
+                notice = "Не удалось подать апелляцию."
+        with contextlib.suppress(Exception):
+            await callback.answer(notice, show_alert=True)
+        return
+    if data.startswith(("review:", "confirm:")):
+        if chat is not None and from_user is not None:
+            is_admin = await is_chat_admin(bot or executor.bot, chat.id, from_user.id)
+        if not is_admin:
+            with contextlib.suppress(Exception):
+                await callback.answer("Недостаточно прав.", show_alert=True)
+            return
     bot_id, update_id = _delivery_ids(
         bot=bot, executor=executor, source=callback, event_update=event_update
     )

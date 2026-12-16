@@ -889,6 +889,108 @@ async def test_stage6_chat_member_and_join_request_events() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/staff",
+        "/rank 42 helper",
+        "/rank 123456789 moderator",
+        "/rank 42 senior",
+        "/rank 42 remove",
+        "/dryrun status",
+        "/dryrun on",
+        "/dryrun off",
+        "/del",
+        "/diag",
+    ],
+)
+async def test_delegated_commands_reach_engine_without_native_privileges(text: str) -> None:
+    bot = FakeBot()
+    bot.admin_ids.add(10)  # stale cache must not authorize the command
+    bot.member_overrides[10] = SimpleNamespace(status="member")
+    client = FakeEngine(
+        command_handler=lambda _: {
+            "ok": False,
+            "text": "Нет прав",
+            "actions": [{"type": "ban", "user_id": "501"}],
+            "requires_confirmation": True,
+        }
+    )
+    message = _message(text=text, from_user=_user(10), reply_to_message=_reply_message())
+    await _dispatch_message(message, bot=bot, client=client)
+    (request,) = client.commands
+    command, *args = text[1:].split()
+    assert request["command"] == command
+    assert request["args"] == args
+    assert request["actor"]["id"] == "10"
+    assert request["actor"]["is_admin"] is False
+    assert request["target"]["message_id"] == "50"
+    assert not client.events
+    assert [item["action_type"] for item in client.report_calls[0]] == ["reply"]
+    assert bot.calls[-1][1]["text"] == "Нет прав"
+    assert "reply_markup" not in bot.calls[-1][1]
+
+
+@pytest.mark.asyncio
+async def test_delegated_delete_and_native_rank() -> None:
+    bot = FakeBot()
+    client = FakeEngine(
+        command_handler=lambda _: {
+            "ok": True,
+            "actions": [{"type": "delete_message", "message_id": "50"}],
+        }
+    )
+    message = _message(text="/del", from_user=_user(10), reply_to_message=_reply_message())
+    await _dispatch_message(message, bot=bot, client=client)
+    assert client.commands[0]["actor"]["is_admin"] is False
+    assert bot.calls[-1][0] == "delete_message"
+    bot.admin_ids.add(10)
+    client.command_handler = None
+    message.text = "/rank@mybot 42 senior"
+    await _dispatch_message(message, bot=bot, client=client)
+    assert client.commands[-1]["actor"]["is_admin"] is True
+    assert client.commands[-1]["args"] == ["42", "senior"]
+    assert client.commands[-1]["target"]["user_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_alert_buttons_appeal_and_admin_recheck() -> None:
+    class AppealEngine(FakeEngine):
+        async def support_appeal(
+            self, telegram_id: int, username: str, incident_id: int
+        ) -> dict[str, int]:
+            assert (telegram_id, username, incident_id) == (10, "author", 42)
+            return {"ticket_id": 123}
+
+    bot = FakeBot()
+    client = AppealEngine(
+        event_handler=lambda _: _event_response(
+            incident_id=42,
+            verdict="review",
+            actions=[
+                {"type": "notify", "text": "Review", "params": {"review": True, "incident_id": 42}},
+            ],
+        )
+    )
+    await _dispatch_message(_message(text="test", from_user=_user(10)), bot=bot, client=client)
+    buttons = _buttons(bot.calls[-1][1]["reply_markup"])
+    assert [_button_field(b, "callback_data") for b in buttons] == [
+        "review:42:approve",
+        "review:42:reject",
+        "review:42:ban",
+        "appeal:42",
+    ]
+    executor = TelegramExecutor(bot)
+    checker = CachedAdminChecker(bot)
+    for data in ("review:42:ban", "confirm:wipe:token:yes", "appeal:42", "appeal:bad"):
+        callback = _Callback(data, user=_user(10, username="author"))
+        await moderator.on_callback_query(callback, cast(EngineClient, client), executor, checker)
+        assert callback.answers[-1][1]["show_alert"] is True
+        assert ("#123" in callback.answers[-1][0][0]) == (data == "appeal:42")
+    assert len(client.events) == 1
+
+
+@pytest.mark.asyncio
 async def test_stage6_captcha_review_and_chatless_callbacks() -> None:
     bot = FakeBot()
     client = FakeEngine(
@@ -933,6 +1035,7 @@ async def test_stage6_captcha_review_and_chatless_callbacks() -> None:
             {"type": "reply", "text": "Инцидент подтверждён", "params": {}},
         ]
     )
+    bot.admin_ids.add(10)
     review = _Callback(
         "review:42:approve",
         chat=_chat(-1001),

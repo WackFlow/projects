@@ -7,6 +7,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 COMMAND_ALIASES: dict[str, str] = {
+    "staff": "staff",
+    "rank": "rank",
+    "dryrun": "dryrun",
+    "del": "del",
     "warn": "warn",
     "пред": "warn",
     "предупреждение": "warn",
@@ -284,6 +288,17 @@ def parse_command(
     if command_raw not in COMMAND_ALIASES:
         return None
     command = COMMAND_ALIASES[command_raw]
+    if command in {"staff", "rank", "dryrun", "del"}:
+        # Preserve positional arguments verbatim for engine validation, even in replies.
+        if without_prefix:
+            return None
+        return ParsedCommand(
+            command=command,
+            args=[*parts[1:], *rest_lines.split()],
+            message_id=reply_message_id,
+            target_user_id=reply_user_id if command == "del" else None,
+            raw_text=raw_text,
+        )
     if without_prefix and command in {"me", "on", "off", "un", "id", "chat", "help", "start"}:
         # Короткие слова без префикса слишком часто встречаются в обычной речи
         return None

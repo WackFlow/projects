@@ -1015,7 +1015,7 @@ async def test_commands_catalog_aliases_ds_variants_and_wipe(client: AsyncClient
             "type": "callback",
             "platform": "telegram",
             "chat": {"external_id": "-61006"},
-            "user": {"id": "admin-1"},
+            "user": {"id": "admin-1", "is_admin": True},
             "callback": {"id": "w2", "data": f"confirm:wipe:{token_wipe}:yes"},
         },
     )
@@ -1028,7 +1028,7 @@ async def test_commands_catalog_aliases_ds_variants_and_wipe(client: AsyncClient
             "type": "callback",
             "platform": "telegram",
             "chat": {"external_id": "-61006"},
-            "user": {"id": "admin-1"},
+            "user": {"id": "admin-1", "is_admin": True},
             "callback": {"id": "w3", "data": f"confirm:wipe:{token_wipe}:yes"},
         },
     )
@@ -1042,7 +1042,7 @@ async def test_commands_catalog_aliases_ds_variants_and_wipe(client: AsyncClient
             "type": "callback",
             "platform": "telegram",
             "chat": {"external_id": "-61006"},
-            "user": {"id": "admin-1"},
+            "user": {"id": "admin-1", "is_admin": True},
             "callback": {"id": "w4", "data": f"confirm:wipe:{secrets.token_urlsafe(8)}:yes"},
         },
     )

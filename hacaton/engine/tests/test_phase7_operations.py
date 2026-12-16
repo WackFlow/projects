@@ -69,7 +69,7 @@ async def test_live_ready_migration_head_and_redis_outage(
     assert body["checks"]["redis"]["mode"] == "memory"
 
     head = migration_head()
-    assert head and head == "0015_integrations"
+    assert head and head == "0016_chat_ranks"
     async with factory() as session:
         await session.execute(
             text(

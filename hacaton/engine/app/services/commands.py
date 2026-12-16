@@ -16,9 +16,11 @@ from app.models.entities import (
     Chat,
     ChatSettings,
     Incident,
+    Organization,
     Strike,
     UserActivity,
 )
+from app.services import chat_staff
 from app.services.analysis_service import analyze_text
 from app.services.event_service import ensure_settings, load_chat
 from app.services.policy_service import bump_policy_version
@@ -53,6 +55,9 @@ HELP_TEXT = """Команды модерации (префиксы / ! .; раб
 Журнал и статистика: lastlog, setlog, dellog, testlog, status, statusmsg, me, stats/стата, topmsg.
 Сетка: gban, gunban, gmute, gunmute, gkick, gmsg, gpin.
 Служебные: ping, id, chat, help, check/проверка, mode, threshold, diag/диаг."""
+
+TELEGRAM_HELP = """
+Telegram: /staff, /rank <ID> helper|moderator|senior|remove, /dryrun on|off|status, /del ответом."""
 
 STOP_WORDS_HELP = "Использование: filter_stop_word add <слово> | del <слово> | list"
 
@@ -167,6 +172,15 @@ async def handle_command(
     chat = await load_chat(session, req.platform, req.chat.external_id)
     if chat is None:
         return _error("Чат не подключён к платформе.")
+    org = await session.get(Organization, chat.org_id)
+    if (
+        org is None
+        or org.status != "approved"
+        or org.is_demo
+        or org.deleted_at is not None
+        or chat.status != "active"
+    ):
+        return _error("Нужен активный чат одобренной организации.")
     settings = ensure_settings(chat)
     cmd = req.command.lower().strip().lstrip("/!.")
     aliases = {
@@ -208,15 +222,116 @@ async def handle_command(
         "откреп": "unpin",
     }
     cmd = aliases.get(cmd, cmd)
+    telegram = chat.platform == "telegram"
+    if cmd in {"staff", "rank", "dryrun", "del"} and not telegram:
+        return _error("Команда доступна только в Telegram.")
+    if cmd == "rank" and not req.actor.is_admin:
+        return _error("Недостаточно прав: ранги назначает администратор Telegram.")
+
+    delegated_rank = None
     if cmd not in PUBLIC_COMMANDS and not _is_admin(req, settings):
-        return _error("Недостаточно прав: нужны права администратора чата или список админов бота.")
+        if telegram:
+            delegated_rank = await chat_staff.get_rank(session, chat, req.actor.id)
+        if not chat_staff.allows(delegated_rank, cmd):
+            return _error("Недостаточно прав для этой команды.")
+
+    result = await _execute_command(session, req, cache, chat, settings, org, cmd, brand)
+    if result.ok and delegated_rank and cmd not in {"staff", "diag", "dryrun"}:
+        await audit(
+            session,
+            org_id=chat.org_id,
+            actor_user_id=None,
+            actor_type="bot",
+            action=f"chat.{cmd}",
+            details={
+                "chat_id": chat.id,
+                "actor_id": req.actor.id,
+                "rank": delegated_rank,
+                "user_id": next((a.user_id for a in result.actions if a.user_id), None),
+                "message_id": req.target.message_id,
+            },
+        )
+    return result
+
+
+async def _execute_command(
+    session: AsyncSession,
+    req: CommandRequest,
+    cache: Cache,
+    chat: Chat,
+    settings: ChatSettings,
+    org: Organization,
+    cmd: str,
+    brand: str,
+) -> CommandResult:
+    if cmd == "staff":
+        staff = await chat_staff.list_staff(session, chat)
+        lines = [f"{row['user_id']}: {row['rank']}" for row in staff[:100]]
+        if len(staff) > 100:
+            lines.append(f"Ещё: {len(staff) - 100}")
+        return CommandResult(text="Команда чата:\n" + ("\n".join(lines) or "Ранги не назначены."))
+    if cmd == "rank":
+        usage = "Использование: /rank <ID> helper|moderator|senior|remove"
+        if len(req.args) != 2:
+            return _error(usage)
+        user_id, value = req.args
+        rank = None if value.lower() == "remove" else value.lower()
+        try:
+            await chat_staff.set_rank(session, chat, user_id, rank)
+        except ValueError:
+            return _error(usage)
+        await audit(
+            session,
+            org_id=chat.org_id,
+            actor_user_id=None,
+            actor_type="bot",
+            action="chat.rank",
+            details={
+                "chat_id": chat.id,
+                "actor_id": req.actor.id,
+                "user_id": user_id,
+                "rank": rank,
+            },
+        )
+        return CommandResult(text=f"Ранг {user_id}: {rank or 'снят'}.")
+    if cmd == "dryrun":
+        mode = req.args[0].lower() if req.args else "status"
+        if len(req.args) > 1 or mode not in {"on", "off", "status"}:
+            return _error("Использование: /dryrun on|off|status")
+        if mode != "status" and chat.shadow_mode != (mode == "on"):
+            chat.shadow_mode = mode == "on"
+            await session.flush()
+            await _bump_policy(session, chat, settings)
+            await audit(
+                session,
+                org_id=chat.org_id,
+                actor_user_id=None,
+                actor_type="bot",
+                action="chat.dryrun",
+                details={
+                    "chat_id": chat.id,
+                    "actor_id": req.actor.id,
+                    "shadow_mode": chat.shadow_mode,
+                },
+            )
+        return CommandResult(
+            text=f"Dry-run: {'on' if chat.shadow_mode or org.shadow_mode else 'off'} "
+            f"(чат: {'on' if chat.shadow_mode else 'off'}, организация: {'on' if org.shadow_mode else 'off'})."
+        )
+    if cmd == "del":
+        if not req.target.message_id:
+            return _error("Использование: /del ответом на сообщение.")
+        return CommandResult(
+            actions=[Action(type="delete_message", message_id=req.target.message_id)]
+        )
 
     if cmd == "ping":
         return CommandResult(text=f"pong 🛡️ {brand}")
-    if cmd == "start":
-        return CommandResult(text=f"{brand}: защита чатов. {HELP_TEXT}")
-    if cmd == "help":
-        return CommandResult(text=HELP_TEXT)
+    if cmd in {"start", "help"}:
+        intro = f"{brand}: защита чатов. " if cmd == "start" else ""
+        return CommandResult(
+            text=intro + HELP_TEXT + (TELEGRAM_HELP if chat.platform == "telegram" else "")
+        )
     if cmd == "id":
         return CommandResult(
             text=f"chat_id: {chat.external_id}\nplatform: {chat.platform}\nваш id: {req.actor.id}"

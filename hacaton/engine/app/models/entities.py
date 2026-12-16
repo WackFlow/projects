@@ -250,6 +250,19 @@ class Chat(Base):
     )
 
 
+class ChatRank(Base):
+    __tablename__ = "chat_ranks"
+    __table_args__ = (
+        CheckConstraint("rank IN ('helper', 'moderator', 'senior')", name="ck_chat_ranks_rank"),
+    )
+
+    chat_id: Mapped[int] = mapped_column(
+        ForeignKey("chats.id", ondelete="CASCADE"), primary_key=True
+    )
+    platform_user_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    rank: Mapped[str] = mapped_column(String(20))
+
+
 class ChatSettings(Base):
     __tablename__ = "chat_settings"
 

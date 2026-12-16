@@ -306,10 +306,10 @@ Invoke-Section "7/8 Smoke API, operational scripts и Playwright E2E (real API/P
             throw "Smoke: /live вернул неожиданный ответ"
         }
         $ready = Invoke-RestMethod -Uri "http://127.0.0.1:$port/ready" -TimeoutSec 10
-        if (-not $ready.ready -or -not $ready.checks.database.ok -or -not $ready.checks.migrations.ok -or $ready.checks.migrations.current -ne "0015_integrations") {
+        if (-not $ready.ready -or -not $ready.checks.database.ok -or -not $ready.checks.migrations.ok -or $ready.checks.migrations.current -ne "0016_chat_ranks") {
             throw "Smoke: /ready не ready: $($ready | ConvertTo-Json -Compress -Depth 6)"
         }
-        Write-Host "  /live -> ok, /ready -> ready (PG + migrations 0015)" -ForegroundColor Green
+        Write-Host "  /live -> ok, /ready -> ready (PG + migrations 0016)" -ForegroundColor Green
 
         $phishRaw = & xh --ignore-stdin --print b --timeout 15 POST "http://127.0.0.1:$port/api/v1/check" "text=Срочно! Ваш аккаунт Госуслуг заблокирован, подтвердите на gosuslugi-pay.ru"
         if ($LASTEXITCODE -ne 0) {

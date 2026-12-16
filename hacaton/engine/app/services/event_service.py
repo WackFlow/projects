@@ -722,6 +722,28 @@ async def _process_event(
             },
         )
     if event.type == "callback":
+        org = await session.get(Organization, chat.org_id)
+        if (
+            event.callback
+            and event.callback.data.startswith(("review:", "confirm:"))
+            and (
+                shadow_mode
+                or not event.user
+                or not event.user.is_admin
+                or not org
+                or org.is_demo
+                or org.status != "approved"
+                or chat.status != "active"
+            )
+        ):
+            return EventResponse(
+                layer="L0",
+                actions=[
+                    Action(
+                        type="answer_callback", text="Эта кнопка не для вас или действие недоступно"
+                    )
+                ],
+            )
         return await _handle_callback(session, chat, event, brand, cache=cache)
     if event.type == "command":
         return EventResponse(
@@ -2348,8 +2370,18 @@ async def _handle_callback(
     except ValueError:
         return EventResponse(layer="L0")
     decision = parts[2]
-    incident = await session.get(Incident, incident_id)
-    if incident is None or incident.org_id != chat.org_id:
+    incident = await session.scalar(
+        select(Incident)
+        .where(
+            Incident.id == incident_id,
+            Incident.chat_id == chat.id,
+            Incident.org_id == chat.org_id,
+            Incident.status == "review",
+            Incident.dry_run.is_(False),
+        )
+        .with_for_update()
+    )
+    if incident is None:
         return EventResponse(
             layer="L0", actions=[Action(type="answer_callback", text="Инцидент не найден")]
         )

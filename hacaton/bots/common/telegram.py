@@ -753,6 +753,8 @@ class TelegramExecutor:
                     kwargs["reply_to_message_id"] = int(reply_id)
             if params.get("reply_markup") is not None:
                 kwargs["reply_markup"] = params["reply_markup"]
+            if params.get("allow_sending_without_reply"):
+                kwargs["allow_sending_without_reply"] = True
             outcome = await self._call_outcome(lambda kw=kwargs: self.bot.send_message(**kw))
             if not outcome.ok and failure is None:
                 failure = outcome
@@ -962,17 +964,12 @@ async def is_chat_admin(bot: Any, chat_id: Any, user_id: Any) -> bool:
         logger.info("Не удалось проверить админа чата %s: %s", chat_id, exc)
         return False
     status = str(getattr(member, "status", ""))
-    return (
-        status
-        in {
-            "administrator",
-            "creator",
-            "ChatMemberStatus.ADMINISTRATOR",
-            "ChatMemberStatus.CREATOR",
-        }
-        or status.endswith("ADMINISTRATOR")
-        or status.endswith("CREATOR")
-    )
+    return status in {
+        "administrator",
+        "creator",
+        "ChatMemberStatus.ADMINISTRATOR",
+        "ChatMemberStatus.CREATOR",
+    }
 
 
 async def diagnose_bot_rights(bot: Any, chat_id: Any) -> str:

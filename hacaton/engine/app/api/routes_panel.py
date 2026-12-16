@@ -82,7 +82,7 @@ from app.models.entities import (
 )
 from app.pipeline.base import as_dict
 from app.pipeline.links import UnsafeUrlError
-from app.services import analytics_service
+from app.services import analytics_service, chat_staff
 from app.services.action_outbox import outbox_summary
 from app.services.analysis_service import analyze_text
 from app.services.analytics_service import (
@@ -2103,6 +2103,73 @@ async def get_chat(
 ) -> dict[str, Any]:
     chat = await _owned_chat(session, ctx, chat_id)
     return _chat_dict(chat)
+
+
+async def _staff_chat(
+    chat_id: int,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> Chat:
+    if ctx.org is None or ctx.org.is_demo or ctx.role not in {"owner", "admin"}:
+        raise HTTPException(
+            status_code=403, detail="Требуется владелец или администратор организации"
+        )
+    chat = await session.scalar(
+        select(Chat).where(Chat.id == chat_id, Chat.org_id == ctx.org.id, Chat.status == "active")
+    )
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Активный чат не найден")
+    return chat
+
+
+@router.get("/chats/{chat_id}/staff")
+async def panel_chat_staff(
+    chat: Chat = Depends(_staff_chat), session: AsyncSession = Depends(get_db)
+) -> dict[str, list[dict[str, str]]]:
+    return {"items": await chat_staff.list_staff(session, chat)}
+
+
+class StaffRank(BaseModel):
+    rank: str = Field(pattern="^(helper|moderator|senior)$")
+
+
+async def _change_staff(
+    session: AsyncSession, ctx: AuthContext, chat: Chat, user_id: str, rank: str | None
+) -> dict[str, bool]:
+    try:
+        await chat_staff.set_rank(session, chat, user_id, rank)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await audit(
+        session,
+        org_id=chat.org_id,
+        actor_user_id=ctx.user.id,
+        action="chat.staff.remove" if rank is None else "chat.staff.set",
+        details={"chat_id": chat.id, "user_id": user_id, "rank": rank},
+    )
+    await session.commit()
+    return {"ok": True}
+
+
+@router.put("/chats/{chat_id}/staff/{user_id}")
+async def panel_set_staff(
+    user_id: str,
+    payload: StaffRank,
+    chat: Chat = Depends(_staff_chat),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, bool]:
+    return await _change_staff(session, ctx, chat, user_id, payload.rank)
+
+
+@router.delete("/chats/{chat_id}/staff/{user_id}")
+async def panel_remove_staff(
+    user_id: str,
+    chat: Chat = Depends(_staff_chat),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, bool]:
+    return await _change_staff(session, ctx, chat, user_id, None)
 
 
 class ChatPatch(BaseModel):
