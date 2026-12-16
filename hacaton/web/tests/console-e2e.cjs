@@ -511,13 +511,63 @@ async function publicDemo(page) {
   assert.equal(await page.locator("#trainer-title").count(), 0);
   await fits(page);
   await page.goBack();
+  const series = page.waitForResponse(/\/api\/panel\/analytics\/dashboard\?.*14d/);
   await page.getByRole("button", { name: "Попробовать демо", exact: true }).click();
   await page.waitForURL("**/app/overview");
   await page.getByRole("progressbar", { name: "Прогресс онбординга" }).waitFor();
+  const report = await (await series).json();
+  assert.equal(report.series.length, 14);
+  assert.ok(report.series.some((b) => b.messages > 0 && b.violations > 0));
+  for (const section of ["categories", "cascade", "health", "actions", "appeals"]) {
+    await page.getByTestId(`dashboard-${section}`).waitFor();
+  }
+  const chart = page.getByTestId("dashboard-chart");
+  await chart.press("ArrowLeft");
+  await page.getByTestId("dashboard-tooltip").waitFor();
+  await page.getByTestId("dashboard-window-24h").click();
+  await page.locator('[data-testid="dashboard-chart"][max="23"]').waitFor();
+  const filtered = page.waitForResponse(/\/analytics\/dashboard\?.*chat_id=/);
+  await page.getByTestId("dashboard-chat").selectOption({ index: 1 });
+  assert.equal((await (await filtered).json()).chats.length, 1);
   await fits(page);
   await page.goto(new URL("/app/chats", page.url()).href);
-  await page.getByText(/Демо-организация: просмотр/).waitFor();
+  await page.getByText(/остаются в песочнице/).waitFor();
+  const shadow = page.locator("#chat-shadow");
+  const before = await shadow.isChecked();
+  const changed = page.waitForResponse((r) => r.request().method() === "PATCH" && /\/chats\/\d+$/.test(r.url()));
+  await shadow.click();
+  assert.equal((await (await changed).json()).shadow_mode, !before);
+  await page.reload();
+  assert.equal(await shadow.isChecked(), !before);
+  const row = page.locator('[data-staff-id="724680"]');
+  await page.locator("#staff-user-id").fill("724680");
+  await page.locator("#staff-add").click();
+  await row.locator('[data-rank="helper"]').waitFor();
+  for (const rank of ["senior", "moderator"]) {
+    await row.locator("select").selectOption(rank);
+    await row.locator('[data-action="save"]').click();
+    await row.locator(`[data-rank="${rank}"]`).waitFor();
+  }
+  await row.locator('[data-action="remove"]').click();
+  await row.locator('[data-action="confirm"]').click();
+  await row.waitFor({ state: "detached" });
   await fits(page);
+  await page.goto(new URL("/app/incidents", page.url()).href);
+  await page.getByTestId("incident-dry-run").first().waitFor();
+  for (const action of ["accept", "reject"]) {
+    const card = page.getByTestId("appeal-card").first();
+    await card.getByTestId("appeal-sla").waitFor();
+    await card.getByTestId("appeal-trace").locator("summary").click();
+    assert.match(await card.innerText(), /L2/);
+    const id = await card.getAttribute("data-appeal-id");
+    const result = page.waitForResponse((r) => r.url().endsWith(`/appeals/${id}`) && r.request().method() === "PATCH");
+    await card.getByTestId(`appeal-${action}`).click();
+    assert.equal((await (await result).json()).label, action === "accept" ? "false_positive" : "true_positive");
+    await page.getByTestId("appeal-toast").waitFor();
+    await page.locator(`[data-appeal-id="${id}"]`).waitFor({ state: "detached" });
+  }
+  await fits(page);
+  console.log("PASS Demo: 14d series, 24h filter, ranks, shadow reload, appeal FP/reject");
 }
 
 async function codeLogin(page, engineBase) {
@@ -545,8 +595,7 @@ async function codeLogin(page, engineBase) {
   await fits(page);
 }
 
-// The SPA has no controls for these two mutations. Use its normal same-origin
-// cookie + CSRF contract and verify the persisted state independently.
+// Complement the Demo UI tests with direct cookie + CSRF persistence checks.
 async function panelMutation(page, endpoint, method, body) {
   return page.evaluate(async ({ endpoint, method, body }) => {
     const csrf = document.cookie.split("; ").find((entry) => entry.startsWith("ec_csrf="));
@@ -596,12 +645,13 @@ async function exerciseRules(page, webUrl) {
     assert.equal(await text.inputValue(), "QA saved rules");
   }
   await page.goto(`${webUrl}/app/incidents`);
-  const card = page.locator(".incident-card").first();
+  const incidents = page.locator('.incident-card:not([data-appeal-id])');
+  const card = incidents.first();
   const id = (await card.innerText()).match(/#(\d+) ·/)[1];
   const appeal = await panelMutation(page, `incidents/${id}/appeal`, "POST", { reason: "QA review" });
   assert.ok(appeal.id && appeal.sla_due_at);
   await page.reload();
-  await card.getByText("status: appealed").waitFor();
+  await incidents.filter({ hasText: `#${id} ·` }).getByText("status: appealed").waitFor();
 }
 
 async function flowConsole(browser, webUrl) {

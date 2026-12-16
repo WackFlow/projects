@@ -315,6 +315,7 @@ def _llm_response_kwargs(outcome: AnalysisOutcome) -> dict[str, Any]:
 
 def _stat_kwargs(outcome: AnalysisOutcome) -> dict[str, Any]:
     return {
+        "layer": outcome.layer,
         "llm_calls": 1 if outcome.llm_called else 0,
         "llm_cached_calls": 1 if outcome.llm_cached else 0,
         "llm_skipped_calls": 1 if outcome.llm_skipped else 0,

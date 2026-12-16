@@ -88,6 +88,37 @@ async def audit(
     )
 
 
+def record_hour(
+    stat: ChatDailyStat,
+    hour: int,
+    *,
+    messages: int,
+    incidents: int,
+    tokens_saved: int,
+    l0: int,
+    cache: int,
+    l2: int,
+    categories: dict[str, int],
+) -> None:
+    """Sparse UTC counters. Replace nested objects so SQLAlchemy detects every change."""
+    hours = dict((stat.counters or {}).get("_hours", {}))
+    bucket = dict(hours.get(str(hour), {}))
+    for key, value in {
+        "messages": messages,
+        "violations": incidents,
+        "tokens_saved": tokens_saved,
+        "l0": l0,
+        "l1": max(0, messages - l0 - cache - l2),
+        "cache": cache,
+        "l2": l2,
+        **categories,
+    }.items():
+        if value:
+            bucket[key] = bucket.get(key, 0) + value
+    hours[str(hour)] = bucket
+    stat.counters = {**(stat.counters or {}), "_hours": hours}
+
+
 async def bump_daily_stat(
     session: AsyncSession,
     *,
@@ -106,8 +137,10 @@ async def bump_daily_stat(
     llm_cost_micros: int = 0,
     llm_deflected_calls: int = 0,
     clusters: int = 0,
+    layer: str = "L0",
 ) -> ChatDailyStat:
-    day = today_str()
+    now = datetime.now(UTC)
+    day = now.date().isoformat()
     stmt = select(ChatDailyStat).where(
         ChatDailyStat.chat_id == chat.id,
         ChatDailyStat.day == day,
@@ -152,6 +185,17 @@ async def bump_daily_stat(
         cats = dict(stat.categories or {})
         cats[category] = int(cats.get(category, 0)) + 1
         stat.categories = cats
+    record_hour(
+        stat,
+        now.hour,
+        messages=messages,
+        incidents=incidents,
+        tokens_saved=tokens_saved,
+        l0=messages if layer == "L0" and not (llm_calls or llm_cached_calls) else 0,
+        cache=llm_cached_calls,
+        l2=llm_calls,
+        categories={category: 1} if category else {},
+    )
     return stat
 
 

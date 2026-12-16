@@ -703,7 +703,17 @@ class ChatDailyStat(Base):
     llm_cost_micros: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     llm_deflected_calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     clusters_total: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
-    categories: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)
+    # Keep private hourly counters out of category totals and legacy API responses.
+    counters: Mapped[dict[str, Any]] = mapped_column("categories", JSON, default=dict)
+
+    @property
+    def categories(self) -> dict[str, int]:
+        return {k: v for k, v in (self.counters or {}).items() if not k.startswith("_")}
+
+    @categories.setter
+    def categories(self, values: dict[str, int]) -> None:
+        private = {k: v for k, v in (self.counters or {}).items() if k.startswith("_")}
+        self.counters = {**values, **private}
 
 
 class LlmUsageDaily(Base):

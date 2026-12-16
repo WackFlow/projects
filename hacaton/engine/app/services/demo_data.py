@@ -24,7 +24,7 @@ from app.models.entities import (
 from app.pipeline.base import CATEGORY_LABELS, Category, Finding, as_dict, score_to_severity
 from app.services.policy_service import policy_snapshot
 from app.services.simhash import simhash64
-from app.services.stats import protect_sensitive_text
+from app.services.stats import protect_sensitive_text, record_hour
 
 
 class Room(NamedTuple):
@@ -264,7 +264,12 @@ def _incident(chat: Chat, case: Case, index: int, at: datetime, expiry: datetime
         "suppressed_actions": actions if chat.shadow_mode else [],
     }
     trace = {
-        "L0": {"normalized_empty": False, "normal": True, "rate": 1 + index % 4},
+        "L0": {
+            "normalized_empty": False,
+            "normal": True,
+            "rate": 1 + index % 4,
+            "simhash_matched": case.rule == "repeat",
+        },
         "L1": {
             "findings": [finding],
             "score": case.score,
@@ -314,7 +319,7 @@ def _incident(chat: Chat, case: Case, index: int, at: datetime, expiry: datetime
         action_taken="" if chat.shadow_mode else case.action,
         actions=[] if chat.shadow_mode else actions,
         status="review" if verdict == "review" else "auto",
-        source="message",
+        source="raid" if case.rule == "repeat" and case.room == 1 else "message",
         simhash=fingerprint,
         cluster_id=cluster,
         created_at=at,
@@ -444,20 +449,45 @@ async def provision_demo(session: AsyncSession, org: Organization) -> None:
             rows = daily[chat.id, date]
             volume = room.volume * (72 + (day * 19 + room.volume) % 53) // 100
             cached = sum(row.verdict == "review" for row in rows)
-            session.add(
-                ChatDailyStat(
-                    chat_id=chat.id,
-                    org_id=org.id,
-                    day=date,
-                    messages_total=volume,
-                    incidents_total=len(rows),
-                    categories=dict(Counter(row.category for row in rows)),
-                    llm_cached_calls=cached,
-                    llm_skipped_calls=volume - cached,
-                    tokens_saved=volume * 64,
-                    clusters_total=len({row.cluster_id for row in rows}),
-                )
+            stat = ChatDailyStat(
+                chat_id=chat.id,
+                org_id=org.id,
+                day=date,
+                messages_total=volume,
+                incidents_total=len(rows),
+                categories=dict(Counter(row.category for row in rows)),
+                llm_cached_calls=cached,
+                llm_calls=0,
+                tokens_saved=0,
+                clusters_total=len({row.cluster_id for row in rows}),
             )
+            hours = range(24 if day else now.hour + 1)
+            weights = [3 + (h * 7 + day) % 5 + (8 if 8 <= h <= 21 else 0) for h in hours]
+            remaining = volume - len(rows)
+            weight = sum(weights)
+            for h, share in enumerate(weights):
+                batch = [row for row in rows if row.created_at.hour == h]
+                clean = remaining * share // weight
+                remaining -= clean
+                weight -= share
+                calls = clean // 16
+                messages = clean + len(batch)
+                saved = (messages - calls) * 64
+                stat.tokens_saved += saved
+                stat.llm_calls += calls
+                record_hour(
+                    stat,
+                    h,
+                    messages=messages,
+                    incidents=len(batch),
+                    tokens_saved=saved,
+                    l0=clean // 3,
+                    cache=sum(row.verdict == "review" for row in batch),
+                    l2=calls,
+                    categories=Counter(row.category for row in batch if row.category),
+                )
+            stat.llm_skipped_calls = volume - cached - stat.llm_calls
+            session.add(stat)
             if day % 3 == 1:
                 session.add(
                     AudienceEvent(

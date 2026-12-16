@@ -4,6 +4,7 @@ import { ALL_CATEGORIES, ApiError, api, categoryLabel, clearToken } from "../../
 import { formatDateTime, prettyJson } from "../../format";
 import type { ExecutionItem, IncidentItem } from "../../panel-types";
 import { VerdictBadge } from "../VerdictBadge";
+import { AppealQueue, DryRunBadge } from "./AppealQueue";
 
 interface ExecutionsState {
   loading: boolean;
@@ -16,6 +17,7 @@ const STATUS_OPTIONS: [string, string][] = [
   ["", "Все статусы"],
   ["open", "open — открыт"],
   ["review", "review — на проверке"],
+  ["appealed", "appealed — обжалован"],
   ["approved", "approved — подтверждён"],
   ["rejected", "rejected — отклонён"],
   ["auto", "auto — автоматически"],
@@ -62,7 +64,9 @@ export function IncidentsTab() {
   const [statusFilter, setStatusFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [limit, setLimit] = useState(50);
-  const [items, setItems] = useState<IncidentItem[]>([]);
+  type Incident = IncidentItem & { dry_run?: boolean };
+  const [items, setItems] = useState<Incident[]>([]);
+  const [revision, setRevision] = useState(0);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -72,33 +76,41 @@ export function IncidentsTab() {
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [executions, setExecutions] = useState<Record<number, ExecutionsState>>({});
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const params = new URLSearchParams();
-      params.set("limit", String(limit));
-      if (statusFilter) params.set("status", statusFilter);
-      if (categoryFilter) params.set("category", categoryFilter);
-      const data = await api<{ items: IncidentItem[]; total: number }>(
-        `/api/panel/incidents?${params.toString()}`,
-      );
-      setItems(data.items);
-      setTotal(data.total);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        clearToken();
-        navigate("/login", { replace: true });
-        return;
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError("");
+      try {
+        const params = new URLSearchParams();
+        params.set("limit", String(limit));
+        if (statusFilter) params.set("status", statusFilter);
+        if (categoryFilter) params.set("category", categoryFilter);
+        const data = await api<{ items: Incident[]; total: number }>(
+          `/api/panel/incidents?${params.toString()}`,
+          { signal, cache: revision ? "no-store" : "default" },
+        );
+        if (signal?.aborted) return;
+        setItems(data.items);
+        setTotal(data.total);
+      } catch (err) {
+        if (signal?.aborted) return;
+        if (err instanceof ApiError && err.status === 401) {
+          clearToken();
+          navigate("/login", { replace: true });
+          return;
+        }
+        setError(err instanceof Error ? err.message : "Не удалось загрузить инциденты");
+      } finally {
+        if (!signal?.aborted) setLoading(false);
       }
-      setError(err instanceof Error ? err.message : "Не удалось загрузить инциденты");
-    } finally {
-      setLoading(false);
-    }
-  }, [limit, statusFilter, categoryFilter, navigate]);
+    },
+    [limit, statusFilter, categoryFilter, navigate, revision],
+  );
 
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
 
   const loadExecutions = useCallback(
@@ -220,11 +232,16 @@ export function IncidentsTab() {
             действий ботом.
           </p>
         </div>
-        <button type="button" className="btn btn-ghost btn-small" onClick={() => void load()}>
+        <button
+          type="button"
+          className="btn btn-ghost btn-small"
+          onClick={() => setRevision((v) => v + 1)}
+        >
           Обновить
         </button>
       </div>
 
+      <AppealQueue revision={revision} onResolved={() => setRevision((v) => v + 1)} />
       <div className="tab-toolbar">
         <select
           className="inline-select"
@@ -299,6 +316,7 @@ export function IncidentsTab() {
             <div className="incident-top">
               <div className="tag-row">
                 <VerdictBadge verdict={incident.verdict} />
+                {incident.dry_run && <DryRunBadge />}
                 <span className={statusBadgeClass(incident.status)}>status: {incident.status}</span>
                 <span className="badge">{incident.category || "без категории"}</span>
                 <span className="badge">score {incident.score}</span>

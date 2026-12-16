@@ -4,6 +4,7 @@ import { ApiError, api, clearToken } from "../../api";
 import { formatDateTime, formatNumber, formatUsd } from "../../format";
 import type { IncidentItem, MeData, StatsData } from "../../panel-types";
 import { VerdictBadge } from "../VerdictBadge";
+import { ModerationDashboard } from "./ModerationDashboard";
 import { OutboxPanel } from "./OutboxPanel";
 import { StatsTab } from "./StatsTab";
 import { UsageAndOnboardingPanels } from "./UsagePanel";
@@ -67,6 +68,8 @@ export function OverviewTab({ me }: OverviewTabProps) {
         </div>
       </div>
 
+      {me.org && <ModerationDashboard key={me.org.id} />}
+
       {error && (
         <div className="banner banner-danger">
           {error}{" "}
@@ -84,6 +87,7 @@ export function OverviewTab({ me }: OverviewTabProps) {
 
       {stats && (
         <>
+          <h2>Сводка организации за 7 дней</h2>
           <div className="cards">
             <div className="metric-card">
               <div className="metric-value">{formatNumber(stats.messages_total)}</div>

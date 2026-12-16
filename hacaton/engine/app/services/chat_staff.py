@@ -21,7 +21,7 @@ def allows(rank: str | None, command: str) -> bool:
     return command in _COMMANDS.get(rank or "", frozenset())
 
 
-def _active_chat(chat: Chat):
+def _active_chat(chat: Chat, *, sandbox: bool = False):
     return (
         select(Chat.id)
         .join(Organization, Organization.id == Chat.org_id)
@@ -29,17 +29,19 @@ def _active_chat(chat: Chat):
             Chat.id == chat.id,
             Chat.org_id == chat.org_id,
             Chat.status == "active",
-            Organization.status == "approved",
+            Organization.status == ("demo" if sandbox else "approved"),
             Organization.deleted_at.is_(None),
-            Organization.is_demo.is_(False),
+            Organization.is_demo.is_(sandbox),
         )
     )
 
 
-async def list_staff(db: AsyncSession, chat: Chat) -> list[dict[str, str]]:
+async def list_staff(
+    db: AsyncSession, chat: Chat, *, sandbox: bool = False
+) -> list[dict[str, str]]:
     rows = await db.execute(
         select(ChatRank.platform_user_id, ChatRank.rank)
-        .where(ChatRank.chat_id.in_(_active_chat(chat)))
+        .where(ChatRank.chat_id.in_(_active_chat(chat, sandbox=sandbox)))
         .order_by(ChatRank.platform_user_id)
     )
     return [{"user_id": user_id, "rank": rank} for user_id, rank in rows]
@@ -53,12 +55,14 @@ async def get_rank(db: AsyncSession, chat: Chat, user_id: str) -> str | None:
     )
 
 
-async def set_rank(db: AsyncSession, chat: Chat, user_id: str, rank: str | None) -> None:
+async def set_rank(
+    db: AsyncSession, chat: Chat, user_id: str, rank: str | None, *, sandbox: bool = False
+) -> None:
     if not re.fullmatch(r"[1-9][0-9]{0,19}", user_id):
         raise ValueError("Некорректный ID пользователя")
     if rank is not None and rank not in _COMMANDS:
         raise ValueError("Неизвестный ранг")
-    if await db.scalar(_active_chat(chat).with_for_update(read=True)) is None:
+    if await db.scalar(_active_chat(chat, sandbox=sandbox).with_for_update(read=True)) is None:
         raise ValueError("Чат недоступен")
     if rank is None:
         await db.execute(

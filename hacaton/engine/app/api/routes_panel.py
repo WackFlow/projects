@@ -8,7 +8,7 @@ import io
 import json
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -82,7 +82,7 @@ from app.models.entities import (
 )
 from app.pipeline.base import as_dict
 from app.pipeline.links import UnsafeUrlError
-from app.services import analytics_service, chat_staff
+from app.services import analytics_service, chat_staff, dashboard
 from app.services.action_outbox import outbox_summary
 from app.services.analysis_service import analyze_text
 from app.services.analytics_service import (
@@ -2105,12 +2105,24 @@ async def get_chat(
     return _chat_dict(chat)
 
 
+def _sandbox_chat(ctx: AuthContext, chat: Chat) -> bool:
+    return bool(
+        ctx.org
+        and ctx.org.is_demo
+        and ctx.org.status == "demo"
+        and ctx.org.owner_user_id == ctx.user.id
+        and ctx.role == "owner"
+        and chat.org_id == ctx.org.id
+        and chat.external_id.startswith(f"demo-{ctx.org.id}-")
+    )
+
+
 async def _staff_chat(
     chat_id: int,
     ctx: AuthContext = Depends(require_org),
     session: AsyncSession = Depends(get_db),
 ) -> Chat:
-    if ctx.org is None or ctx.org.is_demo or ctx.role not in {"owner", "admin"}:
+    if ctx.org is None or ctx.role not in {"owner", "admin"}:
         raise HTTPException(
             status_code=403, detail="Требуется владелец или администратор организации"
         )
@@ -2119,14 +2131,18 @@ async def _staff_chat(
     )
     if chat is None:
         raise HTTPException(status_code=404, detail="Активный чат не найден")
+    if ctx.org.is_demo and not _sandbox_chat(ctx, chat):
+        raise HTTPException(status_code=403, detail="Недоступно вне песочницы")
     return chat
 
 
 @router.get("/chats/{chat_id}/staff")
 async def panel_chat_staff(
-    chat: Chat = Depends(_staff_chat), session: AsyncSession = Depends(get_db)
+    chat: Chat = Depends(_staff_chat),
+    session: AsyncSession = Depends(get_db),
+    ctx: AuthContext = Depends(require_org),
 ) -> dict[str, list[dict[str, str]]]:
-    return {"items": await chat_staff.list_staff(session, chat)}
+    return {"items": await chat_staff.list_staff(session, chat, sandbox=_sandbox_chat(ctx, chat))}
 
 
 class StaffRank(BaseModel):
@@ -2137,7 +2153,7 @@ async def _change_staff(
     session: AsyncSession, ctx: AuthContext, chat: Chat, user_id: str, rank: str | None
 ) -> dict[str, bool]:
     try:
-        await chat_staff.set_rank(session, chat, user_id, rank)
+        await chat_staff.set_rank(session, chat, user_id, rank, sandbox=_sandbox_chat(ctx, chat))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     await audit(
@@ -2191,7 +2207,15 @@ async def patch_chat(
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     chat = await _owned_chat(session, ctx, chat_id)
-    if ctx.org is not None and ctx.org.is_demo:
+    if (
+        ctx.org is not None
+        and ctx.org.is_demo
+        and not (
+            _sandbox_chat(ctx, chat)
+            and payload.model_fields_set == {"shadow_mode"}
+            and payload.shadow_mode is not None
+        )
+    ):
         raise HTTPException(status_code=403, detail="Демо-организация не может изменять чаты")
     st = ensure_settings(chat)
     if payload.title is not None:
@@ -3166,6 +3190,20 @@ async def patch_incident(
     }
 
 
+@router.get("/analytics/dashboard")
+async def analytics_dashboard(
+    window: Literal["24h", "7d", "14d", "30d"] = "7d",
+    chat_id: int | None = Query(default=None, ge=1, le=2_147_483_647),
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert ctx.org is not None
+    result = await dashboard.build_dashboard(session, ctx.org.id, window, chat_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Чат не найден")
+    return result
+
+
 @router.get("/stats")
 async def panel_stats(
     days: int = Query(default=7, ge=1, le=90),
@@ -4086,24 +4124,42 @@ async def incident_feedback(
 
 @router.get("/appeals")
 async def list_appeals(
+    kind: str | None = Query(default=None, pattern="^(appeal|feedback)$"),
+    status: str | None = Query(default=None, pattern="^(open|resolved|rejected)$"),
+    overdue: bool = False,
+    limit: int = Query(default=200, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx: AuthContext = Depends(require_org),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert ctx.org is not None
-    rows = list(
-        (
-            await session.execute(
-                select(IncidentAppeal)
-                .where(IncidentAppeal.org_id == ctx.org.id)
-                .order_by(IncidentAppeal.id.desc())
-                .limit(200)
-            )
-        )
-        .scalars()
-        .all()
-    )
     now = datetime.now(UTC)
+    filters = [IncidentAppeal.org_id == ctx.org.id]
+    if kind:
+        filters.append(IncidentAppeal.kind == kind)
+    if status:
+        filters.append(IncidentAppeal.status == status)
+    if overdue:
+        filters.extend([IncidentAppeal.status == "open", IncidentAppeal.sla_due_at <= now])
+    total = await session.scalar(select(func.count()).select_from(IncidentAppeal).where(*filters))
+    # Retention can remove the incident independently. Keep the appeal history visible.
+    stmt = (
+        select(IncidentAppeal, Incident)
+        .outerjoin(
+            Incident,
+            (Incident.id == IncidentAppeal.incident_id)
+            & (Incident.org_id == IncidentAppeal.org_id),
+        )
+        .where(*filters)
+    )
+    if status == "open" or overdue:
+        stmt = stmt.order_by(IncidentAppeal.sla_due_at.asc().nulls_last())
+    rows = await session.execute(
+        stmt.order_by(IncidentAppeal.id.desc()).offset(offset).limit(limit)
+    )
     return {
+        "total": total,
+        "can_resolve": ctx.role != "viewer" or user_is_superadmin(ctx.user),
         "items": [
             {
                 "id": row.id,
@@ -4118,9 +4174,24 @@ async def list_appeals(
                     row.status == "open" and row.sla_due_at is not None and row.sla_due_at <= now
                 ),
                 "created_at": row.created_at.isoformat(),
+                "incident": {
+                    "id": incident.id,
+                    "status": incident.status,
+                    "chat_id": incident.external_chat_id,
+                    "platform": incident.platform,
+                    "user_id": incident.platform_user_id,
+                    "username": incident.username,
+                    "text": reveal_sensitive_text(incident.text),
+                    "category": incident.category,
+                    "verdict": incident.verdict,
+                    "dry_run": incident.dry_run,
+                    "trace": incident.trace,
+                }
+                if incident is not None
+                else None,
             }
-            for row in rows
-        ]
+            for row, incident in rows.tuples()
+        ],
     }
 
 
@@ -4128,35 +4199,56 @@ async def list_appeals(
 async def update_appeal(
     appeal_id: int,
     payload: AppealUpdate,
-    ctx: AuthContext = Depends(require_org),
+    ctx: AuthContext = Depends(require_editor),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert ctx.org is not None
-    row = await session.get(IncidentAppeal, appeal_id)
-    if row is None or row.org_id != ctx.org.id:
+    row = await session.scalar(
+        select(IncidentAppeal)
+        .where(IncidentAppeal.id == appeal_id, IncidentAppeal.org_id == ctx.org.id)
+        .with_for_update()
+    )
+    if row is None:
         raise HTTPException(status_code=404, detail="Обращение не найдено")
+    incident = None
+    if row.kind == "appeal":
+        if row.status != "open" and payload.status != "open":
+            raise HTTPException(status_code=409, detail="Апелляция уже рассмотрена")
+        incident = await session.scalar(
+            select(Incident)
+            .where(Incident.id == row.incident_id, Incident.org_id == ctx.org.id)
+            .with_for_update()
+        )
+        if incident is None:
+            raise HTTPException(status_code=404, detail="Инцидент не найден")
+        incident.status, row.label = {
+            "resolved": ("approved", "false_positive"),
+            "rejected": ("rejected", "true_positive"),
+            "open": ("appealed", None),
+        }[payload.status]
     row.status = payload.status
     resolved_at = datetime.now(UTC) if payload.status in {"resolved", "rejected"} else None
     row.resolved_at = resolved_at
-    if row.kind == "appeal":
-        incident = await session.get(Incident, row.incident_id)
-        if incident is not None and incident.org_id == ctx.org.id:
-            if payload.status == "resolved":
-                incident.status = "approved"
-            elif payload.status == "rejected":
-                incident.status = "rejected"
     await session.flush()
     await audit(
         session,
         org_id=ctx.org.id,
         actor_user_id=ctx.user.id,
         action="appeal.update",
-        details={"appeal_id": row.id, "status": row.status},
+        details={
+            "appeal_id": row.id,
+            "incident_id": row.incident_id,
+            "status": row.status,
+            "label": row.label,
+        },
     )
     await session.commit()
     return {
         "id": row.id,
         "status": row.status,
+        "incident_id": row.incident_id,
+        "incident_status": incident.status if incident is not None else None,
+        "label": row.label,
         "resolved_at": resolved_at.isoformat() if resolved_at else None,
     }
 
@@ -5437,9 +5529,11 @@ async def superadmin_overview(
         normalized = normalize_ticket_status(str(raw_status)) or str(raw_status)
         tickets_by_status[normalized] = tickets_by_status.get(normalized, 0) + int(count)
         tickets_total += int(count)
-    incidents_total = int(
-        (await session.execute(select(func.count()).select_from(Incident))).scalar_one()
+    operational_orgs = select(Organization.id).where(Organization.is_demo.is_(False))
+    incident_count = (
+        select(func.count()).select_from(Incident).where(Incident.org_id.in_(operational_orgs))
     )
+    incidents_total = int((await session.execute(incident_count)).scalar_one())
     since_day = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%d")
     since_dt = datetime.now(UTC) - timedelta(days=7)
     stats_7d = (
@@ -5450,20 +5544,16 @@ async def superadmin_overview(
                 func.coalesce(func.sum(ChatDailyStat.llm_calls), 0),
                 func.coalesce(func.sum(ChatDailyStat.llm_cost_micros), 0),
                 func.coalesce(func.sum(ChatDailyStat.tokens_saved), 0),
-            ).where(ChatDailyStat.day >= since_day)
+            ).where(ChatDailyStat.day >= since_day, ChatDailyStat.org_id.in_(operational_orgs))
         )
     ).one()
     incidents_7d = int(
-        (
-            await session.execute(
-                select(func.count()).select_from(Incident).where(Incident.created_at >= since_dt)
-            )
-        ).scalar_one()
+        (await session.execute(incident_count.where(Incident.created_at >= since_dt))).scalar_one()
     )
     audience_rows = (
         await session.execute(
             select(AudienceEvent.event_type, func.count())
-            .where(AudienceEvent.joined_at >= since_dt)
+            .where(AudienceEvent.joined_at >= since_dt, AudienceEvent.org_id.in_(operational_orgs))
             .group_by(AudienceEvent.event_type)
         )
     ).all()

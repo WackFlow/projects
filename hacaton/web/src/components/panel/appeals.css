@@ -1,0 +1,41 @@
+.appeal-queue {
+  margin-bottom: 24px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--color-line);
+  overflow-wrap: anywhere;
+}
+.appeal-bar,
+.appeal-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.appeal-bar {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.appeal-queue summary {
+  cursor: pointer;
+  padding: 12px 0;
+  font-size: var(--text-sm);
+}
+.appeal-queue pre,
+.appeal-queue p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.appeal-queue .toast {
+  max-width: calc(100vw - 40px);
+}
+.appeal-actions .btn {
+  white-space: normal;
+  height: auto;
+  min-height: 44px;
+}
+@media (max-width: 600px) {
+  .appeal-actions .btn,
+  .appeal-queue select {
+    width: 100%;
+  }
+}

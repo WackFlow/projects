@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   ApiError,
   clearToken,
@@ -165,7 +165,7 @@ export function Analytics() {
           <h1>Внешняя аналитика (BYOK)</h1>
           <p>
             TGStat API, статистика VK-сообщества, ручной импорт CSV/JSON и корреляция всплесков
-            вступлений с анти-рейдом.
+            вступлений с анти-рейдом. <Link to="/app/overview">Аналитика модерации</Link>
           </p>
         </div>
         <div className="inline-actions" style={{ marginTop: 0 }}>

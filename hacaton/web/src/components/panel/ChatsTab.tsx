@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ALL_CATEGORIES, ApiError, api, categoryLabel, clearToken } from "../../api";
-import type { MeData, PanelChat } from "../../panel-types";
+import { useConsole } from "../../layouts/ConsoleLayout";
+import type { MeData, OrganizationItem, PanelChat } from "../../panel-types";
+import { ChatStaff } from "./ChatStaff";
+import "./ChatControls.css";
 import { TelegramLinkModal } from "../TelegramLinkModal";
 import { VkConnectPanel } from "./VkConnectPanel";
 
 interface ChatsTabProps {
   me: MeData;
 }
+
+type Chat = PanelChat & { shadow_mode: boolean };
 
 interface ChatForm {
   title: string;
@@ -63,8 +68,28 @@ function parseStopWords(raw: string): string[] {
 }
 
 export function ChatsTab({ me }: ChatsTabProps) {
+  const { organizations, activeOrgId } = useConsole();
+  const org = organizations.find((item) => item.id === activeOrgId && item.id === me.org?.id);
+  if (!org) return <div className="banner">Нет активной организации</div>;
+  return <OrganizationChats key={org.id} me={me} org={org} />;
+}
+
+function OrganizationChats({
+  me,
+  org,
+}: ChatsTabProps & { org: OrganizationItem & { shadow_mode?: boolean } }) {
   const navigate = useNavigate();
-  const [chats, setChats] = useState<PanelChat[]>([]);
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [shadowChanges, setShadowChanges] = useState<Record<number, boolean>>({});
+  const [shadowSaving, setShadowSaving] = useState(false);
+  const [staffSaving, setStaffSaving] = useState(false);
+  const [shadowError, setShadowError] = useState("");
+  const [toast, setToast] = useState("");
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(""), 3500);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [form, setForm] = useState<ChatForm | null>(null);
   const [loading, setLoading] = useState(true);
@@ -91,8 +116,10 @@ export function ChatsTab({ me }: ChatsTabProps) {
     setLoading(true);
     setError("");
     try {
-      const data = await api<{ items: PanelChat[] }>("/api/panel/chats");
+      const data = await api<{ items: Chat[] }>("/api/panel/chats");
       setChats(data.items);
+      setShadowChanges({});
+      setSaveSuccess("");
       setSelectedId((current) => {
         if (current !== null && data.items.some((chat) => chat.id === current)) return current;
         return data.items[0]?.id ?? null;
@@ -109,18 +136,49 @@ export function ChatsTab({ me }: ChatsTabProps) {
     void loadChats();
   }, [loadChats]);
 
+  const selectedChat = chats.find((item) => item.id === selectedId) ?? null;
+  const shadow = (chat: Chat) => shadowChanges[chat.id] ?? chat.shadow_mode;
+  const canManage =
+    (org.role === "owner" || org.role === "admin") &&
+    (org.status === "approved" || (org.is_demo && org.status === "demo")) &&
+    selectedChat?.status === "active";
+  const canEdit = canManage && !org.is_demo;
+  const busy = loading || saveLoading || shadowSaving || staffSaving;
+
   useEffect(() => {
-    const chat = chats.find((item) => item.id === selectedId);
+    const chat = selectedChat;
+    setShadowError("");
     if (chat) {
       setForm(formFromChat(chat));
       setSaveError("");
-      setSaveSuccess("");
     } else {
       setForm(null);
     }
-  }, [chats, selectedId]);
+  }, [selectedChat]);
 
-  const selectedChat = chats.find((item) => item.id === selectedId) ?? null;
+  async function toggleShadow() {
+    if (!selectedChat || !canManage || busy) return;
+    setShadowSaving(true);
+    setShadowError("");
+    try {
+      const updated = await api<Chat>(`/api/panel/chats/${selectedChat.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ shadow_mode: !shadow(selectedChat) }),
+      });
+      setShadowChanges((prev) => ({ ...prev, [updated.id]: updated.shadow_mode }));
+      setToast(
+        updated.shadow_mode
+          ? "Теневой режим чата включён"
+          : org.shadow_mode
+            ? "Настройка чата отключена. Действует режим организации"
+            : "Теневой режим чата выключен",
+      );
+    } catch (err) {
+      setShadowError(handleApiError(err, "Не удалось изменить теневой режим. Повторите попытку."));
+    } finally {
+      setShadowSaving(false);
+    }
+  }
 
   function toggleCategory(category: string) {
     if (!form) return;
@@ -134,7 +192,7 @@ export function ChatsTab({ me }: ChatsTabProps) {
   }
 
   async function saveChat() {
-    if (!selectedId || !form) return;
+    if (!selectedId || !form || !canEdit || busy) return;
     setSaveError("");
     setSaveSuccess("");
     const review = Number(form.reviewThreshold);
@@ -164,7 +222,7 @@ export function ChatsTab({ me }: ChatsTabProps) {
     }
     setSaveLoading(true);
     try {
-      const updated = await api<PanelChat>(`/api/panel/chats/${selectedId}`, {
+      const updated = await api<Chat>(`/api/panel/chats/${selectedId}`, {
         method: "PATCH",
         body: JSON.stringify({
           title: form.title,
@@ -184,7 +242,7 @@ export function ChatsTab({ me }: ChatsTabProps) {
         }),
       });
       setChats((prev) => prev.map((chat) => (chat.id === updated.id ? updated : chat)));
-      setForm(formFromChat(updated));
+      setShadowChanges((prev) => ({ ...prev, [updated.id]: updated.shadow_mode }));
       setSaveSuccess(`Сохранено · policy_version ${updated.policy_version}`);
     } catch (err) {
       const message = handleApiError(err, "Не удалось сохранить настройки чата");
@@ -219,6 +277,7 @@ export function ChatsTab({ me }: ChatsTabProps) {
           <button
             type="button"
             className="btn btn-ghost btn-small"
+            disabled={busy}
             onClick={() => void loadChats()}
           >
             Обновить
@@ -235,7 +294,8 @@ export function ChatsTab({ me }: ChatsTabProps) {
 
       {me.org?.is_demo && (
         <div className="banner banner-warn">
-          Демо-организация: просмотр чатов доступен, но выдача кода подключения вернёт 403.
+          Демо: изменения рангов и теневого режима остаются в песочнице. Подключение чатов
+          недоступно.
         </div>
       )}
       {error && <div className="banner banner-danger">{error}</div>}
@@ -271,7 +331,7 @@ export function ChatsTab({ me }: ChatsTabProps) {
         </div>
       )}
 
-      {chats.length > 0 && (
+      {!loading && !error && chats.length > 0 && (
         <div className="chat-grid">
           <div className="panel-section" style={{ marginTop: 0 }}>
             <h3>Чаты организации</h3>
@@ -281,15 +341,26 @@ export function ChatsTab({ me }: ChatsTabProps) {
                   key={chat.id}
                   type="button"
                   className={chat.id === selectedId ? "active" : ""}
-                  onClick={() => setSelectedId(chat.id)}
+                  disabled={busy}
+                  aria-pressed={chat.id === selectedId}
+                  onClick={() => {
+                    setSelectedId(chat.id);
+                    setSaveSuccess("");
+                    setToast("");
+                  }}
                 >
                   <strong>{chat.title || "Без названия"}</strong>
                   <small>
                     {chat.platform} · {chat.external_id}
                   </small>
                   <small>
-                    режим: {chat.mode} · policy v{chat.policy_version}
+                    режим: {chat.mode} · v{chat.policy_version}
                   </small>
+                  {(org.shadow_mode || shadow(chat)) && (
+                    <span className="badge badge-warn">
+                      Теневой · {org.shadow_mode ? "организация" : "чат"}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -302,203 +373,265 @@ export function ChatsTab({ me }: ChatsTabProps) {
                 <span className="badge">policy_version: {selectedChat.policy_version}</span>
               </div>
 
-              <div className="form-grid">
-                <div className="full">
-                  <label className="field-label" htmlFor="chat-title">
-                    Название чата
+              <section className="chat-controls" aria-label="Теневой режим">
+                <div className="chat-control-line">
+                  <label htmlFor="chat-shadow">
+                    <input
+                      id="chat-shadow"
+                      type="checkbox"
+                      checked={shadow(selectedChat)}
+                      disabled={!canManage || busy}
+                      onChange={() => void toggleShadow()}
+                      aria-describedby="chat-shadow-help chat-shadow-status"
+                    />{" "}
+                    Теневой режим чата
                   </label>
-                  <input
-                    id="chat-title"
-                    type="text"
-                    value={form.title}
-                    onChange={(event) => setForm({ ...form, title: event.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="chat-mode">
-                    Режим
-                  </label>
-                  <select
-                    id="chat-mode"
-                    value={form.mode}
-                    onChange={(event) => setForm({ ...form, mode: event.target.value })}
+                  <span
+                    id="chat-shadow-status"
+                    className={`badge ${org.shadow_mode || shadow(selectedChat) ? "badge-warn" : ""}`}
+                    aria-live="polite"
                   >
-                    <option value="off">off — только наблюдение</option>
-                    <option value="review">review — отправлять на проверку</option>
-                    <option value="auto">auto — автоматические действия</option>
-                  </select>
+                    {shadowSaving
+                      ? "Сохраняем…"
+                      : org.shadow_mode
+                        ? "Включён для всей организации"
+                        : shadow(selectedChat)
+                          ? "Включён для чата"
+                          : "Выключен"}
+                  </span>
                 </div>
-                <div className="form-grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
-                  <div>
-                    <label className="field-label" htmlFor="chat-review">
-                      review_threshold
+                <p id="chat-shadow-help" className="muted">
+                  В теневом режиме бот записывает решения без применения санкций.{" "}
+                  {org.shadow_mode
+                    ? "Режим организации действует даже при выключенном флажке чата."
+                    : "Изменения применяются сразу."}
+                </p>
+                {shadowError && (
+                  <p role="alert" className="error-text">
+                    {shadowError}
+                  </p>
+                )}
+              </section>
+              {canManage ? (
+                <ChatStaff
+                  key={selectedChat.id}
+                  chatId={selectedChat.id}
+                  onError={handleApiError}
+                  notify={setToast}
+                  setSaving={setStaffSaving}
+                />
+              ) : (
+                <p className="banner">
+                  {selectedChat.status !== "active"
+                    ? "Ранги и настройки доступны только для активных чатов."
+                    : "Управлять рангами и настройками могут владелец и администраторы одобренной организации."}
+                </p>
+              )}
+              <fieldset className="chat-policy" disabled={!canEdit || saveLoading}>
+                <legend>Правила чата</legend>
+                <div className="form-grid">
+                  <div className="full">
+                    <label className="field-label" htmlFor="chat-title">
+                      Название чата
                     </label>
                     <input
-                      id="chat-review"
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={form.reviewThreshold}
-                      onChange={(event) =>
-                        setForm({ ...form, reviewThreshold: Number(event.target.value) })
-                      }
+                      id="chat-title"
+                      type="text"
+                      value={form.title}
+                      onChange={(event) => setForm({ ...form, title: event.target.value })}
                     />
                   </div>
                   <div>
-                    <label className="field-label" htmlFor="chat-block">
-                      block_threshold
+                    <label className="field-label" htmlFor="chat-mode">
+                      Режим
                     </label>
-                    <input
-                      id="chat-block"
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={form.blockThreshold}
-                      onChange={(event) =>
-                        setForm({ ...form, blockThreshold: Number(event.target.value) })
-                      }
-                    />
+                    <select
+                      id="chat-mode"
+                      value={form.mode}
+                      onChange={(event) => setForm({ ...form, mode: event.target.value })}
+                    >
+                      <option value="off">off — только наблюдение</option>
+                      <option value="review">review — отправлять на проверку</option>
+                      <option value="auto">auto — автоматические действия</option>
+                    </select>
                   </div>
-                </div>
-
-                <div className="full">
-                  <span className="field-label">enabled_categories</span>
-                  <div className="cat-check-grid">
-                    {ALL_CATEGORIES.map((category) => (
-                      <label key={category}>
-                        <input
-                          type="checkbox"
-                          checked={form.enabledCategories.includes(category)}
-                          onChange={() => toggleCategory(category)}
-                        />
-                        {categoryLabel(category)}
+                  <div className="form-grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+                    <div>
+                      <label className="field-label" htmlFor="chat-review">
+                        review_threshold
                       </label>
-                    ))}
+                      <input
+                        id="chat-review"
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={form.reviewThreshold}
+                        onChange={(event) =>
+                          setForm({ ...form, reviewThreshold: Number(event.target.value) })
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="chat-block">
+                        block_threshold
+                      </label>
+                      <input
+                        id="chat-block"
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={form.blockThreshold}
+                        onChange={(event) =>
+                          setForm({ ...form, blockThreshold: Number(event.target.value) })
+                        }
+                      />
+                    </div>
                   </div>
-                </div>
 
-                <div className="full">
-                  <label className="field-label" htmlFor="chat-custom-rules">
-                    custom_rules_text — текстовые правила чата
-                  </label>
-                  <textarea
-                    id="chat-custom-rules"
-                    rows={4}
-                    maxLength={4000}
-                    value={form.customRulesText}
-                    onChange={(event) => setForm({ ...form, customRulesText: event.target.value })}
-                    placeholder="Например: запрещено публиковать реферальные ссылки и рекламу без согласования."
-                  />
-                </div>
+                  <div className="full">
+                    <span className="field-label">enabled_categories</span>
+                    <div className="cat-check-grid">
+                      {ALL_CATEGORIES.map((category) => (
+                        <label key={category}>
+                          <input
+                            type="checkbox"
+                            checked={form.enabledCategories.includes(category)}
+                            onChange={() => toggleCategory(category)}
+                          />
+                          {categoryLabel(category)}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
 
-                <div className="full">
-                  <label className="field-label" htmlFor="chat-rules">
-                    rules_text — текст правил для участников
-                  </label>
-                  <textarea
-                    id="chat-rules"
-                    rows={4}
-                    value={form.rulesText}
-                    onChange={(event) => setForm({ ...form, rulesText: event.target.value })}
-                    placeholder="Правила, которые бот показывает по команде /rules"
-                  />
-                </div>
-
-                <div className="full">
-                  <label className="field-label" htmlFor="chat-welcome">
-                    welcome_text
-                  </label>
-                  <textarea
-                    id="chat-welcome"
-                    rows={3}
-                    value={form.welcomeText}
-                    onChange={(event) => setForm({ ...form, welcomeText: event.target.value })}
-                    placeholder="Приветственное сообщение для новых участников"
-                  />
-                </div>
-
-                <div className="full">
-                  <label className="field-label" htmlFor="chat-stop-words">
-                    stop_words — через запятую или с новой строки
-                  </label>
-                  <textarea
-                    id="chat-stop-words"
-                    rows={3}
-                    value={form.stopWords}
-                    onChange={(event) => setForm({ ...form, stopWords: event.target.value })}
-                    placeholder="казино, ставки, промокод"
-                  />
-                </div>
-              </div>
-
-              <details className="mt-16">
-                <summary className="muted" style={{ cursor: "pointer", fontSize: 13 }}>
-                  Расширенные JSON-настройки: punishment_matrix, link_policy, antiraid
-                </summary>
-                <div className="stack mt-12">
-                  <div>
-                    <label className="field-label" htmlFor="chat-matrix">
-                      punishment_matrix
+                  <div className="full">
+                    <label className="field-label" htmlFor="chat-custom-rules">
+                      custom_rules_text — текстовые правила чата
                     </label>
                     <textarea
-                      id="chat-matrix"
+                      id="chat-custom-rules"
                       rows={4}
-                      value={form.punishmentMatrix}
+                      maxLength={4000}
+                      value={form.customRulesText}
                       onChange={(event) =>
-                        setForm({ ...form, punishmentMatrix: event.target.value })
+                        setForm({ ...form, customRulesText: event.target.value })
                       }
+                      placeholder="Например: запрещено публиковать реферальные ссылки и рекламу без согласования."
                     />
                   </div>
-                  <div>
-                    <label className="field-label" htmlFor="chat-link-policy">
-                      link_policy
+
+                  <div className="full">
+                    <label className="field-label" htmlFor="chat-rules">
+                      rules_text — текст правил для участников
                     </label>
                     <textarea
-                      id="chat-link-policy"
+                      id="chat-rules"
                       rows={4}
-                      value={form.linkPolicy}
-                      onChange={(event) => setForm({ ...form, linkPolicy: event.target.value })}
+                      value={form.rulesText}
+                      onChange={(event) => setForm({ ...form, rulesText: event.target.value })}
+                      placeholder="Правила, которые бот показывает по команде /rules"
                     />
                   </div>
-                  <div>
-                    <label className="field-label" htmlFor="chat-antiraid">
-                      antiraid
+
+                  <div className="full">
+                    <label className="field-label" htmlFor="chat-welcome">
+                      welcome_text
                     </label>
                     <textarea
-                      id="chat-antiraid"
-                      rows={4}
-                      value={form.antiraid}
-                      onChange={(event) => setForm({ ...form, antiraid: event.target.value })}
+                      id="chat-welcome"
+                      rows={3}
+                      value={form.welcomeText}
+                      onChange={(event) => setForm({ ...form, welcomeText: event.target.value })}
+                      placeholder="Приветственное сообщение для новых участников"
+                    />
+                  </div>
+
+                  <div className="full">
+                    <label className="field-label" htmlFor="chat-stop-words">
+                      stop_words — через запятую или с новой строки
+                    </label>
+                    <textarea
+                      id="chat-stop-words"
+                      rows={3}
+                      value={form.stopWords}
+                      onChange={(event) => setForm({ ...form, stopWords: event.target.value })}
+                      placeholder="казино, ставки, промокод"
                     />
                   </div>
                 </div>
-              </details>
 
-              {saveError && <div className="error-text">{saveError}</div>}
-              {saveSuccess && <div className="success-text">{saveSuccess}</div>}
-              <div className="inline-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => void saveChat()}
-                  disabled={saveLoading}
-                >
-                  {saveLoading && <span className="spinner" />}
-                  {saveLoading ? "Сохраняем..." : "Сохранить настройки"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sage"
-                  onClick={() => setLinkModalOpen(true)}
-                >
-                  Подключить Telegram-чат
-                </button>
-              </div>
+                <details className="mt-16">
+                  <summary className="muted" style={{ cursor: "pointer", fontSize: 13 }}>
+                    Расширенные JSON-настройки: punishment_matrix, link_policy, antiraid
+                  </summary>
+                  <div className="stack mt-12">
+                    <div>
+                      <label className="field-label" htmlFor="chat-matrix">
+                        punishment_matrix
+                      </label>
+                      <textarea
+                        id="chat-matrix"
+                        rows={4}
+                        value={form.punishmentMatrix}
+                        onChange={(event) =>
+                          setForm({ ...form, punishmentMatrix: event.target.value })
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="chat-link-policy">
+                        link_policy
+                      </label>
+                      <textarea
+                        id="chat-link-policy"
+                        rows={4}
+                        value={form.linkPolicy}
+                        onChange={(event) => setForm({ ...form, linkPolicy: event.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="chat-antiraid">
+                        antiraid
+                      </label>
+                      <textarea
+                        id="chat-antiraid"
+                        rows={4}
+                        value={form.antiraid}
+                        onChange={(event) => setForm({ ...form, antiraid: event.target.value })}
+                      />
+                    </div>
+                  </div>
+                </details>
+
+                {saveError && <div className="error-text">{saveError}</div>}
+                {saveSuccess && <div className="success-text">{saveSuccess}</div>}
+                <div className="inline-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void saveChat()}
+                    disabled={!canEdit || busy}
+                  >
+                    {saveLoading && <span className="spinner" />}
+                    {saveLoading ? "Сохраняем..." : "Сохранить настройки"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sage"
+                    onClick={() => setLinkModalOpen(true)}
+                  >
+                    Подключить Telegram-чат
+                  </button>
+                </div>
+              </fieldset>
             </div>
           )}
         </div>
       )}
 
+      <div role="status" className="chat-toast">
+        {toast}
+      </div>
       <TelegramLinkModal
         open={linkModalOpen}
         isDemo={Boolean(me.org?.is_demo)}
