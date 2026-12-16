@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.cache.base import Cache, get_cache
 from app.core.events import Action, CommandRequest, CommandResult
 from app.models.entities import (
+    ActionExecution,
     BlacklistEntry,
     Chat,
     ChatSettings,
@@ -161,6 +162,67 @@ def _error(text: str) -> CommandResult:
     return CommandResult(text=text, error=text, ok=False, silent=False)
 
 
+async def _plan_sanction(
+    session: AsyncSession, chat: Chat, req: CommandRequest, action: Action, reason: str
+) -> None:
+    if chat.platform != "telegram":
+        await apply_sanction(session, chat, action, reason, req.target.username)
+        return
+    # Already claimed by the requesting adapter. Never retry a manual command via polling.
+    now = datetime.now(UTC)
+    row = ActionExecution(
+        org_id=chat.org_id,
+        chat_id=chat.id,
+        platform=chat.platform,
+        external_chat_id=chat.external_id,
+        action_type=action.type,
+        verdict={"source": "command", "command": req.command, "actor_id": req.actor.id},
+        attempt={"payload": action.model_dump(), "reason": reason, "username": req.target.username},
+        diagnostics={"inline_sanction": True},
+        status="in_progress",
+        claimed_at=now,
+        lease_until=now + timedelta(minutes=5),
+        attempts=1,
+        max_attempts=1,
+        claim_generation=1,
+    )
+    session.add(row)
+    await session.flush()
+    action.params["execution_id"] = row.id
+    action.params["idempotency_key"] = row.idempotency_key
+
+
+async def apply_sanction(
+    session: AsyncSession, chat: Chat, action: Action, reason: str, username: str | None
+) -> None:
+    user_id = str(action.user_id)
+    if action.type in {"unmute", "unban"}:
+        stmt = select(Strike).where(
+            Strike.chat_id == chat.id,
+            Strike.platform_user_id == user_id,
+            Strike.kind == action.type[2:],
+            Strike.active.is_(True),
+        )
+        for strike in (await session.execute(stmt)).scalars().all():
+            strike.active = False
+    elif action.type in {"mute", "ban"}:
+        minutes = action.duration_minutes
+        session.add(
+            Strike(
+                chat_id=chat.id,
+                platform_user_id=user_id,
+                kind=action.type,
+                reason=reason,
+                duration_minutes=minutes,
+                active=True,
+                expires_at=datetime.now(UTC) + timedelta(minutes=minutes) if minutes else None,
+            )
+        )
+        activity = await _ensure_activity(session, chat, user_id, username)
+        activity.strikes_count += 1
+    await session.flush()
+
+
 async def handle_command(
     session: AsyncSession,
     req: CommandRequest,
@@ -225,15 +287,26 @@ async def handle_command(
     telegram = chat.platform == "telegram"
     if cmd in {"staff", "rank", "dryrun", "del"} and not telegram:
         return _error("Команда доступна только в Telegram.")
-    if cmd == "rank" and not req.actor.is_admin:
-        return _error("Недостаточно прав: ранги назначает администратор Telegram.")
+
+    async def denied(text: str) -> CommandResult:
+        result = _error(text)
+        if telegram and not req.actor.is_admin:
+            result.silent = await cache.incr(f"cmd-denied:{chat.id}:{req.actor.id}", 30) > 1
+        return result
+
+    if cmd == "rank" and (not req.actor.is_admin or req.actor.is_bot):
+        return await denied("Недостаточно прав: ранги назначает администратор Telegram.")
 
     delegated_rank = None
-    if cmd not in PUBLIC_COMMANDS and not _is_admin(req, settings):
+    settings_change = telegram and (
+        (cmd == "mode" and bool(req.args))
+        or (cmd == "rules" and bool(req.args or req.meta.get("text")))
+    )
+    if (cmd not in PUBLIC_COMMANDS or settings_change) and not _is_admin(req, settings):
         if telegram:
             delegated_rank = await chat_staff.get_rank(session, chat, req.actor.id)
         if not chat_staff.allows(delegated_rank, cmd):
-            return _error("Недостаточно прав для этой команды.")
+            return await denied("Недостаточно прав для этой команды.")
 
     result = await _execute_command(session, req, cache, chat, settings, org, cmd, brand)
     if result.ok and delegated_rank and cmd not in {"staff", "diag", "dryrun"}:
@@ -277,7 +350,16 @@ async def _execute_command(
         user_id, value = req.args
         rank = None if value.lower() == "remove" else value.lower()
         try:
-            await chat_staff.set_rank(session, chat, user_id, rank)
+            await chat_staff.set_rank(
+                session,
+                chat,
+                user_id,
+                rank,
+                actor_id=req.actor.id,
+                creator=req.meta.get("telegram_creator") is True,
+            )
+        except PermissionError:
+            return _error("Нельзя менять свой ранг или назначать и менять равные и старшие ранги.")
         except ValueError:
             return _error(usage)
         await audit(
@@ -867,38 +949,18 @@ async def _execute_command(
                     text=f"🔇 {req.target.username or target_id} ограничен на {minutes} мин.: {reason}",
                 )
             )
-        session.add(
-            Strike(
-                chat_id=chat.id,
-                platform_user_id=str(target_id),
-                kind="mute",
-                reason=reason,
-                duration_minutes=minutes,
-                active=True,
-                expires_at=datetime.now(UTC) + timedelta(minutes=minutes),
-            )
-        )
-        activity = await _ensure_activity(session, chat, str(target_id), req.target.username)
-        activity.strikes_count += 1
-        await session.flush()
+        await _plan_sanction(session, chat, req, action, reason)
         return CommandResult(
             text=f"Мут {minutes} мин. выдан {req.target.username or target_id}.",
             actions=actions,
             silent=silent,
         )
     if cmd == "unmute":
-        stmt = select(Strike).where(
-            Strike.chat_id == chat.id,
-            Strike.platform_user_id == str(target_id),
-            Strike.kind == "mute",
-            Strike.active.is_(True),
-        )
-        for strike in (await session.execute(stmt)).scalars().all():
-            strike.active = False
-        await session.flush()
+        action = Action(type="unmute", user_id=str(target_id))
+        await _plan_sanction(session, chat, req, action, reason)
         return CommandResult(
             text=f"Ограничения сняты с {req.target.username or target_id}.",
-            actions=[Action(type="unmute", user_id=str(target_id))],
+            actions=[action],
         )
     if cmd in {"ban", "pban", "dban", "sban"}:
         silent = bool(req.quiet or cmd == "sban")
@@ -914,42 +976,24 @@ async def _execute_command(
                 params={"purge_hours": 48} if cmd == "pban" else {},
             )
         )
+        await _plan_sanction(session, chat, req, actions[-1], reason)
         if not silent:
             actions.append(
                 Action(
                     type="reply", text=f"🚫 {req.target.username or target_id} забанен: {reason}"
                 )
             )
-        session.add(
-            Strike(
-                chat_id=chat.id,
-                platform_user_id=str(target_id),
-                kind="ban",
-                reason=reason,
-                active=True,
-            )
-        )
-        activity = await _ensure_activity(session, chat, str(target_id), req.target.username)
-        activity.strikes_count += 1
-        await session.flush()
         return CommandResult(
             text=f"Бан выдан {req.target.username or target_id}.",
             actions=actions,
             silent=silent,
         )
     if cmd == "unban":
-        stmt = select(Strike).where(
-            Strike.chat_id == chat.id,
-            Strike.platform_user_id == str(target_id),
-            Strike.kind == "ban",
-            Strike.active.is_(True),
-        )
-        for strike in (await session.execute(stmt)).scalars().all():
-            strike.active = False
-        await session.flush()
+        action = Action(type="unban", user_id=str(target_id))
+        await _plan_sanction(session, chat, req, action, reason)
         return CommandResult(
             text=f"Пользователь {req.target.username or target_id} разбанен.",
-            actions=[Action(type="unban", user_id=str(target_id))],
+            actions=[action],
         )
     if cmd in {"kick", "dkick", "skick"}:
         silent = bool(req.quiet or cmd == "skick")

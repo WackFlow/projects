@@ -408,6 +408,38 @@ async def ensure_telegram_user(
     return user, org, membership
 
 
+async def user_organizations(session: AsyncSession, user: User) -> dict[str, Any]:
+    rows = (
+        await session.execute(
+            select(Membership, Organization)
+            .join(Organization, Organization.id == Membership.org_id)
+            .where(Membership.user_id == user.id, Organization.deleted_at.is_(None))
+            .order_by(Membership.id.asc())
+        )
+    ).all()
+    primary = next((org for _, org in rows if org.id == user.active_org_id), None)
+    if primary is None and rows:
+        primary = rows[0][1]
+    return {
+        "active_org_id": primary.id if primary else None,
+        "org": organization_public_payload(primary) if primary else None,
+        "organizations": [
+            {
+                "id": org.id,
+                "name": org.name,
+                "slug": org.slug,
+                "status": org.status,
+                "role": membership.role,
+                "is_demo": bool(org.is_demo),
+                "plan": org.plan,
+                "shadow_mode": bool(org.shadow_mode),
+                "is_active": org is primary,
+            }
+            for membership, org in rows
+        ],
+    }
+
+
 async def user_primary_org(session: AsyncSession, user: User) -> tuple[Organization | None, str]:
     if user.active_org_id is not None:
         active = (

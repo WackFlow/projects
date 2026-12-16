@@ -14,7 +14,60 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.models.entities import ActionExecution, ActionRateBucket
+from app.models.entities import ActionExecution, ActionRateBucket, Strike, UserActivity
+
+
+async def confirm_incident_strike(session: AsyncSession, execution: ActionExecution) -> None:
+    if execution.platform != "telegram" or execution.incident_id is None:
+        return
+    payload = execution.attempt.get("payload") or {}
+    if not isinstance(payload, dict) or not isinstance(payload.get("params"), dict):
+        return
+    strike_id = payload["params"].get("pending_strike_id")
+    if type(strike_id) is not int or execution.action_type not in {"mute", "ban", "kick"}:
+        return
+    strike = await session.scalar(
+        select(Strike)
+        .where(
+            Strike.id == strike_id,
+            Strike.chat_id == execution.chat_id,
+            Strike.incident_id == execution.incident_id,
+            Strike.kind == execution.action_type,
+            Strike.platform_user_id == str(payload.get("user_id")),
+            Strike.active.is_(False),
+        )
+        .with_for_update()
+    )
+    if strike is None:
+        return
+    # Consume the pending reference once, including across duplicate delivery reports.
+    prior = await session.scalar(
+        select(ActionExecution.id)
+        .where(
+            ActionExecution.incident_id == execution.incident_id,
+            ActionExecution.action_type == execution.action_type,
+            ActionExecution.ok.is_(True),
+            ActionExecution.attempt["payload"]["params"]["pending_strike_id"].as_integer()
+            == strike_id,
+        )
+        .limit(1)
+    )
+    if prior is not None:
+        return
+    strike.active = True
+    if strike.duration_minutes:
+        strike.expires_at = datetime.now(UTC) + timedelta(minutes=strike.duration_minutes)
+    activity = await session.scalar(
+        select(UserActivity)
+        .where(
+            UserActivity.chat_id == strike.chat_id,
+            UserActivity.platform_user_id == strike.platform_user_id,
+        )
+        .with_for_update()
+    )
+    if activity is not None:
+        activity.strikes_count += 1
+
 
 OUTBOX_STATUSES: tuple[str, ...] = ("pending", "in_progress", "completed", "dead")
 MAX_ATTEMPTS = 5
@@ -425,12 +478,17 @@ async def complete_action_result(
     execution = (await session.execute(stmt)).scalar_one_or_none()
     if execution is None:
         raise OutboxNotFoundError()
+    inline = (execution.diagnostics or {}).get("inline_sanction") is True
+    if inline and (not idempotency_key or claim_generation is None):
+        raise OutboxConflictError("Для подтверждения команды нужен ключ исполнения")
     if idempotency_key is not None and execution.idempotency_key != idempotency_key:
         raise OutboxConflictError("idempotency_key не соответствует действию")
     current_generation = int(execution.claim_generation or 0)
     if claim_generation is not None and int(claim_generation) != current_generation:
         raise OutboxConflictError("Результат относится к устаревшему claim (fencing token)")
     if execution.status in {"completed", "dead"}:
+        if inline and execution.ok != ok:
+            raise OutboxConflictError("Команда уже завершена с другим результатом")
         return execution
     if execution.status == "pending":
         recorded_generation = (execution.result or {}).get("attempt_recorded")
@@ -467,6 +525,37 @@ async def complete_action_result(
     }
 
     if ok:
+        await confirm_incident_strike(session, execution)
+        if inline:
+            from app.core.events import Action
+            from app.models.entities import Chat, Organization
+            from app.services.commands import apply_sanction
+
+            chat = await session.scalar(
+                select(Chat)
+                .join(Organization, Organization.id == Chat.org_id)
+                .where(
+                    Chat.id == execution.chat_id,
+                    Chat.org_id == execution.org_id,
+                    Chat.external_id == execution.external_chat_id,
+                    Chat.platform == "telegram",
+                    Chat.status == "active",
+                    Organization.status == "approved",
+                    Organization.deleted_at.is_(None),
+                    Organization.is_demo.is_(False),
+                )
+                .with_for_update(of=Chat)
+            )
+            if chat is None:
+                raise OutboxConflictError("Чат команды недоступен")
+            attempt = execution.attempt
+            await apply_sanction(
+                session,
+                chat,
+                Action.model_validate(attempt["payload"]),
+                attempt["reason"],
+                attempt.get("username"),
+            )
         execution.status = "completed"
         execution.ok = True
         execution.completed_at = moment
@@ -611,6 +700,8 @@ async def requeue_dead_action(
     diagnostics = dict(execution.diagnostics or {})
     if diagnostics.get("demo_sample"):
         raise OutboxConflictError("Демонстрационные действия нельзя отправить повторно")
+    if diagnostics.get("inline_sanction"):
+        raise OutboxConflictError("Повторите команду в Telegram для новой проверки прав")
     diagnostics["requeued_at"] = moment.isoformat()
     diagnostics["previous_dead_reason"] = diagnostics.get("dead_reason")
     diagnostics["requeue_count"] = int(diagnostics.get("requeue_count", 0)) + 1

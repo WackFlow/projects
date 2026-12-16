@@ -1,7 +1,7 @@
 """Интеграция Telegram-модератора с реальным FastAPI-движком и БД.
 
 Покрывает фактический путь бот -> EngineClient -> ASGI -> PostgreSQL:
-подключение чата через /start <code>, обычное сообщение, фишинговый edit,
+подключение чата через /link <code>, обычное сообщение, фишинговый edit,
 команды, join без username и список инцидентов для пользователя без username.
 """
 
@@ -222,7 +222,7 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
         executor = TelegramExecutor(bot)
         checker = CachedAdminChecker(bot)
 
-        # Deep link из startgroup приходит как /start <code>; чат подключается.
+        # A stale startgroup payload must not spend the code or create a chat.
         await moderator.on_message(
             _message(chat=chat, from_user=admin, text=f"/start {link_code}", message_id=1),
             handler_bot,
@@ -231,8 +231,23 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
             executor,
             checker,
         )
+        async with factory() as session:
+            assert (
+                await session.scalar(select(Chat).where(Chat.external_id == str(chat.id))) is None
+            )
+        await moderator.on_message(
+            _message(chat=chat, from_user=admin, text=f"/link {link_code}", message_id=11),
+            handler_bot,
+            client,
+            _settings(),
+            executor,
+            checker,
+        )
         link_replies = [kw for name, kw in bot.calls if name == "send_message"]
         assert link_replies and "Чат подключён" in link_replies[-1]["text"]
+        assert link_replies[-1]["chat_id"] == admin.id
+        assert any(name == "delete_message" and kw["message_id"] == 11 for name, kw in bot.calls)
+        bot.calls.clear()
 
         async with factory() as session:
             chat_row = (

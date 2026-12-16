@@ -22,9 +22,13 @@ def _digest(*parts: object) -> str:
 
 
 async def lock_chat(session: AsyncSession, event: Event) -> None:
+    await lock_binding(session, event.platform, event.chat.external_id)
+
+
+async def lock_binding(session: AsyncSession, platform: str, external_id: str) -> None:
     """Use PG lock admission order even when the chat does not exist yet."""
     key = int.from_bytes(
-        bytes.fromhex(_digest("ingress", event.platform, event.chat.external_id))[:8],
+        bytes.fromhex(_digest("ingress", platform, external_id))[:8],
         "big",
         signed=True,
     )

@@ -36,7 +36,7 @@ from app.services.analytics_service import (
 )
 from app.services.analytics_service import http_get_json as real_http_get_json
 from app.services.vk_adapter import vk_payload_to_event
-from tests.conftest import INTERNAL_HEADERS, approve_test_org
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
 
 ENGINE_ROOT = Path(__file__).resolve().parents[1]
 HACATON_ROOT = ENGINE_ROOT.parent
@@ -323,6 +323,7 @@ async def test_support_tickets_statuses_superadmin_and_secrets(
     token_b, data_b = await _register(client, email="sa-b@example.com", org_name="Support B")
     org_b_id = int(data_b["org"]["id"])
     key_a = await _api_key(client, token_a)
+    await provision_groups(data_a["org"]["id"], "-7001", title="Чат поддержки")
     await _configure_vk(
         client,
         token_b,
@@ -616,6 +617,7 @@ async def test_analytics_cache_errors_fallback_import_export(
     token, data = await _register(client, org_name="Analytics Org")
     org_id = int(data["org"]["id"])
     key = await _api_key(client, token)
+    await provision_groups(org_id, "-7201", title="Аналитика")
     ingest = await client.post(
         "/api/v1/ingest",
         headers={"X-API-Key": key},

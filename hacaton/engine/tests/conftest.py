@@ -73,6 +73,15 @@ async def approve_test_org(org_id: int) -> None:
         await session.commit()
 
 
+async def provision_groups(org_id: int, *external_ids: str, title: str = "Test chat") -> None:
+    """Arrange previously linked groups for tests unrelated to onboarding."""
+    from app.services.event_service import get_or_create_chat
+
+    async with get_session_factory().begin() as session:
+        for external_id in external_ids:
+            await get_or_create_chat(session, "telegram", external_id, title, org_id)
+
+
 @pytest.fixture
 async def client() -> AsyncIterator[AsyncClient]:
     engine = create_async_engine(TEST_DB, poolclass=NullPool)

@@ -31,7 +31,7 @@ from app.services.llm_client import _build_user_content
 from app.services.llm_gate import check_untrusted_prompt_handling, run_builtin_gate
 from app.services.settings import set_setting
 from app.services.simhash import assign_simhash_cluster, hamming_distance, simhash64
-from tests.conftest import INTERNAL_HEADERS, approve_test_org
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
 
 PASSWORD = "hard-pass-98765"
 
@@ -165,6 +165,7 @@ async def _bootstrap(
 ) -> tuple[str, str, int, int]:
     token, data = await _register(client, email, org_name)
     org_id = int(data["org"]["id"])
+    await provision_groups(org_id, chat_ext)
     key = await _api_key(client, token)
     first = await client.post(
         "/api/v1/ingest",

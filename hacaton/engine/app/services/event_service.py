@@ -49,6 +49,7 @@ from app.services.behavior_service import (
     join_to_first_link_finding,
     record_join_timestamp,
 )
+from app.services.chat_binding import telegram_group
 from app.services.face_control import (
     RiskAssessment,
     assess_join_risk,
@@ -628,6 +629,8 @@ async def handle_event(
         raise ChatOwnershipError("Чат уже подключён к другой организации")
     if chat is None:
         if org_id_for_ingest is not None:
+            if telegram_group(event.platform, event.chat.external_id):
+                raise ChatOwnershipError("Сначала подключите группу командой /link")
             chat = await get_or_create_chat(
                 session,
                 event.platform,
@@ -1440,24 +1443,29 @@ async def _process_event(
         if stage_action == "mute" and stage.get("minutes"):
             expires = datetime.now(UTC) + timedelta(minutes=int(stage["minutes"]))
         if stage_action != "delete":
-            session.add(
-                Strike(
-                    chat_id=chat.id,
-                    platform_user_id=str(user.id),
-                    incident_id=incident.id,
-                    kind=stage_action,
-                    reason=outcome.explanation or "нарушение правил чата",
-                    duration_minutes=int(duration) if duration else None,
-                    active=True,
-                    expires_at=expires,
-                )
+            pending = chat.platform == "telegram" and stage_action in {"mute", "ban", "kick"}
+            strike = Strike(
+                chat_id=chat.id,
+                platform_user_id=str(user.id),
+                incident_id=incident.id,
+                kind=stage_action,
+                reason=outcome.explanation or "нарушение правил чата",
+                duration_minutes=int(duration) if duration else None,
+                active=not pending,
+                expires_at=expires,
             )
+            session.add(strike)
+            if pending:
+                await session.flush()
+                for action in actions:
+                    if action.type == stage_action:
+                        action.params["pending_strike_id"] = strike.id
             activity_stmt = select(UserActivity).where(
                 UserActivity.chat_id == chat.id,
                 UserActivity.platform_user_id == str(user.id),
             )
             activity = (await session.execute(activity_stmt)).scalar_one_or_none()
-            if activity is not None:
+            if activity is not None and not pending:
                 activity.strikes_count += 1
                 if stage_action == "warn":
                     activity.warnings_count += 1
@@ -2406,16 +2414,19 @@ async def _handle_callback(
             incident.action_taken = "warn"
             actions.append(Action(type="answer_callback", text="Подтверждено"))
         if incident.platform_user_id:
-            session.add(
-                Strike(
-                    chat_id=chat.id,
-                    platform_user_id=incident.platform_user_id,
-                    incident_id=incident.id,
-                    kind="ban" if decision == "ban" else "warn",
-                    reason=incident.category or "нарушение правил чата",
-                    active=True,
-                )
+            pending = chat.platform == "telegram" and decision == "ban"
+            strike = Strike(
+                chat_id=chat.id,
+                platform_user_id=incident.platform_user_id,
+                incident_id=incident.id,
+                kind="ban" if decision == "ban" else "warn",
+                reason=incident.category or "нарушение правил чата",
+                active=not pending,
             )
+            session.add(strike)
+            if pending:
+                await session.flush()
+                actions[0].params["pending_strike_id"] = strike.id
         actions.append(
             Action(
                 type="reply",
@@ -2425,4 +2436,6 @@ async def _handle_callback(
     else:
         return EventResponse(layer="L0")
     await session.flush()
-    return EventResponse(actions=actions, layer="L0", verdict="allow", action="allow")
+    return EventResponse(
+        actions=actions, layer="L0", verdict="allow", action="allow", incident_id=incident.id
+    )

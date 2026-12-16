@@ -6,7 +6,9 @@ from typing import Any
 
 from httpx import AsyncClient
 
-from tests.conftest import INTERNAL_HEADERS, approve_test_org
+from app.db import get_session_factory
+from app.models.entities import Strike
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -64,6 +66,7 @@ async def _bootstrap_chat(
     need_incident: bool = False,
 ) -> tuple[str, dict[str, Any], str, dict[str, Any], int | None]:
     token, data = await _register_org(client, email=email, org_name=org_name)
+    await provision_groups(data["org"]["id"], chat_ext, title="Тестовый чат")
     api_key = await _create_key(client, token)
     benign = await client.post(
         "/api/v1/ingest",
@@ -147,6 +150,41 @@ def _execution_item(
             "error_code": error_code,
         },
     }
+
+
+async def test_incident_strike_needs_success_and_cannot_replay(client: AsyncClient) -> None:
+    _, _, _, chat, incident_id = await _bootstrap_chat(
+        client,
+        email="pending@example.com",
+        org_name="Pending",
+        chat_ext="-8100",
+        need_incident=True,
+    )
+    assert incident_id is not None
+    async with get_session_factory().begin() as session:
+        strike = Strike(
+            chat_id=chat["id"],
+            incident_id=incident_id,
+            platform_user_id="u-bad",
+            kind="ban",
+            active=False,
+        )
+        session.add(strike)
+        await session.flush()
+        strike_id = strike.id
+    for ok, expected in [(False, False), (True, True), (True, False)]:
+        item = _execution_item(
+            external_chat_id="-8100", incident_id=incident_id, action_type="ban", ok=ok
+        )
+        item["attempt"]["payload"]["params"] = {"pending_strike_id": strike_id}
+        result = await client.post(
+            "/internal/action-results", headers=INTERNAL_HEADERS, json={"items": [item]}
+        )
+        assert result.status_code == 200
+        async with get_session_factory().begin() as session:
+            row = await session.get(Strike, strike_id)
+            assert row and row.active is expected
+            row.active = False
 
 
 async def test_action_results_record_and_list_executions(client: AsyncClient) -> None:

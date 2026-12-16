@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { ApiError, api, clearToken } from "../api";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { ALL_CATEGORIES, ApiError, api, categoryLabel, clearToken } from "../api";
 import { PolicyTools } from "../components/panel/UsagePanel";
-import type { PanelChat } from "../panel-types";
+import { useConsole } from "../layouts/ConsoleLayout";
+import type { PanelChat, PunishmentStage } from "../panel-types";
 
 function parseStopWords(raw: string): string[] {
   return raw
@@ -25,8 +26,19 @@ const EXTERNAL_PROVIDERS = [
 
 export function Rules() {
   const navigate = useNavigate();
+  const { activeOrgId, organizations } = useConsole();
+  const org = organizations.find((item) => item.id === activeOrgId);
+  const [params, setParams] = useSearchParams();
+  const requestedId = Number(params.get("chat"));
   const [chats, setChats] = useState<PanelChat[]>([]);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [mode, setMode] = useState("review");
+  const [shadow, setShadow] = useState(false);
+  const [review, setReview] = useState("");
+  const [block, setBlock] = useState("");
+  const [allow, setAllow] = useState("");
+  const [categories, setCategories] = useState<string[]>([]);
+  const [links, setLinks] = useState<Record<string, unknown>>({});
+  const [stages, setStages] = useState<PunishmentStage[]>([]);
 
   // Текстовые правила
   const [customRules, setCustomRules] = useState("");
@@ -77,10 +89,6 @@ export function Rules() {
     try {
       const data = await api<{ items: PanelChat[] }>("/api/panel/chats");
       setChats(data.items);
-      setSelectedId((current) => {
-        if (current !== null && data.items.some((chat) => chat.id === current)) return current;
-        return data.items[0]?.id ?? null;
-      });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         clearToken();
@@ -97,10 +105,17 @@ export function Rules() {
     void loadChats();
   }, [loadChats]);
 
-  const selectedChat = chats.find((chat) => chat.id === selectedId) ?? null;
+  const selectedChat = params.has("chat")
+    ? chats.find((chat) => chat.id === requestedId)
+    : chats[0];
+  const canEdit =
+    org?.status === "approved" &&
+    !org.is_demo &&
+    (org.role === "owner" || org.role === "admin") &&
+    selectedChat?.status === "active";
 
   function onChatChange(nextId: number) {
-    setSelectedId(nextId);
+    setParams({ chat: String(nextId) }, { replace: true });
     setSaveError("");
     setSaveSuccess("");
   }
@@ -108,6 +123,22 @@ export function Rules() {
   useEffect(() => {
     if (!selectedChat) return;
     const st = selectedChat.settings;
+    setMode(selectedChat.mode);
+    setShadow(!!selectedChat.shadow_mode);
+    setReview(String(st.review_threshold));
+    setBlock(String(st.block_threshold));
+    setAllow((st.whitelist ?? []).join(", "));
+    setCategories(st.enabled_categories ?? ALL_CATEGORIES);
+    setLinks(st.link_policy ?? {});
+    setStages(
+      Array.isArray(st.punishment_matrix) && st.punishment_matrix.length
+        ? st.punishment_matrix
+        : [
+            { strike: 1, action: "warn" },
+            { strike: 2, action: "mute", minutes: 60 },
+            { strike: 3, action: "ban" },
+          ],
+    );
     setCustomRules(st.custom_rules_text ?? "");
     setRulesText(st.rules_text ?? "");
     setWelcomeText(st.welcome_text ?? "");
@@ -159,9 +190,36 @@ export function Rules() {
   }
 
   async function save() {
-    if (!selectedChat) return;
+    if (!selectedChat || !canEdit || saving) return;
     setSaveError("");
     setSaveSuccess("");
+
+    if (
+      !review ||
+      !block ||
+      !Number.isInteger(Number(review)) ||
+      !Number.isInteger(Number(block)) ||
+      Number(review) < 0 ||
+      Number(block) > 100 ||
+      Number(review) > Number(block)
+    ) {
+      setSaveError("Пороги: 0 ≤ проверка ≤ блокировка ≤ 100, только целые числа.");
+      return;
+    }
+    if (
+      stages.some(
+        (stage, index) =>
+          !Number.isInteger(stage.strike) ||
+          (index === 0 ? stage.strike !== 1 : stage.strike <= stages[index - 1].strike) ||
+          (stage.action === "mute" &&
+            (!stage.minutes || !Number.isInteger(stage.minutes) || stage.minutes < 1)),
+      )
+    ) {
+      setSaveError(
+        "Начните с нарушения 1, далее укажите возрастающие номера и целое положительное время мута.",
+      );
+      return;
+    }
 
     const timeout = Number(fcCaptchaTimeout);
     if (!Number.isInteger(timeout) || timeout < 15 || timeout > 900) {
@@ -232,6 +290,12 @@ export function Rules() {
     }
 
     const settingsPayload: Record<string, unknown> = {
+      enabled_categories: categories,
+      review_threshold: Number(review),
+      block_threshold: Number(block),
+      punishment_matrix: stages,
+      whitelist: parseStopWords(allow),
+      link_policy: links,
       custom_rules_text: customRules,
       rules_text: rulesText,
       welcome_text: welcomeText,
@@ -267,7 +331,7 @@ export function Rules() {
     try {
       const updated = await api<PanelChat>(`/api/panel/chats/${selectedChat.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ settings: settingsPayload }),
+        body: JSON.stringify({ mode, shadow_mode: shadow, settings: settingsPayload }),
       });
       setChats((prev) => prev.map((chat) => (chat.id === updated.id ? updated : chat)));
       const fc = updated.settings.face_control;
@@ -291,13 +355,18 @@ export function Rules() {
     <>
       <div className="panel-header">
         <div>
-          <h1>Правила чатов</h1>
+          <h1>Правила и санкции</h1>
           <p>
             Текстовые правила, стоп-слова, фильтры контента, фейс-контроль и анти-рейд для
             выбранного чата.
           </p>
         </div>
-        <button type="button" className="btn btn-ghost btn-small" onClick={() => void loadChats()}>
+        <button
+          type="button"
+          disabled={saving || loading}
+          className="btn btn-ghost btn-small"
+          onClick={() => void loadChats()}
+        >
           Обновить
         </button>
       </div>
@@ -312,7 +381,7 @@ export function Rules() {
       {!loading && !error && chats.length === 0 && (
         <div className="empty-state">
           <h3>Нет подключённых чатов</h3>
-          <p>Чтобы задать текстовые правила, сначала подключите Telegram-чат в разделе «Чаты».</p>
+          <p>Сначала подключите чат в разделе «Чаты».</p>
           <Link to="/app/chats" className="btn btn-primary btn-small">
             Перейти к чатам
           </Link>
@@ -321,402 +390,593 @@ export function Rules() {
 
       {chats.length > 0 && (
         <div className="panel-section" style={{ marginTop: 0 }}>
-          <div className="form-grid">
-            <div className="full">
-              <label className="field-label" htmlFor="rules-chat-select">
-                Чат
-              </label>
-              <select
-                id="rules-chat-select"
-                value={selectedId ?? ""}
-                onChange={(event) => onChatChange(Number(event.target.value))}
-              >
-                {chats.map((chat) => (
-                  <option key={chat.id} value={chat.id}>
-                    {chat.title || "Без названия"} · {chat.platform} / {chat.external_id}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {selectedChat && (
-              <>
-                <div className="full">
-                  <div className="tag-row" style={{ marginBottom: 10 }}>
-                    <span className="badge">policy_version: {selectedChat.policy_version}</span>
-                    <span className="badge">режим: {selectedChat.mode}</span>
-                  </div>
-                </div>
-
-                <div className="full">
-                  <label className="field-label" htmlFor="rules-custom">
-                    custom_rules_text — текстовые правила для LLM-судьи
-                  </label>
-                  <textarea
-                    id="rules-custom"
-                    rows={5}
-                    maxLength={4000}
-                    value={customRules}
-                    onChange={(event) => setCustomRules(event.target.value)}
-                    placeholder="Запрещено публиковать реферальные ссылки и рекламу без согласования администрации."
-                  />
-                </div>
-
-                <div className="full">
-                  <label className="field-label" htmlFor="rules-text">
-                    rules_text — правила для участников
-                  </label>
-                  <textarea
-                    id="rules-text"
-                    rows={5}
-                    value={rulesText}
-                    onChange={(event) => setRulesText(event.target.value)}
-                    placeholder="Текст правил, который бот показывает участникам."
-                  />
-                </div>
-
-                <div className="full">
-                  <label className="field-label" htmlFor="rules-welcome">
-                    welcome_text — приветствие новых участников
-                  </label>
-                  <textarea
-                    id="rules-welcome"
-                    rows={3}
-                    value={welcomeText}
-                    onChange={(event) => setWelcomeText(event.target.value)}
-                  />
-                </div>
-
-                <div className="full">
-                  <label className="field-label" htmlFor="rules-stop-words">
-                    stop_words — через запятую или с новой строки
-                  </label>
-                  <textarea
-                    id="rules-stop-words"
-                    rows={3}
-                    value={stopWords}
-                    onChange={(event) => setStopWords(event.target.value)}
-                    placeholder="казино, ставки, промокод"
-                  />
-                </div>
-              </>
-            )}
+          <div className="full">
+            <label className="field-label" htmlFor="rules-chat-select">
+              Чат
+            </label>
+            <select
+              id="rules-chat-select"
+              value={selectedChat?.id ?? ""}
+              disabled={saving || loading}
+              onChange={(event) => onChatChange(Number(event.target.value))}
+            >
+              {!selectedChat && (
+                <option value="" disabled>
+                  Чат недоступен — выберите другой
+                </option>
+              )}
+              {chats.map((chat) => (
+                <option key={chat.id} value={chat.id}>
+                  {chat.title || "Без названия"} · {chat.platform} / {chat.external_id}
+                </option>
+              ))}
+            </select>
           </div>
 
-          {selectedChat && (
-            <>
-              <div className="form-section">
-                <h3>Фейс-контроль и умная капча</h3>
-                <p className="inline-note">
-                  Локальная оценка возраста/риска профиля выполняется без внешних запросов. Внешняя
-                  проверка при недоступности провайдера работает fail-open и не блокирует
-                  вступление.
-                </p>
-                <div className="checkbox-row">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={fcEnabled}
-                      onChange={(event) => setFcEnabled(event.target.checked)}
-                    />
-                    enabled — включить фейс-контроль
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={fcCaptchaEnabled}
-                      onChange={(event) => setFcCaptchaEnabled(event.target.checked)}
-                    />
-                    captcha_enabled — умная капча
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={fcBlockFolder}
-                      onChange={(event) => setFcBlockFolder(event.target.checked)}
-                    />
-                    block_folder_invites — блокировать вступления по папкам
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={fcExternalEnabled}
-                      onChange={(event) => setFcExternalEnabled(event.target.checked)}
-                    />
-                    external_check_enabled — внешняя проверка
-                  </label>
-                </div>
-
-                <div className="form-grid mt-12">
-                  <div>
-                    <label className="field-label" htmlFor="fc-captcha-timeout">
-                      captcha_timeout_seconds (15–900)
-                    </label>
-                    <input
-                      id="fc-captcha-timeout"
-                      type="number"
-                      min={15}
-                      max={900}
-                      value={fcCaptchaTimeout}
-                      onChange={(event) => setFcCaptchaTimeout(Number(event.target.value))}
-                    />
+          {selectedChat && !canEdit && (
+            <p className="banner">
+              Только просмотр. Для редактирования нужен активный чат и права администратора
+              одобренной организации.
+            </p>
+          )}
+          <fieldset
+            style={{ border: 0, padding: 0, minWidth: 0 }}
+            disabled={!canEdit || saving || loading}
+          >
+            <div className="form-grid">
+              {selectedChat && (
+                <>
+                  <div className="full">
+                    <div className="tag-row" style={{ marginBottom: 10 }}>
+                      <span className="badge">policy_version: {selectedChat.policy_version}</span>
+                      {org?.shadow_mode && (
+                        <span className="badge badge-warn">
+                          Теневой режим включён для всей организации
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div>
-                    <label className="field-label" htmlFor="fc-medium">
-                      medium_threshold (0–100)
-                    </label>
-                    <input
-                      id="fc-medium"
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={fcMediumThreshold}
-                      onChange={(event) => setFcMediumThreshold(Number(event.target.value))}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label" htmlFor="fc-high">
-                      high_threshold (0–100)
-                    </label>
-                    <input
-                      id="fc-high"
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={fcHighThreshold}
-                      onChange={(event) => setFcHighThreshold(Number(event.target.value))}
-                    />
-                  </div>
-                </div>
-                <p className="inline-note">medium_threshold не может быть больше high_threshold.</p>
-
-                <div className="mt-12">
-                  <span className="field-label">external_providers — внешние провайдеры</span>
-                  <div className="cat-check-grid">
-                    {EXTERNAL_PROVIDERS.map((provider) => (
-                      <label key={provider.value}>
-                        <input
-                          type="checkbox"
-                          checked={fcProviders.includes(provider.value)}
-                          onChange={() => toggleProvider(provider.value)}
-                        />
-                        {provider.label}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="lols-key-box mt-12">
-                  <div>
-                    <label className="field-label" htmlFor="rules-lols-key">
-                      lols_api_key — BYOK ключ (только на запись)
-                    </label>
-                    <input
-                      id="rules-lols-key"
-                      type="password"
-                      autoComplete="new-password"
-                      value={lolsKey}
-                      disabled={clearLolsKey}
-                      onChange={(event) => setLolsKey(event.target.value)}
-                      placeholder={
-                        lolsKeyConfigured
-                          ? "Ключ сохранён — введите новый для замены"
-                          : "Введите ключ LOLS"
-                      }
-                    />
-                    <p className="inline-note">
-                      Сохранённый ключ никогда не показывается и не возвращается API. Пустое поле не
-                      меняет ключ.
-                    </p>
-                  </div>
-                  <div className="lols-key-status">
-                    <span className={lolsKeyConfigured ? "badge badge-ok" : "badge"}>
-                      {lolsKeyConfigured ? "ключ сохранён" : "ключ не задан"}
-                    </span>
-                    {lolsKeyConfigured && (
-                      <label className="checkbox-inline">
-                        <input
-                          type="checkbox"
-                          checked={clearLolsKey}
-                          onChange={(event) => setClearLolsKey(event.target.checked)}
-                        />
-                        Очистить сохранённый ключ
-                      </label>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="form-section">
-                <h3>Фильтры типов контента</h3>
-                <p className="inline-note">
-                  Управляет тем, какие типы контента бот проверяет или ограничивает в чате.
-                </p>
-                <div className="cat-check-grid">
                   <label>
-                    <input
-                      type="checkbox"
-                      checked={cfForwards}
-                      onChange={(event) => setCfForwards(event.target.checked)}
-                    />
-                    forwards — пересылки
+                    Режим модерации
+                    <select id="rules-mode" value={mode} onChange={(e) => setMode(e.target.value)}>
+                      <option value="off">Выключено</option>
+                      <option value="review">Ручная проверка</option>
+                      <option value="auto">Автоматические санкции</option>
+                    </select>
                   </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={cfChannelPosts}
-                      onChange={(event) => setCfChannelPosts(event.target.checked)}
-                    />
-                    channel_posts — посты каналов
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={cfStickers}
-                      onChange={(event) => setCfStickers(event.target.checked)}
-                    />
-                    stickers — стикеры
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={cfLinks}
-                      onChange={(event) => setCfLinks(event.target.checked)}
-                    />
-                    links — ссылки
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={cfAutoUnpin}
-                      onChange={(event) => setCfAutoUnpin(event.target.checked)}
-                    />
-                    auto_unpin_channel_comments — авто-открепление комментариев каналов
-                  </label>
-                </div>
-                <div className="mt-12">
-                  <label className="field-label" htmlFor="rules-sticker-packs">
-                    sticker_packs — стоп-наборы стикеров через запятую
-                  </label>
-                  <input
-                    id="rules-sticker-packs"
-                    type="text"
-                    value={stickerPacks}
-                    onChange={(event) => setStickerPacks(event.target.value)}
-                    placeholder="spam_pack, scam_stickers"
-                  />
-                  <p className="inline-note">
-                    Названия или ссылки на стикер-паки, которые считаются нежелательными.
-                  </p>
-                </div>
-              </div>
-
-              <div className="form-section">
-                <h3>Ночной режим / Анти-рейд</h3>
-                <div className="checkbox-row">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={arEnabled}
-                      onChange={(event) => setArEnabled(event.target.checked)}
-                    />
-                    Включить автоматическую защиту от рейдов и флуда
-                  </label>
-                </div>
-                <p className="inline-note">
-                  Порог вступлений в минуту для детекции волны, защита от дублирующихся инвайтов и
-                  ограничения в ночное время. Остальные ключи antiraid сохраняются автоматически.
-                </p>
-                <div className="form-grid">
-                  <div>
-                    <label className="field-label" htmlFor="ar-joins-per-minute">
-                      joins_per_minute — порог вступлений в минуту
-                    </label>
-                    <input
-                      id="ar-joins-per-minute"
-                      type="number"
-                      min={1}
-                      value={arJoinsPerMinute}
-                      onChange={(event) => setArJoinsPerMinute(Number(event.target.value))}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label" htmlFor="ar-duplicate">
-                      duplicate_threshold — порог дубликатов
-                    </label>
-                    <input
-                      id="ar-duplicate"
-                      type="number"
-                      min={1}
-                      value={arDuplicateThreshold}
-                      onChange={(event) => setArDuplicateThreshold(Number(event.target.value))}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label" htmlFor="ar-protection-ttl">
-                      protection_ttl_seconds — TTL защиты, сек (если используется)
-                    </label>
-                    <input
-                      id="ar-protection-ttl"
-                      type="number"
-                      min={1}
-                      value={arProtectionTtl}
-                      onChange={(event) => setArProtectionTtl(event.target.value)}
-                      placeholder="например, 3600"
-                    />
-                  </div>
-                </div>
-
-                <div className="mt-16">
-                  <span className="field-label">night_mode — ночной режим</span>
                   <div className="checkbox-row">
                     <label>
                       <input
                         type="checkbox"
-                        checked={nightEnabled}
-                        onChange={(event) => setNightEnabled(event.target.checked)}
+                        checked={shadow}
+                        onChange={(e) => setShadow(e.target.checked)}
                       />
-                      night_mode.enabled — включить ночной режим
+                      Теневой режим чата — записывать решения без санкций
+                    </label>
+                  </div>
+                  <label>
+                    Порог проверки (0–100)
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={review}
+                      onChange={(e) => setReview(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Порог блокировки (0–100)
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={block}
+                      onChange={(e) => setBlock(e.target.value)}
+                    />
+                  </label>
+                  <div className="full">
+                    <h3>Санкции за повторные нарушения</h3>
+                    <p className="inline-note">
+                      В автоматическом режиме сообщение удаляется. Выберите дополнительную меру
+                      начиная с указанного номера нарушения. Одно удаление не добавляет страйк.
+                      Возможности зависят от платформы.
+                    </p>
+                    {stages.map((stage, index) => {
+                      const update = (next: PunishmentStage) =>
+                        setStages(stages.map((item, i) => (i === index ? next : item)));
+                      return (
+                        <div className="inline-actions" key={`stage-${index}`}>
+                          <label>
+                            Нарушение
+                            <input
+                              type="number"
+                              min={1}
+                              disabled={!index}
+                              value={stage.strike || ""}
+                              onChange={(e) => update({ ...stage, strike: Number(e.target.value) })}
+                            />
+                          </label>
+                          <label>
+                            Санкция
+                            <select
+                              value={stage.action}
+                              onChange={(e) =>
+                                update({
+                                  strike: stage.strike,
+                                  action: e.target.value,
+                                  ...(e.target.value === "mute" ? { minutes: 60 } : {}),
+                                })
+                              }
+                            >
+                              <option value="warn">Предупреждение</option>
+                              <option value="delete">Только удаление</option>
+                              <option value="mute">Мут</option>
+                              <option value="kick">Исключение</option>
+                              <option value="ban">Бан</option>
+                            </select>
+                          </label>
+                          {stage.action === "mute" && (
+                            <label>
+                              Минуты мута
+                              <input
+                                type="number"
+                                min={1}
+                                value={stage.minutes || ""}
+                                onChange={(e) =>
+                                  update({ ...stage, minutes: Number(e.target.value) })
+                                }
+                              />
+                            </label>
+                          )}
+                          {!!index && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-small"
+                              onClick={() => setStages(stages.filter((_, i) => i !== index))}
+                            >
+                              Убрать ступень
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-small mt-12"
+                      onClick={() =>
+                        setStages([
+                          ...stages,
+                          { strike: stages[stages.length - 1].strike + 1, action: "warn" },
+                        ])
+                      }
+                    >
+                      Добавить ступень
+                    </button>
+                    <h3>Категории проверки</h3>
+                    <div className="cat-check-grid">
+                      {ALL_CATEGORIES.map((category) => (
+                        <label key={category}>
+                          <input
+                            type="checkbox"
+                            checked={categories.includes(category)}
+                            onChange={(e) =>
+                              setCategories(
+                                e.target.checked
+                                  ? [...categories, category]
+                                  : categories.filter((item) => item !== category),
+                              )
+                            }
+                          />
+                          {categoryLabel(category)}
+                        </label>
+                      ))}
+                    </div>
+                    <div className="checkbox-row">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={!!links.allow_invites}
+                          onChange={(e) => setLinks({ ...links, allow_invites: e.target.checked })}
+                        />
+                        Разрешать ссылки-приглашения
+                      </label>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={links.deny_shorteners !== false}
+                          onChange={(e) =>
+                            setLinks({ ...links, deny_shorteners: e.target.checked })
+                          }
+                        />
+                        Запрещать сокращённые ссылки
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="full">
+                    <label className="field-label" htmlFor="rules-custom">
+                      Что разрешено и запрещено — инструкции для LLM-судьи
+                    </label>
+                    <textarea
+                      id="rules-custom"
+                      rows={5}
+                      maxLength={4000}
+                      value={customRules}
+                      onChange={(event) => setCustomRules(event.target.value)}
+                      placeholder="Запрещено публиковать реферальные ссылки и рекламу без согласования администрации."
+                    />
+                  </div>
+
+                  <div className="full">
+                    <label className="field-label" htmlFor="rules-text">
+                      Правила для участников (/rules)
+                    </label>
+                    <textarea
+                      id="rules-text"
+                      rows={5}
+                      value={rulesText}
+                      onChange={(event) => setRulesText(event.target.value)}
+                      placeholder="Текст правил, который бот показывает участникам."
+                    />
+                  </div>
+
+                  <div className="full">
+                    <label className="field-label" htmlFor="rules-welcome">
+                      Приветствие новых участников
+                    </label>
+                    <textarea
+                      id="rules-welcome"
+                      rows={3}
+                      value={welcomeText}
+                      onChange={(event) => setWelcomeText(event.target.value)}
+                    />
+                  </div>
+
+                  <div className="full">
+                    <label className="field-label" htmlFor="rules-stop-words">
+                      Стоп-слова и фразы — через запятую или с новой строки
+                    </label>
+                    <textarea
+                      id="rules-stop-words"
+                      rows={3}
+                      value={stopWords}
+                      onChange={(event) => setStopWords(event.target.value)}
+                      placeholder="казино, ставки, промокод"
+                    />
+                    <label className="field-label" htmlFor="rules-allow">
+                      Белый список участников — ID или имена пользователей через запятую
+                    </label>
+                    <textarea
+                      id="rules-allow"
+                      rows={2}
+                      value={allow}
+                      onChange={(e) => setAllow(e.target.value)}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            {selectedChat && (
+              <>
+                <div className="form-section">
+                  <h3>Фейс-контроль и умная капча</h3>
+                  <p className="inline-note">
+                    Локальная оценка возраста/риска профиля выполняется без внешних запросов.
+                    Внешняя проверка при недоступности провайдера работает fail-open и не блокирует
+                    вступление.
+                  </p>
+                  <div className="checkbox-row">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={fcEnabled}
+                        onChange={(event) => setFcEnabled(event.target.checked)}
+                      />
+                      enabled — включить фейс-контроль
                     </label>
                     <label>
                       <input
                         type="checkbox"
-                        checked={nightRestrictNew}
-                        onChange={(event) => setNightRestrictNew(event.target.checked)}
+                        checked={fcCaptchaEnabled}
+                        onChange={(event) => setFcCaptchaEnabled(event.target.checked)}
                       />
-                      night_mode.restrict_new — ограничивать новых участников
+                      captcha_enabled — умная капча
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={fcBlockFolder}
+                        onChange={(event) => setFcBlockFolder(event.target.checked)}
+                      />
+                      block_folder_invites — блокировать вступления по папкам
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={fcExternalEnabled}
+                        onChange={(event) => setFcExternalEnabled(event.target.checked)}
+                      />
+                      external_check_enabled — внешняя проверка
                     </label>
                   </div>
+
                   <div className="form-grid mt-12">
                     <div>
-                      <label className="field-label" htmlFor="night-start">
-                        night_mode.start — начало (HH:MM)
+                      <label className="field-label" htmlFor="fc-captcha-timeout">
+                        captcha_timeout_seconds (15–900)
                       </label>
                       <input
-                        id="night-start"
-                        type="time"
-                        value={nightStart}
-                        onChange={(event) => setNightStart(event.target.value)}
+                        id="fc-captcha-timeout"
+                        type="number"
+                        min={15}
+                        max={900}
+                        value={fcCaptchaTimeout}
+                        onChange={(event) => setFcCaptchaTimeout(Number(event.target.value))}
                       />
                     </div>
                     <div>
-                      <label className="field-label" htmlFor="night-end">
-                        night_mode.end — окончание (HH:MM)
+                      <label className="field-label" htmlFor="fc-medium">
+                        medium_threshold (0–100)
                       </label>
                       <input
-                        id="night-end"
-                        type="time"
-                        value={nightEnd}
-                        onChange={(event) => setNightEnd(event.target.value)}
+                        id="fc-medium"
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={fcMediumThreshold}
+                        onChange={(event) => setFcMediumThreshold(Number(event.target.value))}
                       />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="fc-high">
+                        high_threshold (0–100)
+                      </label>
+                      <input
+                        id="fc-high"
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={fcHighThreshold}
+                        onChange={(event) => setFcHighThreshold(Number(event.target.value))}
+                      />
+                    </div>
+                  </div>
+                  <p className="inline-note">
+                    medium_threshold не может быть больше high_threshold.
+                  </p>
+
+                  <div className="mt-12">
+                    <span className="field-label">external_providers — внешние провайдеры</span>
+                    <div className="cat-check-grid">
+                      {EXTERNAL_PROVIDERS.map((provider) => (
+                        <label key={provider.value}>
+                          <input
+                            type="checkbox"
+                            checked={fcProviders.includes(provider.value)}
+                            onChange={() => toggleProvider(provider.value)}
+                          />
+                          {provider.label}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="lols-key-box mt-12">
+                    <div>
+                      <label className="field-label" htmlFor="rules-lols-key">
+                        lols_api_key — BYOK ключ (только на запись)
+                      </label>
+                      <input
+                        id="rules-lols-key"
+                        type="password"
+                        autoComplete="new-password"
+                        value={lolsKey}
+                        disabled={clearLolsKey}
+                        onChange={(event) => setLolsKey(event.target.value)}
+                        placeholder={
+                          lolsKeyConfigured
+                            ? "Ключ сохранён — введите новый для замены"
+                            : "Введите ключ LOLS"
+                        }
+                      />
+                      <p className="inline-note">
+                        Сохранённый ключ никогда не показывается и не возвращается API. Пустое поле
+                        не меняет ключ.
+                      </p>
+                    </div>
+                    <div className="lols-key-status">
+                      <span className={lolsKeyConfigured ? "badge badge-ok" : "badge"}>
+                        {lolsKeyConfigured ? "ключ сохранён" : "ключ не задан"}
+                      </span>
+                      {lolsKeyConfigured && (
+                        <label className="checkbox-inline">
+                          <input
+                            type="checkbox"
+                            checked={clearLolsKey}
+                            onChange={(event) => setClearLolsKey(event.target.checked)}
+                          />
+                          Очистить сохранённый ключ
+                        </label>
+                      )}
                     </div>
                   </div>
                 </div>
-              </div>
-            </>
-          )}
 
-          {saveError && <div className="error-text">{saveError}</div>}
+                <div className="form-section">
+                  <h3>Фильтры типов контента</h3>
+                  <p className="inline-note">
+                    Управляет тем, какие типы контента бот проверяет или ограничивает в чате.
+                  </p>
+                  <div className="cat-check-grid">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={cfForwards}
+                        onChange={(event) => setCfForwards(event.target.checked)}
+                      />
+                      forwards — пересылки
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={cfChannelPosts}
+                        onChange={(event) => setCfChannelPosts(event.target.checked)}
+                      />
+                      channel_posts — посты каналов
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={cfStickers}
+                        onChange={(event) => setCfStickers(event.target.checked)}
+                      />
+                      stickers — стикеры
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={cfLinks}
+                        onChange={(event) => setCfLinks(event.target.checked)}
+                      />
+                      links — ссылки
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={cfAutoUnpin}
+                        onChange={(event) => setCfAutoUnpin(event.target.checked)}
+                      />
+                      auto_unpin_channel_comments — авто-открепление комментариев каналов
+                    </label>
+                  </div>
+                  <div className="mt-12">
+                    <label className="field-label" htmlFor="rules-sticker-packs">
+                      sticker_packs — стоп-наборы стикеров через запятую
+                    </label>
+                    <input
+                      id="rules-sticker-packs"
+                      type="text"
+                      value={stickerPacks}
+                      onChange={(event) => setStickerPacks(event.target.value)}
+                      placeholder="spam_pack, scam_stickers"
+                    />
+                    <p className="inline-note">
+                      Названия или ссылки на стикер-паки, которые считаются нежелательными.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="form-section">
+                  <h3>Ночной режим / Анти-рейд</h3>
+                  <div className="checkbox-row">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={arEnabled}
+                        onChange={(event) => setArEnabled(event.target.checked)}
+                      />
+                      Включить автоматическую защиту от рейдов и флуда
+                    </label>
+                  </div>
+                  <p className="inline-note">
+                    Порог вступлений в минуту для детекции волны, защита от дублирующихся инвайтов и
+                    ограничения в ночное время. Остальные ключи antiraid сохраняются автоматически.
+                  </p>
+                  <div className="form-grid">
+                    <div>
+                      <label className="field-label" htmlFor="ar-joins-per-minute">
+                        joins_per_minute — порог вступлений в минуту
+                      </label>
+                      <input
+                        id="ar-joins-per-minute"
+                        type="number"
+                        min={1}
+                        value={arJoinsPerMinute}
+                        onChange={(event) => setArJoinsPerMinute(Number(event.target.value))}
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="ar-duplicate">
+                        duplicate_threshold — порог дубликатов
+                      </label>
+                      <input
+                        id="ar-duplicate"
+                        type="number"
+                        min={1}
+                        value={arDuplicateThreshold}
+                        onChange={(event) => setArDuplicateThreshold(Number(event.target.value))}
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="ar-protection-ttl">
+                        protection_ttl_seconds — TTL защиты, сек (если используется)
+                      </label>
+                      <input
+                        id="ar-protection-ttl"
+                        type="number"
+                        min={1}
+                        value={arProtectionTtl}
+                        onChange={(event) => setArProtectionTtl(event.target.value)}
+                        placeholder="например, 3600"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="mt-16">
+                    <span className="field-label">night_mode — ночной режим</span>
+                    <div className="checkbox-row">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={nightEnabled}
+                          onChange={(event) => setNightEnabled(event.target.checked)}
+                        />
+                        night_mode.enabled — включить ночной режим
+                      </label>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={nightRestrictNew}
+                          onChange={(event) => setNightRestrictNew(event.target.checked)}
+                        />
+                        night_mode.restrict_new — ограничивать новых участников
+                      </label>
+                    </div>
+                    <div className="form-grid mt-12">
+                      <div>
+                        <label className="field-label" htmlFor="night-start">
+                          night_mode.start — начало (HH:MM)
+                        </label>
+                        <input
+                          id="night-start"
+                          type="time"
+                          value={nightStart}
+                          onChange={(event) => setNightStart(event.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="field-label" htmlFor="night-end">
+                          night_mode.end — окончание (HH:MM)
+                        </label>
+                        <input
+                          id="night-end"
+                          type="time"
+                          value={nightEnd}
+                          onChange={(event) => setNightEnd(event.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </fieldset>
+          {saveError && (
+            <div role="alert" className="error-text">
+              {saveError}
+            </div>
+          )}
           {saveSuccess && <div className="success-text">{saveSuccess}</div>}
           {selectedChat && (
             <div className="inline-actions">
@@ -724,7 +984,7 @@ export function Rules() {
                 type="button"
                 className="btn btn-primary"
                 onClick={() => void save()}
-                disabled={saving}
+                disabled={saving || loading || !canEdit}
               >
                 {saving && <span className="spinner" />}
                 {saving ? "Сохраняем..." : "Сохранить настройки"}
@@ -734,7 +994,7 @@ export function Rules() {
               </span>
             </div>
           )}
-          {selectedChat && (
+          {selectedChat && canEdit && (
             <PolicyTools
               key={selectedChat.id}
               chatId={selectedChat.id}

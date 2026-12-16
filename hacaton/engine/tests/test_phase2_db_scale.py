@@ -37,7 +37,7 @@ from app.services.maintenance_service import (
     run_db_maintenance_cycle,
     try_advisory_xact_lock,
 )
-from tests.conftest import INTERNAL_HEADERS, TEST_DB, approve_test_org
+from tests.conftest import INTERNAL_HEADERS, TEST_DB, approve_test_org, provision_groups
 
 ENGINE_ROOT = Path(__file__).resolve().parents[1]
 
@@ -230,6 +230,7 @@ async def test_org_quota_chats_webhooks_and_event_rate(
         org.max_events_per_minute = 2
         await session.commit()
 
+    await provision_groups(org_id, "-99001")
     first_chat = await client.post(
         "/internal/chats/ensure",
         headers=INTERNAL_HEADERS,
@@ -246,7 +247,7 @@ async def test_org_quota_chats_webhooks_and_event_rate(
         headers=INTERNAL_HEADERS,
         json={
             "org_id": org_id,
-            "platform": "telegram",
+            "platform": "vk",
             "external_chat_id": "-99002",
             "title": "Second",
         },

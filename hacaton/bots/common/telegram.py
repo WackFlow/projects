@@ -410,8 +410,35 @@ def build_review_keyboard(incident_id: int | str) -> Any:
     )
 
 
+DELETE_ACTIONS = {"delete_message", "delete_user_messages", "delete_range"}
+RESTRICT_ACTIONS = {"mute", "unmute", "ban", "unban", "kick"}
+
+
 class TelegramExecutor:
     """Исполняет Action через Telegram Bot API с повторами при flood control."""
+
+    async def can_execute(self, chat_id: int, actions: list[dict[str, Any]]) -> bool:
+        rights: dict[int, set[str]] = {}
+        for action in actions:
+            kind = action["type"]
+            if kind not in DELETE_ACTIONS | RESTRICT_ACTIONS:
+                continue
+            flag = "can_delete_messages" if kind in DELETE_ACTIONS else "can_restrict_members"
+            params = action.get("params") or {}
+            for target in [params.get("chat_id", chat_id), *(params.get("target_chat_ids") or [])]:
+                rights.setdefault(int(target), set()).add(flag)
+        for target_id, required in rights.items():
+            try:
+                member = await self.bot.get_chat_member(chat_id=target_id, user_id=self.bot.id)
+                status = getattr(member.status, "value", member.status)
+            except Exception:
+                return False
+            if status != "creator" and (
+                status != "administrator"
+                or not all(getattr(member, f, False) is True for f in required)
+            ):
+                return False
+        return True
 
     def __init__(self, bot: Any, brand: str = "ChatShield") -> None:
         self.bot = bot
@@ -498,6 +525,8 @@ class TelegramExecutor:
             await self._throttle()
             try:
                 result = await factory()
+                if result is False or result is None:
+                    return CallOutcome(ok=False, detail="Telegram не подтвердил действие")
                 return CallOutcome(ok=True, result=result)
             except TelegramRetryAfter as exc:
                 retry_after = getattr(exc, "retry_after", 1)

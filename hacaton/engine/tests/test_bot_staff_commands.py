@@ -33,9 +33,15 @@ async def test_bot_ranks_are_local_and_revocable(client: AsyncClient) -> None:
     chat = "-82001"
     _, _, chat_id = await _setup_chat(client, chat)
     await _setup_chat(client, "-82002")
+    assert not (await _command(client, chat, "rank", "20", "senior"))["ok"]
+    assert "Ранги не назначены" in (await _command(client, chat, "staff", admin=True))["text"]
+    for args in [("20 OR 1=1", "helper"), ("20", "helper'; DROP TABLE chat_ranks;--")]:
+        assert not (await _command(client, chat, "rank", *args, admin=True))["ok"]
     for args in [("@name", "helper"), ("0", "helper"), ("20", "admin"), ("20",)]:
         assert not (await _command(client, chat, "rank", *args, admin=True))["ok"]
     assert (await _command(client, chat, "/rank", "20", "helper", admin=True))["ok"]
+    assert not (await _command(client, chat, "rank", "30", "senior"))["ok"]
+    assert "30:" not in (await _command(client, chat, "staff", admin=True))["text"]
     assert "20: helper" in (await _command(client, chat, "staff"))["text"]
     assert not (await _command(client, "-82002", "staff"))["ok"]
     assert (await _command(client, chat, "!диаг"))["actions"][0]["type"] == "bot_diag"

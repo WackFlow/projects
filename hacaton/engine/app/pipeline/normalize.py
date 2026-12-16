@@ -154,9 +154,18 @@ LATIN_TO_CYRILLIC_MULTI: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("yu", ("ю",)),
     ("yo", ("е",)),
     ("ye", ("е",)),
+    ("ja", ("я",)),
+    ("ju", ("ю",)),
+    ("jo", ("е",)),
+    ("je", ("е",)),
+    ("ia", ("иа", "я")),
+    ("iu", ("иу", "ю")),
+    ("io", ("ио", "е")),
 )
+LATIN_SINGLE_ALTERNATIVES = {"c": ("ц", "к", "с"), "x": ("кс", "х"), "j": ("й", "ж")}
 LATIN_ENDING_COMBOS = frozenset({"iy", "ii", "yi", "yy"})
 MAX_TRANSLIT_VARIANTS = 24
+MAX_TRANSLIT_TOKEN_LENGTH = 64
 
 
 def cyrillic_to_latin(text: str) -> str:
@@ -169,7 +178,7 @@ def cyrillic_to_latin(text: str) -> str:
 @lru_cache(maxsize=120_000)
 def latin_to_cyrillic_variants(token: str) -> tuple[str, ...]:
     value = token.casefold().replace("ё", "е")
-    if not value or not any("a" <= ch <= "z" for ch in value):
+    if len(value) > MAX_TRANSLIT_TOKEN_LENGTH or not any("a" <= ch <= "z" for ch in value):
         return (value,)
     results: list[str] = []
     seen: set[str] = set()
@@ -199,11 +208,16 @@ def latin_to_cyrillic_variants(token: str) -> tuple[str, ...]:
                 # Не схлопываем "yy" в диграф: обрабатываем как конец слова выше.
                 for replacement in replacements:
                     dfs(pos + len(pattern), out + replacement)
+                # Сохраняем и раздельное чтение j: ju → ю, йу или жу (jurnal).
+                if ch == "j":
+                    break
                 return
-        if ch == "c":
-            for replacement in ("ц", "к"):
+        if ch in LATIN_SINGLE_ALTERNATIVES:
+            for replacement in LATIN_SINGLE_ALTERNATIVES[ch]:
                 dfs(pos + 1, out + replacement)
             return
+        if ch == "i" and pos + 1 == len(value) and out and out[-1] in CYRILLIC_VOWELS:
+            dfs(pos + 1, out + "й")
         if ch == "y":
             prev = out[-1] if out else ""
             if prev in CYRILLIC_VOWELS:

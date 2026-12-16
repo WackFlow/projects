@@ -246,6 +246,8 @@ async def answers_loop(bot: Bot, client: EngineClient) -> None:
 
 def build_router() -> Router:
     support_router = Router()
+    support_router.message.filter(F.chat.type == "private")
+    support_router.callback_query.filter(F.message.chat.type == "private")
 
     @support_router.message(CommandStart())
     async def start_handler(message: Message, client: EngineClient, settings: BotSettings) -> None:

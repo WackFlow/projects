@@ -114,10 +114,11 @@ from app.services.auth_service import (
     revoke_all_user_sessions,
     revoke_session_row,
     user_is_superadmin,
-    user_primary_org,
+    user_organizations,
 )
 from app.services.behavior_service import rule_fp_report
 from app.services.capabilities_service import capabilities_payload
+from app.services.chat_binding import telegram_group, unlink_group
 from app.services.chat_validation import (
     validate_content_filters as _validate_content_filters,
 )
@@ -938,38 +939,9 @@ class TelegramLinkStatusRequest(BaseModel):
 
 
 async def _panel_organizations_payload(session: AsyncSession, user: User) -> dict[str, Any]:
-    rows = list(
-        (
-            await session.execute(
-                select(Membership, Organization)
-                .join(Organization, Organization.id == Membership.org_id)
-                .where(
-                    Membership.user_id == user.id,
-                    Organization.deleted_at.is_(None),
-                )
-                .order_by(Membership.id.asc())
-            )
-        ).all()
-    )
-    primary_org, _role = await user_primary_org(session, user)
-    active_org_id = primary_org.id if primary_org is not None else None
-    return {
-        "active_org_id": active_org_id,
-        "organizations": [
-            {
-                "id": org.id,
-                "name": org.name,
-                "slug": org.slug,
-                "status": org.status,
-                "role": membership.role,
-                "is_demo": bool(org.is_demo),
-                "plan": org.plan,
-                "shadow_mode": bool(org.shadow_mode),
-                "is_active": org.id == active_org_id,
-            }
-            for membership, org in rows
-        ],
-    }
+    result = await user_organizations(session, user)
+    result.pop("org")
+    return result
 
 
 @router.get("/organizations")
@@ -1919,7 +1891,7 @@ async def panel_telegram_link_code(
     code = await issue_token(
         session, kind="chat_link", org_id=ctx.org.id, ttl_seconds=900, short=True
     )
-    deep_link = f"https://t.me/{bot_username}?startgroup={code}" if bot_username else None
+    deep_link = f"https://t.me/{bot_username}?startgroup=true" if bot_username else None
     await audit(
         session,
         org_id=ctx.org.id,
@@ -2095,6 +2067,27 @@ async def list_chats(
         "next_cursor": next_cursor,
         "has_more": has_more,
     }
+
+
+@router.post("/chats/{chat_id}/unlink")
+async def panel_unlink_chat(
+    chat_id: int, ctx: AuthContext = Depends(require_org), session: AsyncSession = Depends(get_db)
+) -> dict[str, bool]:
+    if (
+        ctx.org is None
+        or ctx.org.is_demo
+        or ctx.role != "owner"
+        or ctx.org.owner_user_id != ctx.user.id
+    ):
+        raise HTTPException(403, "Требуется владелец организации")
+    chat = await _owned_chat(session, ctx, chat_id)
+    if not telegram_group(chat.platform, chat.external_id):
+        raise HTTPException(400, "Можно отключить только группу Telegram")
+    await unlink_group(
+        session, chat.external_id, expected_chat_id=chat.id, actor_user_id=ctx.user.id
+    )
+    await session.commit()
+    return {"ok": True}
 
 
 @router.get("/chats/{chat_id}")
@@ -2972,7 +2965,7 @@ async def create_chat_link_code(
     )
     settings = get_settings()
     bot_username = settings.telegram_moderator_bot_username.lstrip("@")
-    deep_link = f"https://t.me/{bot_username}?startgroup={code}" if bot_username else None
+    deep_link = f"https://t.me/{bot_username}?startgroup=true" if bot_username else None
     await session.commit()
     return {
         "code": code,
@@ -3162,16 +3155,33 @@ async def patch_incident(
         and incident.chat_id
     ):
         incident.action_taken = payload.action
-        session.add(
-            Strike(
-                chat_id=incident.chat_id,
-                platform_user_id=incident.platform_user_id,
-                incident_id=incident.id,
-                kind=payload.action,
-                reason=incident.category or "подтверждено модератором",
-                active=True,
-            )
+        pending = incident.platform == "telegram" and payload.action == "ban"
+        strike = Strike(
+            chat_id=incident.chat_id,
+            platform_user_id=incident.platform_user_id,
+            incident_id=incident.id,
+            kind=payload.action,
+            reason=incident.category or "подтверждено модератором",
+            active=not pending,
         )
+        session.add(strike)
+        if pending:
+            chat = await _owned_chat(session, ctx, incident.chat_id)
+            await session.flush()
+            execution = await enqueue_action(
+                session,
+                org_id=ctx.org.id,
+                chat=chat,
+                action_type="ban",
+                action_payload={
+                    "type": "ban",
+                    "user_id": incident.platform_user_id,
+                    "params": {"pending_strike_id": strike.id},
+                },
+                chat_external_id=chat.external_id,
+                verdict={"source": "panel_incident"},
+            )
+            execution.incident_id = incident.id
     if payload.status == "rejected":
         incident.action_taken = "rejected"
     await audit(

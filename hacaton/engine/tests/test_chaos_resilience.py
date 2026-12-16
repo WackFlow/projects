@@ -444,7 +444,12 @@ async def test_link_and_policy_update_preserve_both_changes(client: AsyncClient)
             client.post(
                 "/internal/link-chat",
                 headers=INTERNAL_HEADERS,
-                json={"code": code, "external_chat_id": chat.external_id, "title": "Linked"},
+                json={
+                    "code": code,
+                    "external_chat_id": chat.external_id,
+                    "title": "Linked",
+                    "actor_telegram_id": 10,
+                },
             ),
             client.patch(
                 f"/api/panel/chats/{chat.id}",

@@ -282,6 +282,8 @@ class FakeEngine:
         detail: str = "",
         error_type: str = "",
         error_code: int | None = None,
+        idempotency_key: str | None = None,
+        claim_generation: int | None = None,
     ) -> dict[str, Any]:
         if execution_id in self.fail_complete_ids:
             raise EngineError("queue complete failed", 500)
@@ -918,6 +920,11 @@ async def test_delegated_commands_reach_engine_without_native_privileges(text: s
     )
     message = _message(text=text, from_user=_user(10), reply_to_message=_reply_message())
     await _dispatch_message(message, bot=bot, client=client)
+    if text.startswith("/rank"):
+        assert not client.commands and not client.events
+        assert [name for name, _ in bot.calls] == ["delete_message", "get_chat_member"]
+        assert bot.calls[-1][1]["user_id"] == 10
+        return
     (request,) = client.commands
     command, *args = text[1:].split()
     assert request["command"] == command
@@ -929,6 +936,106 @@ async def test_delegated_commands_reach_engine_without_native_privileges(text: s
     assert [item["action_type"] for item in client.report_calls[0]] == ["reply"]
     assert bot.calls[-1][1]["text"] == "Нет прав"
     assert "reply_markup" not in bot.calls[-1][1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["mute", "unmute", "ban", "del"])
+@pytest.mark.parametrize("allowed", [False, True])
+async def test_live_rights_before_command_execution(command: str, allowed: bool) -> None:
+    bot = FakeBot()
+    bot.admin_ids.add(10)
+    deleting = command == "del"
+    bot.bot_member.can_delete_messages = allowed if deleting else True
+    bot.bot_member.can_restrict_members = True if deleting else allowed
+    action = {
+        "type": "delete_message" if deleting else command,
+        "message_id": "50",
+        "user_id": "42",
+        "duration_minutes": 60,
+        "params": {} if deleting else {"execution_id": 34, "idempotency_key": "act-34"},
+    }
+    method = {"del": "delete_message", "ban": "ban_chat_member"}.get(
+        command, "restrict_chat_member"
+    )
+
+    class Client(FakeEngine):
+        async def complete_action_queue_item(
+            self, execution_id: int, **kwargs: Any
+        ) -> dict[str, Any]:
+            assert execution_id == 34 and kwargs["idempotency_key"] == "act-34"
+            assert kwargs["claim_generation"] == 1
+            assert any(n == method for n, _ in bot.calls) is allowed
+            assert not any(n == "send_message" for n, _ in bot.calls)
+            return await super().complete_action_queue_item(execution_id, **kwargs)
+
+    client = Client(command_handler=lambda _: {"ok": True, "actions": [action], "text": "done"})
+    msg = _message(text=f"/{command}", from_user=_user(10), reply_to_message=_reply_message())
+    await _dispatch_message(msg, bot=bot, client=client)
+    assert [kw["user_id"] for n, kw in bot.calls if n == "get_chat_member"] == [10, bot.id]
+    assert any(n == method for n, _ in bot.calls) is allowed
+    if not deleting:
+        assert client.completed[0]["ok"] is allowed
+    texts = [kw["text"] for n, kw in bot.calls if n == "send_message"]
+    if allowed:
+        assert texts == ["done"]
+    else:
+        assert len(texts) == 1 and "администратором Telegram" in texts[0]
+
+
+@pytest.mark.asyncio
+async def test_telegram_false_result_suppresses_success() -> None:
+    class RejectBot(FakeBot):
+        async def ban_chat_member(self, **kwargs: Any) -> bool:
+            return False
+
+    bot = RejectBot()
+    bot.admin_ids.add(10)
+    action = {
+        "type": "ban",
+        "user_id": "42",
+        "params": {"execution_id": 12, "idempotency_key": "act-12"},
+    }
+    client = FakeEngine(
+        command_handler=lambda _: {
+            "ok": True,
+            "actions": [action, {"type": "reply", "text": "done"}],
+            "text": "done",
+        }
+    )
+    msg = _message(text="/ban", from_user=_user(10), reply_to_message=_reply_message())
+    await _dispatch_message(msg, bot=bot, client=client)
+    assert not client.completed[0]["ok"]
+    assert all(kw.get("text") != "done" for _, kw in bot.calls)
+    assert "администратором Telegram" in bot.calls[-1][1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_denial_cooldown_deletes_without_reply() -> None:
+    bot = FakeBot()
+    client = FakeEngine(command_handler=lambda _: {"ok": False, "silent": True, "text": "denied"})
+    await _dispatch_message(
+        _message(text="/ban 123456", from_user=_user(10)), bot=bot, client=client
+    )
+    assert [n for n, _ in bot.calls] == ["get_chat_member", "delete_message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["administrator", "creator"])
+async def test_rank_requires_live_superiority(status: str) -> None:
+    bot = FakeBot()
+    bot.member_overrides[10] = SimpleNamespace(status=status)
+    bot.member_overrides[42] = SimpleNamespace(status="administrator")
+    client = FakeEngine()
+    message = _message(text="/rank 42 helper", from_user=_user(10))
+    await _dispatch_message(message, bot=bot, client=client)
+    if status == "creator":
+        assert client.commands[0]["meta"]["telegram_creator"] is True
+    else:
+        assert not client.commands
+    bot.errors["get_chat_member"] = RuntimeError("offline")
+    client.commands.clear()
+    await _dispatch_message(message, bot=bot, client=client)
+    assert not client.commands
 
 
 @pytest.mark.asyncio

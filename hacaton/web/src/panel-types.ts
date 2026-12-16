@@ -62,6 +62,12 @@ export interface NightModeSettings {
   restrict_new: boolean;
 }
 
+export interface PunishmentStage {
+  strike: number;
+  action: string;
+  minutes?: number;
+}
+
 export interface PanelChatSettings {
   review_threshold: number;
   block_threshold: number;
@@ -70,7 +76,7 @@ export interface PanelChatSettings {
   rules_text: string | null;
   welcome_text: string | null;
   stop_words: string[] | null;
-  punishment_matrix: Record<string, unknown> | null;
+  punishment_matrix: PunishmentStage[] | null;
   link_policy: Record<string, unknown> | null;
   antiraid: Record<string, unknown> | null;
   content_filters?: ContentFiltersSettings | null;
@@ -78,11 +84,12 @@ export interface PanelChatSettings {
   join_requests?: JoinRequestsSettings | null;
   lols_api_key_configured?: boolean;
   admins?: unknown;
-  whitelist?: unknown;
+  whitelist?: string[];
   lockdown?: unknown;
 }
 
 export interface PanelChat {
+  shadow_mode?: boolean;
   id: number;
   platform: string;
   external_id: string;
@@ -105,6 +112,7 @@ export interface LinkCodeResponse {
 }
 
 export interface OrganizationItem {
+  shadow_mode?: boolean;
   id: number;
   name: string;
   slug: string;

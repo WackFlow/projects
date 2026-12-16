@@ -65,7 +65,9 @@ function startStaticServer(root) {
           }
           filePath = path.join(root, "index.html");
         }
-        res.writeHead(200, { "Content-Type": mime[path.extname(filePath)] || "application/octet-stream" });
+        res.writeHead(200, {
+          "Content-Type": mime[path.extname(filePath)] || "application/octet-stream",
+        });
         fs.createReadStream(filePath).pipe(res);
       } catch (err) {
         res.writeHead(500);
@@ -119,7 +121,11 @@ function superadminOverviewFixture() {
     organizations: { total: 1, by_status: { pending: 1, approved: 0 }, demo: 0 },
     users_total: 2,
     chats: { total: 0, by_platform: {} },
-    tickets: { total: 0, by_status: { open: 0, in_progress: 0, resolved: 0, closed: 0 }, unanswered: 0 },
+    tickets: {
+      total: 0,
+      by_status: { open: 0, in_progress: 0, resolved: 0, closed: 0 },
+      unanswered: 0,
+    },
     incidents: { total: 0, last_7d: 0 },
     last_7d: {
       messages: 0,
@@ -304,6 +310,43 @@ async function createMocks(page, initial) {
       return fulfillJson(route, 200, { linked: true, user: mePayload().user });
     }
     if (pathname === "/api/panel/chats" && method === "GET") {
+      return fulfillJson(route, 200, { items: state.chats ?? [] });
+    }
+    if (pathname === "/api/panel/telegram/link-code" && method === "POST") {
+      return fulfillJson(route, 200, {
+        code: "TEST42",
+        expires_in: 600,
+        moderator_bot_username: "@Example_bot",
+        command_hint: "/link CODE",
+        deep_link: null,
+      });
+    }
+    if (pathname === "/api/panel/telegram/link-status" && method === "POST") {
+      return fulfillJson(route, 200, {
+        used: body.code === "TEST42",
+        expired: false,
+        chats_count: 2,
+      });
+    }
+    if (pathname === "/api/panel/integrations" && ["GET", "PUT"].includes(method)) {
+      if (body?.vk_group_id) state.vkId = body.vk_group_id;
+      if (body?.max_bot_token) state.maxConfigured = true;
+      return fulfillJson(route, 200, {
+        ok: true,
+        vk: { group_id: state.vkId, connected_chat_id: state.vkId ? 41 : null },
+        max: { token_configured: !!state.maxConfigured },
+      });
+    }
+    if (pathname === "/api/panel/chats/42/unlink" && method === "POST") {
+      if (state.denyUnlink) return fail(403, "Только владелец может отвязать чат");
+      state.chats = state.chats.filter((chat) => chat.id !== 42);
+      return fulfillJson(route, 200, { ok: true });
+    }
+    if (pathname === "/api/panel/chats/42" && method === "PATCH") {
+      Object.assign(state.chats[1], body, { policy_version: 2 });
+      return fulfillJson(route, 200, state.chats[1]);
+    }
+    if (/^\/api\/panel\/chats\/\d+\/staff$/.test(pathname) && method === "GET") {
       return fulfillJson(route, 200, { items: [] });
     }
     if (pathname === "/api/panel/analytics/dashboard" && method === "GET") {
@@ -361,7 +404,9 @@ async function createMocks(page, initial) {
     if (pathname === "/api/panel/superadmin/blacklist" && method === "GET") {
       return fulfillJson(route, 200, { items: [] });
     }
-    const decisionMatch = pathname.match(/^\/api\/panel\/superadmin\/organizations\/(\d+)\/decision$/);
+    const decisionMatch = pathname.match(
+      /^\/api\/panel\/superadmin\/organizations\/(\d+)\/decision$/,
+    );
     if (decisionMatch && method === "POST") {
       const orgId = Number(decisionMatch[1]);
       if (state.staleDecision) {
@@ -508,9 +553,7 @@ async function flowSuperadminWithoutApprovedOrgs(browser, baseUrl) {
 
     await page.locator("#console-new-org-name").fill("Супер организация");
     await page.locator("#console-new-org-form button[type=submit]").click();
-    await page.waitForFunction(
-      () => document.querySelector("#console-org-select")?.value === "1",
-    );
+    await page.waitForFunction(() => document.querySelector("#console-org-select")?.value === "1");
     assert.equal(state.createdOrgs.at(-1)?.status, "approved");
     await page.getByRole("link", { name: "Обзор", exact: true }).waitFor();
     assert.equal(state.operationalCalls.length, 0, "still no work API calls after creating org");
@@ -551,6 +594,110 @@ async function flowApprovedUserCreatesNewOrg(browser, baseUrl) {
   }
 }
 
+async function flowChatSettings(browser, baseUrl) {
+  const { context, page, state, pageErrors } = await openPage(browser, baseUrl, {
+    orgs: [orgItem(40, "Основная", "approved", true)],
+    activeOrgId: 40,
+    boundTelegram: true,
+    chats: [41, 42].map((id) => ({
+      id,
+      title: `Группа ${id}`,
+      external_id: `-${id}`,
+      platform: id === 41 ? "vk" : "telegram",
+      status: "active",
+      mode: "review",
+      shadow_mode: false,
+      policy_version: 1,
+      settings: {
+        review_threshold: 40,
+        block_threshold: 70,
+        punishment_matrix: [
+          { strike: 1, action: "warn" },
+          { strike: 2, action: "mute", minutes: 30 },
+          { strike: 3, action: "ban" },
+        ],
+      },
+    })),
+  });
+  page.setDefaultTimeout(5000);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const tab = (name) => page.getByRole("tab", { name });
+  try {
+    await page.goto(`${baseUrl}/app/chats`);
+    await tab(/Telegram/).click();
+    state.orgs.push(orgItem(45, "Из Telegram", "approved"));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.locator('#console-org-select option[value="45"]').waitFor({ state: "attached" });
+    await tab(/VK/).click();
+    assert.equal(await page.locator("#tg-link-title").count(), 0);
+    await page.locator("#vk-group-id").fill("41");
+    await button("Сохранить VK").click();
+    await page.getByText(/VK-сообщество подключено/).waitFor();
+    await tab(/Max/).click();
+    assert.equal(await page.locator("#vk-group-id").count(), 0);
+    await page.locator("#max-token").fill("mock-value");
+    await button("Сохранить Max").click();
+    await page.getByText("Настройки Max сохранены").waitFor();
+    assert.deepEqual(state.calls.filter((c) => c.method === "PUT").at(-1).body, {
+      max_bot_token: "mock-value",
+    });
+    assert.equal(await page.locator("#max-token").inputValue(), "");
+    await tab(/Telegram/).click();
+    await button("Далее: получить код").click();
+    await button("Сгенерировать код").click();
+    await page.getByText("/link@Example_bot TEST42", { exact: true }).waitFor();
+    await button("Далее: проверить статус").click();
+    await button("Проверить статус").click();
+    await button("Готово").click();
+    const selectChat = () => page.getByRole("button", { name: /Группа 42/ }).click();
+    await selectChat();
+    await page.locator(".chat-grid").getByRole("link", { name: "Правила и санкции" }).click();
+    assert.equal(await page.locator("#rules-chat-select").inputValue(), "42");
+    await page.getByLabel(/Порог проверки/).fill("80");
+    await button("Сохранить настройки").click();
+    await page.getByText(/Пороги: 0/).waitFor();
+    assert.equal(
+      state.calls.some((c) => c.method === "PATCH"),
+      false,
+    );
+    await page.getByLabel(/Порог проверки/).fill("35");
+    await page.locator("#rules-mode").selectOption("auto");
+    await page.locator("#rules-stop-words").fill("спам, реклама\nставки");
+    await page.getByLabel(/Теневой режим чата/).check();
+    await page.getByRole("combobox", { name: "Санкция" }).first().selectOption("delete");
+    await page.getByLabel("Минуты мута").fill("45");
+    await button("Сохранить настройки").click();
+    await page.getByText(/Настройки сохранены/).waitFor();
+    const chat = state.chats[1];
+    assert.equal(chat.shadow_mode, true);
+    assert.equal(chat.mode, "auto");
+    assert.equal(chat.settings.review_threshold, 35);
+    assert.deepEqual(chat.settings.stop_words, ["спам", "реклама", "ставки"]);
+    assert.deepEqual(chat.settings.punishment_matrix, [
+      { strike: 1, action: "delete" },
+      { strike: 2, action: "mute", minutes: 45 },
+      { strike: 3, action: "ban" },
+    ]);
+    await page.goto(`${baseUrl}/app/chats`);
+    assert.equal(await button("Отвязать чат").count(), 0);
+    await selectChat();
+    state.denyUnlink = true;
+    await button("Отвязать чат").click();
+    await button("Подтвердить отвязку").click();
+    await page.getByText("Только владелец может отвязать чат").waitFor();
+    state.denyUnlink = false;
+    await button("Подтвердить отвязку").click();
+    await page.getByText(/Чат отвязан/).waitFor();
+    assert.equal(state.chats.length, 1);
+    assert.deepEqual(pageErrors, []);
+    console.log(
+      "PASS flow 5: organization sync, Telegram/VK/Max, selected chat rules, sanctions and unlink",
+    );
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
     throw new Error("web/dist not found; run `npm run build` before smoke test");
@@ -566,7 +713,8 @@ async function main() {
     await flowSwitchBackToApprovedOrg(browser, url);
     await flowSuperadminWithoutApprovedOrgs(browser, url);
     await flowApprovedUserCreatesNewOrg(browser, url);
-    console.log("PASS onboarding browser smoke (4 flows)");
+    await flowChatSettings(browser, url);
+    console.log("PASS onboarding browser smoke (5 flows)");
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));

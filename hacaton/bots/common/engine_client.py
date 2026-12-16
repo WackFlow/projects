@@ -138,6 +138,12 @@ class EngineClient:
             payload,
         )
 
+    async def unlink_chat(self, *, external_chat_id: str, actor_telegram_id: int) -> dict[str, Any]:
+        return await self._post(
+            "/internal/unlink-chat",
+            {"external_chat_id": external_chat_id, "actor_telegram_id": actor_telegram_id},
+        )
+
     async def link_chat(
         self,
         *,
@@ -388,12 +394,26 @@ async def process_action_queue(
             processed += 1
             continue
         try:
-            results = await execute_actions(
-                [action],
-                selected_executor,
-                chat_id=str(item.get("chat_id") or ""),
-                idempotency_key=extra.get("idempotency_key"),
-            )
+            from bots.common.telegram import TelegramExecutor
+
+            if isinstance(
+                selected_executor, TelegramExecutor
+            ) and not await selected_executor.can_execute(int(item["chat_id"]), [action]):
+                results = [
+                    ActionResult(
+                        action["type"],
+                        False,
+                        "Проверьте права администратора Telegram у бота",
+                        "MissingBotRights",
+                    )
+                ]
+            else:
+                results = await execute_actions(
+                    [action],
+                    selected_executor,
+                    chat_id=str(item.get("chat_id") or ""),
+                    idempotency_key=extra.get("idempotency_key"),
+                )
             if results:
                 result = results[0]
             else:

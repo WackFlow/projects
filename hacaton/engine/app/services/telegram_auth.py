@@ -8,12 +8,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.core.security import hash_token, new_token
-from app.models.entities import AuthSession, AuthToken, User
+from app.models.entities import AuthSession, AuthToken, Membership, Organization, User
 from app.services.auth_service import (
     create_session,
     ensure_telegram_user,
@@ -44,7 +44,7 @@ def _normalize_username(username: str | None) -> str | None:
 
 
 async def _is_placeholder_telegram_user(session: AsyncSession, user: User) -> bool:
-    if user.email is not None or user.password_hash is not None:
+    if user.email is not None or user.password_hash is not None or user.totp_enabled:
         return False
     has_session = (
         await session.execute(select(AuthSession.id).where(AuthSession.user_id == user.id).limit(1))
@@ -54,18 +54,67 @@ async def _is_placeholder_telegram_user(session: AsyncSession, user: User) -> bo
     other_token = (
         await session.execute(
             select(AuthToken.id)
-            .where(AuthToken.user_id == user.id, AuthToken.kind != "tg_code")
+            .where(AuthToken.user_id == user.id, AuthToken.kind.not_in(("tg_code", "magic_login")))
             .limit(1)
         )
     ).scalar_one_or_none()
     return other_token is None
 
 
-async def _detach_placeholder_if_needed(session: AsyncSession, other: User) -> None:
-    if await _is_placeholder_telegram_user(session, other):
+async def _link_telegram(
+    session: AsyncSession, target_id: int, telegram_id: int, username: str | None
+) -> User:
+    target = await session.get(User, target_id, with_for_update=True, populate_existing=True)
+    if target is None:
+        raise HTTPException(status_code=401, detail="Сессия недействительна")
+    if target.telegram_id not in (None, telegram_id):
+        raise HTTPException(status_code=409, detail="К аккаунту уже привязан другой Telegram")
+    other = await session.scalar(
+        select(User).where(User.telegram_id == telegram_id, User.id != target.id).with_for_update()
+    )
+    if other is not None:
+        if not await _is_placeholder_telegram_user(session, other):
+            raise HTTPException(status_code=409, detail="Telegram уже привязан к другому аккаунту")
+        # /start issues a magic link even if no browser session was ever opened.
+        await session.execute(
+            update(AuthToken)
+            .where(AuthToken.user_id == other.id, AuthToken.used_at.is_(None))
+            .values(used_at=_now())
+        )
+        memberships = (
+            await session.scalars(
+                select(Membership).where(Membership.user_id == other.id).with_for_update()
+            )
+        ).all()
+        for membership in memberships:
+            existing = await session.scalar(
+                select(Membership).where(
+                    Membership.user_id == target.id, Membership.org_id == membership.org_id
+                )
+            )
+            if existing is None:
+                membership.user_id = target.id
+            else:
+                if membership.role == "owner":
+                    existing.role = "owner"
+                await session.delete(membership)
+        await session.execute(
+            update(Organization)
+            .where(Organization.owner_user_id == other.id)
+            .values(owner_user_id=target.id)
+        )
+        if target.active_org_id is None:
+            target.active_org_id = other.active_org_id
+        other.active_org_id = None
+        other.is_superadmin = False
         other.telegram_id = None
         other.telegram_username = None
         await session.flush()
+    target.telegram_id = telegram_id
+    if username is not None:
+        target.telegram_username = username
+    target.is_superadmin = is_superadmin_telegram(telegram_id)
+    return target
 
 
 def _normalize_auth_token(raw: str) -> str:
@@ -137,26 +186,9 @@ async def confirm_tg_deeplink(
         target_user_id = payload.get("target_user_id")
         if target_user_id is None:
             raise HTTPException(status_code=400, detail="Не указан аккаунт для привязки")
-        target = await session.get(User, int(target_user_id))
-        if target is None:
-            raise HTTPException(status_code=400, detail="Пользователь не найден")
-        other = (
-            await session.execute(
-                select(User).where(User.telegram_id == telegram_id, User.id != target.id)
-            )
-        ).scalar_one_or_none()
-        if other is not None:
-            await _detach_placeholder_if_needed(session, other)
-            if other.telegram_id == telegram_id:
-                raise HTTPException(
-                    status_code=409, detail="Telegram уже привязан к другому аккаунту"
-                )
-        if target.telegram_id is not None and target.telegram_id != telegram_id:
-            raise HTTPException(status_code=409, detail="К аккаунту уже привязан другой Telegram")
-        target.telegram_id = telegram_id
-        if normalized_username is not None:
-            target.telegram_username = normalized_username
-        target.is_superadmin = is_superadmin_telegram(telegram_id)
+        target = await _link_telegram(
+            session, int(target_user_id), telegram_id, normalized_username
+        )
         row.user_id = target.id
         payload["confirmed"] = True
         payload["telegram_id"] = telegram_id
@@ -324,26 +356,7 @@ async def verify_tg_code(
     name = payload.get("name")
 
     if link_user_id is not None:
-        target = await session.get(User, link_user_id)
-        if target is None:
-            raise HTTPException(status_code=401, detail="Сессия недействительна")
-        other = (
-            await session.execute(
-                select(User).where(User.telegram_id == telegram_id, User.id != target.id)
-            )
-        ).scalar_one_or_none()
-        if other is not None:
-            await _detach_placeholder_if_needed(session, other)
-            if other.telegram_id == telegram_id:
-                raise HTTPException(
-                    status_code=409, detail="Telegram уже привязан к другому аккаунту"
-                )
-        if target.telegram_id is not None and target.telegram_id != telegram_id:
-            raise HTTPException(status_code=409, detail="К аккаунту уже привязан другой Telegram")
-        target.telegram_id = telegram_id
-        if username is not None:
-            target.telegram_username = username
-        target.is_superadmin = is_superadmin_telegram(telegram_id)
+        target = await _link_telegram(session, link_user_id, telegram_id, username)
         row.user_id = target.id
         row.used_at = _now()
         await session.flush()

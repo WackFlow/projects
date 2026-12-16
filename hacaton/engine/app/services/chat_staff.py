@@ -15,6 +15,7 @@ _COMMANDS = {
     "moderator": _MODERATOR,
     "senior": _MODERATOR | {"ban", "unban", "kick", "dryrun"},
 }
+_LEVEL = {"helper": 1, "moderator": 2, "senior": 3}
 
 
 def allows(rank: str | None, command: str) -> bool:
@@ -56,14 +57,31 @@ async def get_rank(db: AsyncSession, chat: Chat, user_id: str) -> str | None:
 
 
 async def set_rank(
-    db: AsyncSession, chat: Chat, user_id: str, rank: str | None, *, sandbox: bool = False
+    db: AsyncSession,
+    chat: Chat,
+    user_id: str,
+    rank: str | None,
+    *,
+    sandbox: bool = False,
+    actor_id: str | None = None,
+    creator: bool = False,
 ) -> None:
     if not re.fullmatch(r"[1-9][0-9]{0,19}", user_id):
         raise ValueError("Некорректный ID пользователя")
     if rank is not None and rank not in _COMMANDS:
         raise ValueError("Неизвестный ранг")
-    if await db.scalar(_active_chat(chat, sandbox=sandbox).with_for_update(read=True)) is None:
+    if await db.scalar(_active_chat(chat, sandbox=sandbox).with_for_update(of=Chat)) is None:
         raise ValueError("Чат недоступен")
+    if actor_id is not None:
+        if actor_id == user_id or not re.fullmatch(r"[1-9][0-9]{0,19}", actor_id):
+            raise PermissionError
+        # Native admins without a delegated rank outrank senior. A local rank caps
+        # an admin's authority; neither peers nor higher ranks can be edited.
+        actor_rank = None if creator else await get_rank(db, chat, actor_id)
+        current = await get_rank(db, chat, user_id)
+        ceiling = 4 if actor_rank is None else _LEVEL.get(actor_rank, 0)
+        if (current and _LEVEL.get(current, 4) >= ceiling) or (rank and _LEVEL[rank] >= ceiling):
+            raise PermissionError
     if rank is None:
         await db.execute(
             delete(ChatRank).where(

@@ -6,7 +6,7 @@ from typing import Any
 
 from httpx import AsyncClient
 
-from tests.conftest import INTERNAL_HEADERS, approve_test_org
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
 
 
 def _test_password() -> str:
@@ -93,7 +93,8 @@ async def test_panel_register_login_and_me(client: AsyncClient) -> None:
 
 
 async def test_api_key_ingest_incident_and_stats(client: AsyncClient) -> None:
-    token, _ = await _register(client)
+    token, data = await _register(client)
+    await provision_groups(data["org"]["id"], "-1001", title="Тестовый чат")
     created = await client.post("/api/panel/api-keys", headers=_auth(token), json={"name": "Сайт"})
     assert created.status_code == 200
     api_key = created.json()["api_key"]
@@ -141,7 +142,8 @@ async def test_api_key_ingest_incident_and_stats(client: AsyncClient) -> None:
 
 
 async def test_chat_settings_and_stop_words_and_modes(client: AsyncClient) -> None:
-    token, _ = await _register(client)
+    token, data = await _register(client)
+    await provision_groups(data["org"]["id"], "-1002", title="Чат 2")
     created = await client.post("/api/panel/api-keys", headers=_auth(token), json={"name": "k"})
     api_key = created.json()["api_key"]
     event = {
@@ -272,7 +274,12 @@ async def test_config_bot_link_and_moderator_commands(client: AsyncClient) -> No
     linked = await client.post(
         "/internal/link-chat",
         headers=INTERNAL_HEADERS,
-        json={"code": code, "external_chat_id": "-100999", "title": "Клуб"},
+        json={
+            "code": code,
+            "external_chat_id": "-100999",
+            "title": "Клуб",
+            "actor_telegram_id": 42,
+        },
     )
     assert linked.status_code == 200, linked.text
     assert linked.json()["org_id"] == org_id
@@ -378,7 +385,8 @@ async def test_config_bot_link_and_moderator_commands(client: AsyncClient) -> No
 
 
 async def test_support_tickets_and_panel_reply(client: AsyncClient) -> None:
-    token, _ = await _register(client)
+    token, data = await _register(client)
+    await provision_groups(data["org"]["id"], "-1003", title="Чат 3")
     created = await client.post("/api/panel/api-keys", headers=_auth(token), json={"name": "k"})
     api_key = created.json()["api_key"]
     event = {

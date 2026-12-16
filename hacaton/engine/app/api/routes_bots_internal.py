@@ -31,6 +31,7 @@ from app.services.action_outbox import (
     OutboxNotFoundError,
     claim_actions,
     complete_action_result,
+    confirm_incident_strike,
     queue_item,
 )
 from app.services.audience_service import run_maintenance
@@ -45,6 +46,7 @@ from app.services.auth_service import (
     notification_to_dict,
     panel_magic_link,
     user_is_superadmin,
+    user_organizations,
     user_primary_org,
 )
 from app.services.event_service import ensure_settings, load_chat
@@ -85,39 +87,6 @@ class ChatSettingsUpdate(BaseModel):
     response_language: str | None = None
 
 
-async def _organizations_payload(session: AsyncSession, user: User) -> dict[str, Any]:
-    rows = list(
-        (
-            await session.execute(
-                select(Membership, Organization)
-                .join(Organization, Organization.id == Membership.org_id)
-                .where(Membership.user_id == user.id)
-                .order_by(Membership.id.asc())
-            )
-        ).all()
-    )
-    primary_org, _role = await user_primary_org(session, user)
-    active_org_id = primary_org.id if primary_org is not None else None
-    organizations = []
-    for membership, org in rows:
-        organizations.append(
-            {
-                "id": org.id,
-                "name": org.name,
-                "slug": org.slug,
-                "status": org.status,
-                "role": membership.role,
-                "is_demo": bool(org.is_demo),
-                "is_active": org.id == active_org_id,
-            }
-        )
-    return {
-        "active_org_id": active_org_id,
-        "organizations": organizations,
-        "org": org_public_payload(primary_org) if primary_org is not None else None,
-    }
-
-
 async def _find_tg_user(session: AsyncSession, telegram_id: int) -> User:
     user = (
         await session.execute(select(User).where(User.telegram_id == telegram_id))
@@ -146,7 +115,7 @@ async def config_start(
         ttl_seconds=300,
     )
     settings = get_settings()
-    orgs_payload = await _organizations_payload(session, user)
+    orgs_payload = await user_organizations(session, user)
     brand = await get_brand_name(session)
     approval_required = await is_approval_required(session)
     await session.commit()
@@ -286,7 +255,7 @@ async def config_organizations(
     payload: OrgTelegramRequest, session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
     user = await _find_tg_user(session, payload.telegram_id)
-    return await _organizations_payload(session, user)
+    return await user_organizations(session, user)
 
 
 @router.post("/config/organizations/create")
@@ -308,7 +277,7 @@ async def config_organizations_create(
         action="config.org_create",
         details={"org_id": org.id, "status": org.status},
     )
-    result = await _organizations_payload(session, user)
+    result = await user_organizations(session, user)
     await session.commit()
     return {**result, "org": org_public_payload(org)}
 
@@ -329,7 +298,7 @@ async def config_organizations_select(
     if membership is None:
         raise HTTPException(status_code=404, detail="Организация не найдена")
     org = await session.get(Organization, payload.org_id)
-    if org is None:
+    if org is None or org.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Организация не найдена")
     user.active_org_id = org.id
     await session.flush()
@@ -341,7 +310,7 @@ async def config_organizations_select(
         action="config.org_select",
         details={"org_id": org.id},
     )
-    result = await _organizations_payload(session, user)
+    result = await user_organizations(session, user)
     await session.commit()
     return {**result, "org": org_public_payload(org)}
 
@@ -429,7 +398,7 @@ async def config_chat_link_code(
     )
     settings = get_settings()
     bot_username = settings.telegram_moderator_bot_username.lstrip("@")
-    deep_link = f"https://t.me/{bot_username}?startgroup={code}" if bot_username else None
+    deep_link = f"https://t.me/{bot_username}?startgroup=true" if bot_username else None
     await session.commit()
     return {
         "code": code,
@@ -634,7 +603,7 @@ async def record_action_results(
             verdict=item.verdict,
             attempt=item.attempt,
             result=item.result,
-            ok=bool(item.result.get("ok")),
+            ok=item.result.get("ok") is True,
             status="completed",
             attempts=1,
             max_attempts=1,
@@ -643,6 +612,8 @@ async def record_action_results(
             last_attempt_at=now,
             diagnostics={"recorded_inline": True},
         )
+        if row.ok:
+            await confirm_incident_strike(session, row)
         session.add(row)
         await session.flush()
         ids.append(row.id)

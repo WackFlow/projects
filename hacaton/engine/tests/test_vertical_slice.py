@@ -56,7 +56,7 @@ from app.services.auth_service import issue_token
 from app.services.llm_client import judge_message_detailed
 from app.services.settings import LLMConfig, get_settings, set_setting
 from app.services.stats import purge_expired_incidents
-from tests.conftest import INTERNAL_HEADERS, approve_test_org
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
 
 ENGINE = Path(__file__).resolve().parents[1]
 
@@ -403,6 +403,7 @@ async def _bootstrap_chat(
     setup_text: str = "Доброе утро, друзья!",
 ) -> tuple[str, dict[str, Any], str, dict[str, Any]]:
     token, data = await _register_org(client, email=email, org_name=org_name)
+    await provision_groups(data["org"]["id"], chat_ext, title="Тестовый чат")
     api_key, _ = await _create_key(client, token)
     response = await client.post(
         "/api/v1/ingest",
@@ -542,6 +543,7 @@ async def test_stage3_api_smoke_check_ingest_and_internal(client: AsyncClient) -
     assert await _count_rows(Strike) == 0
 
     token, data = await _register_org(client, email="smoke@example.com", org_name="Smoke")
+    await provision_groups(data["org"]["id"], "-6001")
     api_key, _ = await _create_key(client, token)
     ingested = await client.post(
         "/api/v1/ingest",
@@ -582,6 +584,7 @@ async def test_stage3_org_isolation_scoped_blacklist_and_settings(
     client: AsyncClient, admin_telegram_id: int
 ) -> None:
     token_a, data_a = await _register_org(client, email="orga@example.com", org_name="Org A")
+    await provision_groups(data_a["org"]["id"], "-7001")
     token_b, data_b = await _register_org(client, email="orgb@example.com", org_name="Org B")
     key_a, key_a_id = await _create_key(client, token_a, "a-key")
     key_b, key_b_id = await _create_key(client, token_b, "b-key")
@@ -1512,6 +1515,7 @@ async def test_stage3_demo_isolation_and_forbidden(
         assert response.status_code == 403, response.text
 
     token_a, _data_a = await _register_org(client, email="demo-owner@example.com", org_name="A")
+    await provision_groups(_data_a["org"]["id"], "-7401")
     key_a, _ = await _create_key(client, token_a)
     chat_incident = await client.post(
         "/api/v1/ingest",
@@ -1725,6 +1729,7 @@ async def test_stage3_clean_text_privacy_no_db_persistence(client: AsyncClient) 
 
 async def test_stage3_retention_purge_and_delete_incident_scope(client: AsyncClient) -> None:
     token_a, data_a = await _register_org(client, email="reta@example.com", org_name="Ret A")
+    await provision_groups(data_a["org"]["id"], "-7601")
     token_b, _data_b = await _register_org(client, email="retb@example.com", org_name="Ret B")
     key_a, _ = await _create_key(client, token_a)
     org_a_id = int(data_a["org"]["id"])

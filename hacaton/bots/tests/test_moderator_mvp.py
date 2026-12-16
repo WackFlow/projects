@@ -245,6 +245,7 @@ class FakeEngineClient:
         self.event_responses: list[dict[str, Any]] = []
         self.commands: list[dict[str, Any]] = []
         self.link_calls: list[dict[str, Any]] = []
+        self.unlink_calls: list[dict[str, Any]] = []
         self.report_calls: list[list[dict[str, Any]]] = []
         self.event_handler = event_handler
         self.command_handler = command_handler
@@ -276,6 +277,10 @@ class FakeEngineClient:
     async def report_action_results(self, items: list[dict[str, Any]]) -> dict[str, Any]:
         self.report_calls.append(copy.deepcopy(items))
         return {"ok": True, "recorded": len(items), "ids": list(range(1, len(items) + 1))}
+
+    async def unlink_chat(self, **kwargs: Any) -> dict[str, Any]:
+        self.unlink_calls.append(kwargs)
+        return {"ok": True}
 
     async def link_chat(
         self,
@@ -599,7 +604,12 @@ async def test_all_commands_except_link_go_to_engine_commands() -> None:
         )
     assert len(client.commands) == 9
     assert len(client.events) == 0
-    assert [c[0] for c in bot.calls if c[0] == "delete_message"] == []
+    assert [kw["message_id"] for name, kw in bot.calls if name == "delete_message"] == [
+        101,
+        102,
+        103,
+        108,
+    ]
 
 
 @pytest.mark.asyncio
@@ -626,7 +636,8 @@ async def test_link_non_admin_denied_and_code_not_spent() -> None:
     replies = [kw for name, kw in bot.calls if name == "send_message"]
     assert len(replies) == 1
     assert "Недостаточно прав" in replies[0]["text"]
-    assert replies[0]["reply_to_message_id"] == 301
+    assert replies[0]["chat_id"] == 10
+    assert bot.calls[0][0] == "delete_message"
     member_checks = [kw for name, kw in bot.calls if name == "get_chat_member"]
     assert member_checks and member_checks[-1]["user_id"] == 10
 
@@ -691,13 +702,21 @@ async def test_link_admin_success_and_reuse_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_link_deep_link_start_command_connects_chat() -> None:
+async def test_link_requires_explicit_slash_command() -> None:
     bot = FakeBot()
     bot.admin_ids = {10}
     client = FakeEngineClient(valid_codes=["START42"], org_id=88)
     executor = TelegramExecutor(bot)
     checker = CachedAdminChecker(bot)
-    for index, text in enumerate(("/start start42", "/start@mybot START42")):
+    for index, text in enumerate(
+        (
+            "/start start42",
+            "/start@mybot START42",
+            "link START42",
+            "/link@otherbot START42",
+            "/link START42 extra",
+        )
+    ):
         await moderator.on_message(
             _message(
                 chat=_chat(-1007 - index, title=f"Deep {index}"),
@@ -711,12 +730,17 @@ async def test_link_deep_link_start_command_connects_chat() -> None:
             executor,
             checker,  # type: ignore[arg-type]
         )
-    assert [call["code"] for call in client.link_calls] == ["START42", "START42"]
-    assert [call["external_chat_id"] for call in client.link_calls] == ["-1007", "-1008"]
+    assert client.link_calls == []
+    assert client.used_codes == []
+    await moderator.on_message(
+        _message(chat=_chat(), from_user=_user(), text="/ec_link@mybot START42", message_id=320),
+        cast(Bot, bot),
+        cast(EngineClient, client),
+        _settings(),
+        executor,
+        checker,
+    )
     assert client.used_codes == ["START42"]
-    replies = [kw for name, kw in bot.calls if name == "send_message"]
-    assert any("Чат подключён" in kw["text"] for kw in replies)
-    assert any("Не удалось подключить чат" in kw["text"] for kw in replies)
 
     # Сообщение, адресованное другому боту, не расходует код.
     other = FakeEngineClient(valid_codes=["OTHER7"])
@@ -738,7 +762,7 @@ async def test_link_deep_link_start_command_connects_chat() -> None:
 
 
 @pytest.mark.asyncio
-async def test_link_anonymous_admin_allowed() -> None:
+async def test_link_anonymous_admin_denied() -> None:
     bot = FakeBot()
     chat = _chat(-1005, title="Анонимный чат")
     client = FakeEngineClient(valid_codes=["ANON1"])
@@ -763,13 +787,55 @@ async def test_link_anonymous_admin_allowed() -> None:
         executor,
         CachedAdminChecker(bot),  # type: ignore[arg-type]
     )
-    assert len(client.link_calls) == 1
-    assert client.link_calls[0]["code"] == "ANON1"
-    assert client.link_calls[0]["external_chat_id"] == "-1005"
-    assert client.link_calls[0]["actor_telegram_id"] == 1087968824
-    assert client.used_codes == ["ANON1"]
-    replies = [kw for name, kw in bot.calls if name == "send_message"]
-    assert replies and "Чат подключён" in replies[-1]["text"]
+    assert not client.link_calls and not client.used_codes
+
+
+@pytest.mark.asyncio
+async def test_forwarded_or_unverified_binding_fails_closed() -> None:
+    bot = FakeBot()
+    client = FakeEngineClient(valid_codes=["TEST42"])
+    for text in ("/unlink", "/link TEST42"):
+        message = _message(chat=_chat(), from_user=_user(), text=text, message_id=305)
+        message.forward_origin = SimpleNamespace(type="user")
+        bot.member_overrides[10] = SimpleNamespace(status="creator")
+        await moderator.on_message(
+            message,
+            cast(Bot, bot),
+            cast(EngineClient, client),
+            _settings(),
+            TelegramExecutor(bot),
+            CachedAdminChecker(bot),
+        )
+        message.forward_origin = None
+        bot.member_overrides[10] = None
+        await moderator.on_message(
+            message,
+            cast(Bot, bot),
+            cast(EngineClient, client),
+            _settings(),
+            TelegramExecutor(bot),
+            CachedAdminChecker(bot),
+        )
+    assert not client.link_calls and not client.unlink_calls
+
+
+@pytest.mark.asyncio
+async def test_unlink_requires_live_creator() -> None:
+    bot = FakeBot()
+    client = FakeEngineClient()
+    checker = CachedAdminChecker(bot)
+    for status in ("administrator", "member", "creator", "administrator"):
+        bot.member_overrides[10] = SimpleNamespace(status=status)
+        await moderator.on_message(
+            _message(chat=_chat(), from_user=_user(), text="/unlink", message_id=305),
+            cast(Bot, bot),
+            cast(EngineClient, client),
+            _settings(),
+            TelegramExecutor(bot),
+            checker,
+        )
+    assert len([name for name, _ in bot.calls if name == "get_chat_member"]) == 4
+    assert client.unlink_calls == [{"external_chat_id": "-1001", "actor_telegram_id": 10}]
 
 
 @pytest.mark.asyncio
@@ -1137,6 +1203,7 @@ async def test_event_block_journal_items_are_structured() -> None:
         executor=executor,
     )
     action_calls = [c for c in bot.calls if c[0] != "get_chat_administrators"]
+    assert action_calls.pop(0) == ("get_chat_member", {"chat_id": -1001, "user_id": bot.id})
     assert [name for name, _ in action_calls] == [
         "delete_message",
         "send_message",
@@ -1417,12 +1484,13 @@ async def test_kick_command_success_journal_and_telegram_calls() -> None:
         executor=executor,
     )
     assert [name for name, _ in bot.calls] == [
-        "get_chat_administrators",
+        "get_chat_member",
         "get_chat_member",
         "ban_chat_member",
         "unban_chat_member",
         "send_message",
     ]
+    assert [kw["user_id"] for _, kw in bot.calls[:2]] == [10, bot.id]
     assert bot.calls[2][1] == {"chat_id": -1020, "user_id": 501, "revoke_messages": False}
     assert bot.calls[3][1] == {"chat_id": -1020, "user_id": 501, "only_if_banned": True}
     assert len(client.report_calls) == 1

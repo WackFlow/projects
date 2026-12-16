@@ -5,13 +5,14 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.config import get_settings
 from app.core.security import hash_token
 from app.db import get_session_factory
-from app.models.entities import AuthToken, Chat
+from app.models.entities import AuthToken, Chat, Organization
 from tests.conftest import INTERNAL_HEADERS
 
 
@@ -60,6 +61,45 @@ async def _expire_token(raw_token: str, kind: str) -> None:
         ).scalar_one()
         row.expires_at = datetime.now(UTC) - timedelta(seconds=10)
         await session.commit()
+
+
+@pytest.mark.parametrize("method", ["code", "deeplink"])
+async def test_link_preserves_bot_organization_and_syncs_web(
+    client: AsyncClient, method: str
+) -> None:
+    tg = {"telegram_id": 910550}
+    assert (await _internal(client, "/internal/config/start", tg)).status_code == 200
+    created = await _internal(
+        client, "/internal/config/organizations/create", {**tg, "name": "Bot"}
+    )
+    bot_id = created.json()["org"]["id"]
+    token, account = await _register(client)
+    headers = _auth(token)
+    if method == "code":
+        issued = await _internal(client, "/internal/auth/code/issue", tg)
+        result = await client.post(
+            "/api/panel/auth/telegram/code", headers=headers, json={"code": issued.json()["code"]}
+        )
+    else:
+        start = await client.post(
+            "/api/panel/auth/telegram/deeplink/start", headers=headers, json={"purpose": "link"}
+        )
+        result = await _internal(
+            client, "/internal/auth/deeplink/confirm", {**tg, "auth_token": start.json()["token"]}
+        )
+    assert result.status_code == 200
+    async with get_session_factory()() as session:
+        org = await session.get(Organization, bot_id)
+        assert org and org.owner_user_id == account["user"]["id"] and org.status == "pending"
+    web = await client.post("/api/panel/organizations", headers=headers, json={"name": "Web"})
+    assert web.status_code == 200
+    bot = await _internal(client, "/internal/config/organizations", tg)
+    panel = await client.get("/api/panel/organizations", headers=headers)
+    assert panel.json()["organizations"] == bot.json()["organizations"]
+    assert bot.json()["active_org_id"] == web.json()["org"]["id"]
+    assert {bot_id, web.json()["org"]["id"]} <= {
+        row["id"] for row in panel.json()["organizations"] if row["role"] == "owner"
+    }
 
 
 async def test_deeplink_login_flow_and_conflicts(client: AsyncClient) -> None:

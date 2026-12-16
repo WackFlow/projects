@@ -26,7 +26,7 @@ from app.services.face_control import (
     check_external_reputation,
     estimate_account_age_days,
 )
-from tests.conftest import INTERNAL_HEADERS, approve_test_org
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -52,7 +52,8 @@ async def _register(
 
 
 async def _setup_chat(client: AsyncClient, chat_ext: str = "-61001") -> tuple[str, str, int]:
-    token, _ = await _register(client, email=f"s6-{secrets.token_hex(4)}@example.com")
+    token, data = await _register(client, email=f"s6-{secrets.token_hex(4)}@example.com")
+    await provision_groups(data["org"]["id"], chat_ext, title="Чат Stage6")
     key_response = await client.post(
         "/api/panel/api-keys", headers=_auth(token), json={"name": "k"}
     )

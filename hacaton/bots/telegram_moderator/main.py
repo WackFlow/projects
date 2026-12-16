@@ -19,6 +19,8 @@ from bots.common.engine_client import EngineClient, EngineError, process_action_
 from bots.common.intake import is_retryable_engine_error, send_event_with_retry
 from bots.common.logging_config import configure_json_logging, install_request_middleware
 from bots.common.telegram import (
+    DELETE_ACTIONS,
+    RESTRICT_ACTIONS,
     CachedAdminChecker,
     TelegramExecutor,
     admin_rights_report,
@@ -31,6 +33,13 @@ from bots.common.telegram import (
     message_to_event,
     user_to_dict,
 )
+from bots.telegram_moderator.ux import (
+    HELP_TEXT,
+    PRIVATE_COMMANDS,
+    delete_command,
+    private_actions,
+    private_reply,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +47,15 @@ logger = logging.getLogger(__name__)
 EVENT_DELIVERY_MAX_ATTEMPTS: int | None = None
 
 MODERATOR_COMMANDS: tuple[str, ...] = (
+    "help",
+    "rules",
+    "report",
+    "status",
+    "diag",
+    "staff",
     "link",
+    "ec_link",
+    "unlink",
     "check",
     "mode",
     "threshold",
@@ -69,23 +86,17 @@ MODERATOR_COMMANDS: tuple[str, ...] = (
     "addwl",
     "delwl",
     "un",
-    "diag",
-    "staff",
     "rank",
     "dryrun",
     "del",
-    "report",
     "pin",
     "unpin",
     "stats",
-    "rules",
     "raid",
     "raidoff",
-    "help",
     "ping",
     "id",
     "chat",
-    "status",
     "lastlog",
     "me",
     "kickall",
@@ -124,6 +135,8 @@ MODERATOR_COMMANDS: tuple[str, ...] = (
 
 COMMAND_DESCRIPTIONS: dict[str, str] = {
     "link": "Подключить чат по коду",
+    "ec_link": "Подключить чат по коду EasyContur",
+    "unlink": "Отключить чат (только владелец)",
     "check": "Проверить текст без действия",
     "mode": "Режим модерации",
     "threshold": "Пороги review/block",
@@ -154,23 +167,23 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "addwl": "Добавить в белый список",
     "delwl": "Удалить из белого списка",
     "un": "Снять наказания",
-    "diag": "Диагностика прав бота",
-    "staff": "Список модераторов чата",
+    "diag": "Проверить права бота в группе · в ЛС",
+    "staff": "Список модераторов · в ЛС",
     "rank": "Ранг: ID helper|moderator|senior|remove",
     "dryrun": "Тестовый режим: on|off|status",
     "del": "Удалить сообщение в ответе",
-    "report": "Жалоба администраторам",
+    "report": "Пожаловаться ответом на сообщение",
     "pin": "Закрепить сообщение",
     "unpin": "Открепить сообщение",
     "stats": "Статистика чата",
     "rules": "Правила чата",
     "raid": "Анти-рейд",
     "raidoff": "Выключить анти-рейд",
-    "help": "Справка",
+    "help": "Команды по категориям · в ЛС",
     "ping": "Проверка связи",
     "id": "Показать идентификаторы",
     "chat": "Информация о чате",
-    "status": "Статус модерации",
+    "status": "Статус модерации · в ЛС",
     "lastlog": "Последние события журнала",
     "me": "Моя статистика",
     "kickall": "Массовый кик",
@@ -207,20 +220,7 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "gpin": "Глобальный пин",
 }
 
-LINK_RE = re.compile(r"^/(?:start|link)(?:@\w+)?\s+([A-Za-z0-9_-]{4,32})\s*$")
-
-
-def _match_link_code(text: str, bot_username: str | None = None) -> str | None:
-    stripped = text.strip()
-    match = LINK_RE.match(stripped)
-    if not match:
-        return None
-    head = stripped.split(None, 1)[0]
-    if "@" in head and bot_username:
-        _, mentioned = head.split("@", 1)
-        if mentioned.lower() != bot_username.lstrip("@").lower():
-            return None
-    return match.group(1)
+LINK_RE = re.compile(r"/(link|ec_link|unlink)(?:@(\w+))?(?:\s+(.*))?", re.I | re.S)
 
 
 router = Router()
@@ -349,16 +349,6 @@ async def _send_reply(
         logger.warning("Не удалось отправить ответ в чат %s: %s", chat_id, exc)
 
 
-def _link_code_from_parsed(parsed: ParsedCommand) -> str:
-    if parsed.text.strip():
-        return parsed.text.strip()
-    if parsed.args:
-        return str(parsed.args[0]).strip()
-    if parsed.target_user_id:
-        return str(parsed.target_user_id).strip()
-    return ""
-
-
 def _coerce_incident_id(value: Any) -> int | None:
     if value is None:
         return None
@@ -484,47 +474,69 @@ async def _report_action_results(client: EngineClient, items: list[dict[str, Any
         logger.warning("Ошибка отправки журнала действий: %s", exc)
 
 
-async def _handle_link_code(
+async def _handle_binding(
     message: Message,
-    code: str,
+    command: str,
+    argument: str,
     bot: Bot,
     client: EngineClient,
     executor: TelegramExecutor,
-    chat_id: int,
-    title: str | None,
 ) -> None:
-    if not await _is_fresh_chat_admin(message, bot, chat_id):
-        await _send_reply(
-            executor,
-            chat_id,
-            "Недостаточно прав: подключить чат может только администратор",
-            message.message_id,
-        )
+    chat_id = message.chat.id
+    actor = message.from_user
+    if message.chat.type not in {"group", "supergroup"}:
         return
-    clean_code = (code or "").strip()
-    if not clean_code:
-        await _send_reply(
-            executor, chat_id, "Использование: /link <код из панели>", message.message_id
-        )
+    await delete_command(message, executor)
+    if (
+        not actor
+        or actor.is_bot
+        or getattr(message, "sender_chat", None) is not None
+        or getattr(message, "forward_origin", None) is not None
+        or getattr(message, "via_bot", None) is not None
+    ):
         return
     try:
-        result = await client.link_chat(
-            code=clean_code.upper(),
-            platform="telegram",
-            external_chat_id=str(chat_id),
-            title=title,
-            actor_telegram_id=message.from_user.id if message.from_user else None,
-        )
-    except EngineError as exc:
-        await _send_reply(
-            executor, chat_id, f"Не удалось подключить чат: {exc}", message.message_id
-        )
+        member = await bot.get_chat_member(chat_id=chat_id, user_id=actor.id)
+        status = _normalize_member_status(member.status)
+    except Exception:
+        await private_reply(message, executor, "Не удалось проверить права в группе.", delete=False)
         return
-    text = (
-        f"✅ Чат подключён к платформе (организация #{result.get('org_id')}).\n"
-        "Проверьте, что бот — администратор с правами удалять сообщения и ограничивать участников."
-    )
-    await _send_reply(executor, chat_id, text, message.message_id)
+    try:
+        if command == "unlink":
+            if status != "creator":
+                text = "Отключить чат может только владелец группы."
+            elif argument:
+                text = "Использование: /unlink"
+            else:
+                await client.unlink_chat(external_chat_id=str(chat_id), actor_telegram_id=actor.id)
+                text = "Чат отключён. Для нового подключения используйте /link с новым кодом."
+        elif status not in {"creator", "administrator"}:
+            text = "Недостаточно прав: подключить чат может только администратор."
+        elif not re.fullmatch(r"[A-Za-z0-9_-]{4,32}", argument):
+            text = "Использование: /link <код из панели>"
+        else:
+            result = await client.link_chat(
+                code=argument.upper(),
+                platform="telegram",
+                external_chat_id=str(chat_id),
+                title=message.chat.title,
+                actor_telegram_id=actor.id,
+            )
+            text = (
+                f"Чат подключён к платформе (организация #{result.get('org_id')}).\n"
+                "Проверьте права бота на удаление сообщений и ограничение участников."
+            )
+    except EngineError as exc:
+        verb = "отключить" if command == "unlink" else "подключить"
+        reason = {
+            400: "Код приглашения недействителен или истёк.",
+            403: "Организация недоступна.",
+            404: "Чат не подключён.",
+            409: "Сначала владелец группы должен выполнить /unlink или отключить чат в панели.",
+            429: "Достигнут лимит. Проверьте настройки в панели.",
+        }.get(exc.status_code or 0, "Повторите попытку позже.")
+        text = f"Не удалось {verb} чат: {reason}"
+    await private_reply(message, executor, text, delete=False)
 
 
 def _incident_buttons(actions: list[dict[str, Any]], incident_id: int, chat_id: str) -> None:
@@ -588,7 +600,25 @@ async def _handle_event(
     incident_id = _coerce_incident_id(response.get("incident_id"))
     if incident_id and incident_id > 0 and event.get("type") in {"message", "edit"}:
         _incident_buttons(actions, incident_id, chat_id)
-    results = await execute_actions(actions, executor, chat_id=chat_id, callback_id=callback_id)
+    if any(a["type"] in DELETE_ACTIONS | RESTRICT_ACTIONS for a in actions):
+        allowed = await executor.can_execute(int(chat_id), actions)
+        results = []
+        failed = not allowed
+        for action in actions:
+            kind = action["type"]
+            if not allowed and kind in DELETE_ACTIONS | RESTRICT_ACTIONS:
+                results.append(ActionResult(kind, False, _PROMOTE, "MissingBotRights"))
+                continue
+            if failed and kind in {"reply", "answer_callback", "notify"}:
+                action = {**action, "text": _PROMOTE}
+            result = (
+                await execute_actions([action], executor, chat_id=chat_id, callback_id=callback_id)
+            )[0]
+            results.append(result)
+            if kind in DELETE_ACTIONS | RESTRICT_ACTIONS and not result.ok:
+                failed = True
+    else:
+        results = await execute_actions(actions, executor, chat_id=chat_id, callback_id=callback_id)
     verdict = _event_verdict(response, incident_id)
     items = _journal_items(
         chat_id=chat_id,
@@ -601,12 +631,91 @@ async def _handle_event(
     await _report_action_results(client, items)
 
 
+_PROMOTE = (
+    "Telegram не подтвердил действие. Владельцу группы: назначьте бота администратором "
+    "Telegram с правами ограничивать участников и удалять сообщения. "
+    "Проверьте права бота через /diag."
+)
+
+
+async def _execute_moderation(
+    message: Message,
+    client: EngineClient,
+    executor: TelegramExecutor,
+    command: str,
+    response: dict[str, Any],
+    actions: list[dict[str, Any]],
+) -> None:
+    chat_id = message.chat.id
+    operations = [a for a in actions if a["type"] != "reply"]
+    allowed = await executor.can_execute(chat_id, operations)
+    if allowed:
+        results = await execute_actions(operations, executor, chat_id=str(chat_id))
+    else:
+        results = [ActionResult(a["type"], False, _PROMOTE, "MissingBotRights") for a in operations]
+    failed = not all(r.ok for r in results)
+    unsynced = False
+    journal = _journal_items(
+        chat_id=chat_id,
+        incident_id=None,
+        message_id=message.message_id,
+        actions=operations,
+        results=results,
+        verdict=_command_verdict(command, {**response, "ok": not failed, "text": None}),
+    )
+    inline = []
+    for item, result in zip(journal, results, strict=True):
+        params = item["attempt"]["payload"].get("params") or {}
+        if not params.get("execution_id"):
+            item["attempt"]["attempted"] = allowed
+            inline.append(item)
+            continue
+        try:
+            ack = await client.complete_action_queue_item(
+                params["execution_id"],
+                ok=result.ok,
+                detail=result.detail,
+                error_type=result.error_type,
+                error_code=result.error_code,
+                idempotency_key=params["idempotency_key"],
+                claim_generation=1,
+            )
+            if ack.get("ok") is not True:
+                unsynced = True
+        except EngineError:
+            unsynced = True
+    if failed or unsynced:
+        text = _PROMOTE if failed else "Telegram выполнил действие."
+        if failed and any(r.ok for r in results):
+            text = "Команда выполнена частично. " + text
+        if unsynced:
+            text += " Не удалось подтвердить запись результата в журнале. Проверьте состояние в Telegram."
+        await private_reply(message, executor, text, delete=False)
+    elif not response.get("silent"):
+        replies = [a for a in actions if a["type"] == "reply"][:1]
+        if replies:
+            sent = await execute_actions(replies, executor, chat_id=str(chat_id))
+            inline.extend(
+                _journal_items(
+                    chat_id=chat_id,
+                    incident_id=None,
+                    message_id=message.message_id,
+                    actions=replies,
+                    results=sent,
+                    verdict=_command_verdict(command, response),
+                )
+            )
+    await _report_action_results(client, inline)
+
+
 async def _handle_command(
     parsed: ParsedCommand,
     message: Message,
     client: EngineClient,
     executor: TelegramExecutor,
     is_admin: bool,
+    *,
+    creator: bool = False,
 ) -> None:
     chat = message.chat
     chat_id = chat.id
@@ -637,12 +746,23 @@ async def _handle_command(
         actor_is_admin=is_admin,
         parsed=parsed,
     )
+    if parsed.command == "rank":
+        if not is_admin or sender_chat is not None or not from_user or from_user.is_bot:
+            return
+        request["meta"]["telegram_creator"] = creator
     try:
         response = await client.send_command(request)
     except EngineError as exc:
-        await _send_reply(executor, chat_id, f"Ошибка: {exc}", message.message_id)
+        if parsed.command in PRIVATE_COMMANDS:
+            await private_reply(message, executor, f"Ошибка: {exc}", delete=False)
+        else:
+            await _send_reply(executor, chat_id, f"Ошибка: {exc}", message.message_id)
         return
     if response.get("ok") is not True or response.get("error"):
+        if response.get("silent"):
+            if parsed.command not in PRIVATE_COMMANDS:
+                await delete_command(message, executor)
+            return
         response = {
             **response,
             "ok": False,
@@ -650,6 +770,12 @@ async def _handle_command(
             "text": response.get("text") or response.get("error") or "Команда отклонена.",
         }
     elif response.get("requires_confirmation"):
+        if parsed.command in PRIVATE_COMMANDS:
+            # Confirmation callbacks require group context. Never publish private content.
+            await private_reply(
+                message, executor, "Не удалось подтвердить команду в ЛС.", delete=False
+            )
+            return
         token = str(response.get("confirmation_token") or "")
         text = str(response.get("text") or "Подтвердите действие.")
         await executor.reply(
@@ -670,7 +796,7 @@ async def _handle_command(
             actions = _attach_reply_target(
                 [_reply_action(diag_error, message.message_id)], message.message_id
             )
-            results = await execute_actions(actions, executor, chat_id=str(chat_id))
+            results = await private_actions(actions, message, executor)
             verdict = _command_verdict(parsed.command, response)
             items = _journal_items(
                 chat_id=chat_id,
@@ -687,17 +813,10 @@ async def _handle_command(
         report_text = await diagnose_bot_rights(getattr(executor, "bot", None), chat_id)
         diag_ok = not report_text.startswith("Не удалось проверить права бота")
         prepared_other = _attach_reply_target(other_actions, message.message_id)
+        prepared_other.append(_reply_action(report_text, None))
         actions = [{"type": "bot_diag", "params": {}}, *prepared_other]
-        other_results = (
-            await execute_actions(prepared_other, executor, chat_id=str(chat_id))
-            if prepared_other
-            else []
-        )
+        other_results = await private_actions(prepared_other, message, executor)
         results = [ActionResult("bot_diag", diag_ok, report_text), *other_results]
-        reply_action = _reply_action(report_text, message.message_id)
-        reply_results = await execute_actions([reply_action], executor, chat_id=str(chat_id))
-        actions.append(reply_action)
-        results.extend(reply_results)
         verdict = _command_verdict(parsed.command, response)
         items = _journal_items(
             chat_id=chat_id,
@@ -716,7 +835,13 @@ async def _handle_command(
         actions.append(_reply_action(str(result_text), message.message_id))
     if not actions:
         return
-    results = await execute_actions(actions, executor, chat_id=str(chat_id))
+    if any(a["type"] in RESTRICT_ACTIONS | DELETE_ACTIONS for a in actions):
+        await _execute_moderation(message, client, executor, parsed.command, response, actions)
+        return
+    if parsed.command in PRIVATE_COMMANDS:
+        results = await private_actions(actions, message, executor)
+    else:
+        results = await execute_actions(actions, executor, chat_id=str(chat_id))
     incident_id = _coerce_incident_id(response.get("incident_id"))
     verdict = _command_verdict(parsed.command, response)
     items = _journal_items(
@@ -751,11 +876,6 @@ async def on_new_chat_members(
             logger.warning("Не удалось проверить права бота в чате %s: %s", chat_id, exc)
             report = f"Не удалось проверить права бота: {exc}"
         await _send_reply(executor, chat_id, report, message.message_id)
-    text = message.text or ""
-    if text:
-        code = _match_link_code(text, settings.telegram_moderator_bot_username or None)
-        if code:
-            await _handle_link_code(message, code, bot, client, executor, chat_id, chat.title)
     bot_id, update_id = _delivery_ids(bot=bot, source=message, event_update=event_update)
     join_events = join_events_from_message(message, bot_id=bot_id, update_id=update_id)
     if len(join_events) > 1 and update_id is not None:
@@ -782,6 +902,11 @@ async def on_message(
     event_update: Any = None,
 ) -> None:
     if message.chat.type == "private":
+        parsed_dm = parse_command(
+            message.text or "", bot_username=settings.telegram_moderator_bot_username or None
+        )
+        if parsed_dm and parsed_dm.command in {"help", "start"}:
+            await private_reply(message, executor, HELP_TEXT)
         return
     if message.new_chat_members:
         await on_new_chat_members(
@@ -799,8 +924,15 @@ async def on_message(
     chat = message.chat
     chat_id = chat.id
     text = message.text or message.caption or ""
+    binding = LINK_RE.fullmatch((message.text or "").strip())
+    if binding:
+        command, target, argument = binding.groups()
+        username = (settings.telegram_moderator_bot_username or "").lstrip("@")
+        if not target or target.lower() == username.lower():
+            await _handle_binding(message, command.lower(), argument or "", bot, client, executor)
+        return
     is_admin = False
-    if message.from_user:
+    if message.from_user and not _is_slash_command(text):
         is_admin = await checker.is_admin(chat_id, message.from_user.id)
     if _is_anonymous_admin(message):
         is_admin = True
@@ -813,38 +945,59 @@ async def on_message(
             bot_username=settings.telegram_moderator_bot_username or None,
         )
         if parsed is None:
-            link_code = _match_link_code(text, settings.telegram_moderator_bot_username or None)
-            if link_code:
-                await _handle_link_code(
-                    message,
-                    link_code,
-                    bot,
-                    client,
-                    executor,
-                    chat_id,
-                    chat.title,
-                )
-                return
             if _is_slash_command(text):
                 return
         else:
             if parsed.without_prefix and not is_admin:
                 parsed = None
             if parsed is not None:
-                if parsed.command == "link":
-                    await _handle_link_code(
-                        message,
-                        _link_code_from_parsed(parsed),
-                        bot,
-                        client,
-                        executor,
-                        chat_id,
-                        chat.title,
-                    )
+                if parsed.command in {"link", "ec_link", "unlink"}:
                     return
                 if not _is_anonymous_admin(message) and (
                     message.from_user is None or getattr(message, "sender_chat", None) is not None
                 ):
+                    return
+                if parsed.command == "help":
+                    await private_reply(message, executor, HELP_TEXT)
+                    return
+                if parsed.command in PRIVATE_COMMANDS:
+                    await delete_command(message, executor)
+                if parsed.command == "rank":
+                    actor = message.from_user
+                    if not actor or actor.is_bot or getattr(message, "sender_chat", None):
+                        return
+                    try:
+                        member = await bot.get_chat_member(chat_id=chat_id, user_id=actor.id)
+                    except Exception:
+                        return
+                    status = _normalize_member_status(member.status)
+                    if status not in {"administrator", "creator"}:
+                        return
+                    if len(parsed.args) == 2 and re.fullmatch(r"[1-9][0-9]{0,19}", parsed.args[0]):
+                        target = int(parsed.args[0])
+                        try:
+                            peer = await bot.get_chat_member(chat_id=chat_id, user_id=target)
+                        except Exception:
+                            await private_reply(
+                                message, executor, "Не удалось проверить участника.", delete=False
+                            )
+                            return
+                        peer_status = _normalize_member_status(peer.status)
+                        if (
+                            target == actor.id
+                            or peer_status == "creator"
+                            or (status != "creator" and peer_status == "administrator")
+                        ):
+                            await private_reply(
+                                message,
+                                executor,
+                                "Нельзя менять свой или старший ранг.",
+                                delete=False,
+                            )
+                            return
+                    await _handle_command(
+                        parsed, message, client, executor, True, creator=status == "creator"
+                    )
                     return
                 is_admin = await _is_fresh_chat_admin(message, bot, chat_id)
                 await _handle_command(parsed, message, client, executor, is_admin)
@@ -1062,7 +1215,7 @@ async def on_callback_query(
                 await answer("Ошибка", show_alert=False)
 
 
-router.message(F.chat.type != "private")(on_message)
+router.message()(on_message)
 router.edited_message(F.chat.type != "private")(on_edited_message)
 router.chat_member()(on_chat_member)
 router.chat_join_request()(on_chat_join_request)

@@ -20,7 +20,7 @@ from app.models.entities import (
 )
 from app.services.auth_service import create_session
 from app.services.digest_service import run_digest_cycle
-from tests.conftest import INTERNAL_HEADERS, approve_test_org
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
 
 PASSWORD = "hard-pass-98765"
 
@@ -71,6 +71,7 @@ async def _api_key(client: AsyncClient, token: str) -> str:
 
 
 async def _create_chat(client: AsyncClient, org_id: int, external_id: str) -> int:
+    await provision_groups(org_id, external_id)
     response = await client.post(
         "/internal/chats/ensure",
         headers=INTERNAL_HEADERS,
@@ -460,7 +461,7 @@ async def test_plans_usage_quotas_and_trial_free_pro_enterprise(
         headers=INTERNAL_HEADERS,
         json={
             "org_id": org_id,
-            "platform": "telegram",
+            "platform": "vk",
             "external_chat_id": "-5301",
             "title": "Second blocked",
         },

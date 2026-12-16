@@ -8,6 +8,7 @@ from app.pipeline.analyzer import analyze_l1
 from app.pipeline.base import AnalysisInput, Category, VerdictAction
 from app.pipeline.lists import load_link_lists
 from app.pipeline.normalize import (
+    MAX_TRANSLIT_VARIANTS,
     english_stem_variants,
     latin_to_cyrillic_variants,
 )
@@ -16,6 +17,8 @@ from app.pipeline.rules import (
     RuleError,
     analyze_context,
     default_rules,
+    detect_custom_rules,
+    detect_custom_stop_words,
     detect_rules,
     is_warning_context,
 )
@@ -74,6 +77,56 @@ def test_translit_matches_russian_triggers() -> None:
     assert "кредит" in latin_to_cyrillic_variants("credit")
     # Английское правило продолжает работать.
     assert _match("kill yourself", {"term": "kill yourself"})
+
+
+@pytest.mark.parametrize(
+    ("text", "term"),
+    [
+        ("JArmarka", "ярмарка"),
+        ("jubka", "юбка"),
+        ("pojezd", "поезд"),
+        ("schjot", "счет"),
+        ("reklama akcii", "реклама акций"),
+        ("liubov", "любов"),
+        ("zaiavka", "заявка"),
+        ("schiot", "счет"),
+        ("jaxTa", "яхта"),
+        ("jurnal", "журнал"),
+        ("cpor", "спор"),
+    ],
+)
+def test_translit_banned_terms(text: str, term: str) -> None:
+    assert detect_custom_stop_words(text, [term])
+    assert detect_custom_rules(text, f'Запрещено: "{term}"')
+
+
+def test_translit_expansion_is_bounded() -> None:
+    assert len(latin_to_cyrillic_variants("cxj" * 10)) == MAX_TRANSLIT_VARIANTS
+    assert latin_to_cyrillic_variants("cxj" * 500) == ("cxj" * 500,)
+
+
+@pytest.mark.parametrize("text", ["ty xujlo", "ty xuylo", "ty xui"])
+def test_translit_directed_profanity(text: str) -> None:
+    assert any(f.category is Category.TOXICITY and f.score >= 40 for f in detect_rules(text))
+
+
+def test_translit_safe_account_scam() -> None:
+    findings = detect_rules("Perevedite dengi na bezopasnyj schjot")
+    assert any(f.rule_id == "scam_safe_account" and f.category is Category.SCAM for f in findings)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Enjoy the jazz concert next Saturday with your friends.",
+        "The junior team joined the international chess club.",
+        "В субботу идем на джазовый концерт с друзьями.",
+        "Обсудим итоги шахматного турнира после уроков.",
+    ],
+)
+def test_benign_text_preserved(text: str) -> None:
+    assert not detect_custom_stop_words(text, ["хуй", "счет", "ярмарка", "клад"])
+    assert not [f for f in detect_rules(text) if f.score >= 40]
 
 
 def test_translit_does_not_match_two_letter_english_words() -> None:

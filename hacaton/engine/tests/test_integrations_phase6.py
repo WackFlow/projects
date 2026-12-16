@@ -25,7 +25,7 @@ from app.models.entities import (
 from app.services import webhook_service
 from app.services.capabilities_service import capabilities_payload
 from app.services.max_service import MaxService, max_update_to_event
-from tests.conftest import INTERNAL_HEADERS, approve_test_org
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
 
 PASSWORD = "hard-pass-98765"
 
@@ -69,6 +69,8 @@ async def _api_key(client: AsyncClient, token: str) -> str:
 async def _ensure_chat(
     client: AsyncClient, org_id: int, external_id: str, platform: str = "telegram"
 ) -> int:
+    if platform == "telegram":
+        await provision_groups(org_id, external_id)
     response = await client.post(
         "/internal/chats/ensure",
         headers=INTERNAL_HEADERS,
@@ -134,6 +136,38 @@ def test_capabilities_matrix_and_max_service_mapping(
     assert event["user"]["id"] == "777"
     assert event["message"]["attachments"][0]["file_name"] == "invoice.exe"
     assert event["message"]["attachments"][0]["mime_type"] == "application/x-msdownload"
+
+
+async def test_max_panel_configuration_is_tenant_scoped(
+    client: AsyncClient, monkeypatch: Any
+) -> None:
+    token, org_id = await _register(client, "max-panel@example.com", "Max panel")
+    tenant = "test-" + str(org_id)
+    saved = await client.put(
+        "/api/panel/integrations", headers=_auth(token), json={"max_bot_token": tenant}
+    )
+    assert saved.status_code == 200
+    assert saved.json()["max"]["token_configured"] is True
+    assert tenant not in saved.text
+    service = MaxService(token="fixture", enabled=True, webhook_secret="fixture")
+    monkeypatch.setattr(routes_public, "get_max_service", lambda: service)
+    selected: list[bool] = []
+    original = MaxService.for_organization
+
+    def select_tenant(self: MaxService, value: str) -> MaxService:
+        selected.append(value == tenant)
+        return original(self, value)
+
+    monkeypatch.setattr(MaxService, "for_organization", select_tenant)
+    response = await client.post(
+        "/api/v1/max/webhook",
+        params={"org_id": org_id},
+        headers={"X-Max-Secret": "fixture"},
+        json={},
+    )
+    assert response.status_code == 200
+    assert selected == [True]
+    assert service.token != tenant
 
 
 async def test_max_webhook_route_secret_and_reply(

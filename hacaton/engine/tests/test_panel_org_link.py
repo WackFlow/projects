@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.core.security import hash_token
 from app.db import get_session_factory
-from app.models.entities import ApiKey, Chat, Membership, Organization, User
+from app.models.entities import ApiKey, Chat, ChatRank, ChatSettings, Membership, Organization, User
 from app.services.auth_service import issue_token
 from tests.conftest import INTERNAL_HEADERS, approve_test_org
 
@@ -88,6 +88,7 @@ async def test_panel_organizations_switch_and_link_code_status(client: AsyncClie
     assert code_data["command_hint"] == f"/link {code}"
     assert code_data["expires_in"] == 900
     assert code_data["deep_link"].startswith("https://t.me/")
+    assert code not in code_data["deep_link"]
 
     pending = await client.post(
         "/api/panel/telegram/link-status",
@@ -136,11 +137,86 @@ async def test_panel_organizations_switch_and_link_code_status(client: AsyncClie
     )
     assert foreign_code.status_code == 404
 
+    old_id = linked.json()["chat_id"]
+    external_id = linked.json()["external_id"]
+    unlink = f"/api/panel/chats/{old_id}/unlink"
+    assert (await client.post(unlink, headers=_auth(token))).status_code == 404
+    async with get_session_factory().begin() as session:
+        session.add(ChatRank(chat_id=old_id, platform_user_id="999", rank="senior"))
+        old_settings = await session.get(ChatSettings, old_id)
+        assert old_settings is not None
+        old_settings.rules_text = "Private rules"
+    fresh = await client.post("/api/panel/telegram/link-code", headers=_auth(token))
+    body = {"external_chat_id": external_id, "actor_telegram_id": 555001}
+    relink = {**body, "code": fresh.json()["code"]}
+    conflict = await client.post("/internal/link-chat", headers=INTERNAL_HEADERS, json=relink)
+    assert conflict.status_code == 409
+    denied = await client.post("/internal/unlink-chat", json=body)
+    assert denied.status_code in {401, 403}
+    detached = await client.post("/internal/unlink-chat", headers=INTERNAL_HEADERS, json=body)
+    assert detached.status_code == 200, detached.text
+    rebound = await client.post("/internal/link-chat", headers=INTERNAL_HEADERS, json=relink)
+    assert rebound.status_code == 200, rebound.text
+    new_id = rebound.json()["chat_id"]
+    assert new_id != old_id and rebound.json()["org_id"] == first_org_id
+    async with get_session_factory()() as session:
+        assert await session.get(Chat, old_id) is None
+        assert await session.get(ChatRank, (old_id, "999")) is None
+        settings = await session.get(ChatSettings, new_id)
+        assert settings is not None and settings.rules_text != "Private rules"
+    path = f"/api/panel/chats/{new_id}/unlink"
+    assert (await client.post(path, headers=_auth(token))).json() == {"ok": True}
+    assert (await client.post(path, headers=_auth(token))).status_code == 404
+    assert (await client.get("/api/panel/chats", headers=_auth(token))).json()["total"] == 0
+
     demo = await client.post("/api/panel/auth/demo")
     assert demo.status_code == 200
     demo_token = demo.json()["token"]
     demo_code = await client.post("/api/panel/telegram/link-code", headers=_auth(demo_token))
     assert demo_code.status_code == 403
+
+
+async def test_no_implicit_telegram_group_binding(client: AsyncClient) -> None:
+    headers = _auth(await _register(client))
+    me = (await client.get("/api/panel/me", headers=headers)).json()
+    org_id = me["org"]["id"]
+    key = await client.post("/api/panel/api-keys", headers=headers, json={"name": "ingest"})
+    event = {
+        "type": "message",
+        "chat": {"external_id": "-1009876"},
+        "user": {"id": "44", "is_admin": True},
+        "message": {"text": "/start CODE"},
+    }
+    unbound = await client.post("/internal/events", headers=INTERNAL_HEADERS, json=event)
+    assert unbound.json()["trace"]["L0"]["unknown_chat"]
+    for path, auth, payload in (
+        ("/api/v1/ingest", {"X-API-Key": key.json()["api_key"]}, event),
+        (f"/internal/events-for-org?org_id={org_id}", INTERNAL_HEADERS, event),
+        (
+            "/internal/chats/ensure",
+            INTERNAL_HEADERS,
+            {"org_id": org_id, "platform": "telegram", "external_chat_id": "-1009876"},
+        ),
+    ):
+        response = await client.post(path, headers=auth, json=payload)
+        assert response.status_code == 409, response.text
+    assert (await client.get("/api/panel/chats", headers=headers)).json()["total"] == 0
+
+
+@pytest.mark.parametrize("role", ["viewer", "admin"])
+async def test_panel_unlink_requires_owner(client: AsyncClient, role: str) -> None:
+    headers = _auth(await _register(client))
+    async with get_session_factory().begin() as session:
+        membership = (await session.execute(select(Membership))).scalar_one()
+        membership.role = role
+        chat = Chat(org_id=membership.org_id, external_id="-10011", platform="telegram")
+        session.add(chat)
+        await session.flush()
+        chat_id = chat.id
+    denied = await client.post(f"/api/panel/chats/{chat_id}/unlink", headers=headers)
+    assert denied.status_code == 403
+    async with get_session_factory()() as session:
+        assert await session.get(Chat, chat_id) is not None
 
 
 @pytest.mark.parametrize("status", ["pending", "rejected"])

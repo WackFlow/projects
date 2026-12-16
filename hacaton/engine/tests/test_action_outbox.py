@@ -23,7 +23,7 @@ from app.services.action_outbox import (
     requeue_dead_action,
 )
 from app.services.audience_service import enqueue_action
-from tests.conftest import INTERNAL_HEADERS, approve_test_org
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -515,6 +515,7 @@ async def test_outbox_api_queue_idempotency_429_and_dead_requeue(
     client: AsyncClient, admin_telegram_id: int
 ) -> None:
     token, org_id, _user_id = await _register_org(client, "outbox-api@example.com", "Outbox API")
+    await provision_groups(org_id, "-96001", "-96002")
     api_key_resp = await client.post(
         "/api/panel/api-keys", headers=_auth(token), json={"name": "k"}
     )

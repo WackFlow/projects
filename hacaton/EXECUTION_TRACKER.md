@@ -2,6 +2,8 @@
 
 ## CURRENT_STATE
 
+- Wave 1: Telegram permissions and delivery, explicit group linking, private command replies, transliteration, panel integrations and rules. Organization sync covered by both code and deep-link tests on disposable PostgreSQL. Live provider checks and VPS rollout are separate operator gates.
+
 - Phase 8 local release baseline: `release-phase8-green` (parent `ab89074`). Benchmark: 1,000 requests at 12.0 req/s with LLM disabled (BENCH.md). Hosted CI and live rollout not verified.
 - Phase 7 full synchronous `verify.ps1` exit 0: engine 330 passed/1 skipped, vertical slice 34 passed, bots 143 passed, moderator 24 passed, basedpyright 0 errors/0 warnings, web + Space builds (4 Biome warnings), eval + mock L2, smoke, two real-stack browser flows, secret scan and Git checks passed. Alembic `base -> head -> base -> head` on disposable DB.
 - Current Alembic source head: `0015_integrations`; committed head `0015_integrations`.

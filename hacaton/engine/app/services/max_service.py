@@ -61,6 +61,16 @@ class MaxService:
     def configured(self) -> bool:
         return bool(self.enabled and self.token)
 
+    def for_organization(self, token: str) -> MaxService:
+        return MaxService(
+            token=token,
+            api_base_url=self.api_base_url,
+            webhook_secret=self.webhook_secret,
+            profile=self.profile.name,
+            enabled=self.enabled,
+            transport=self._transport,
+        )
+
     def describe(self) -> dict[str, Any]:
         return {
             "enabled": bool(self.enabled),

@@ -115,6 +115,7 @@ COMMAND_ALIASES: dict[str, str] = {
     "chat": "chat",
     "чат": "chat",
     "help": "help",
+    "ec_help": "help",
     "помощь": "help",
     "start": "start",
     "check": "check",

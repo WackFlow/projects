@@ -1,5 +1,5 @@
 import type { FormEvent } from "react";
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   ApiError,
@@ -42,7 +42,7 @@ const NAV_ITEMS: { to: string; label: string; key: string }[] = [
   { to: "/app/requests", label: "Заявки", key: "requests" },
   { to: "/app/audience", label: "Аудитория", key: "audience" },
   { to: "/app/analytics", label: "Аналитика", key: "analytics" },
-  { to: "/app/rules", label: "Правила", key: "rules" },
+  { to: "/app/rules", label: "Правила и санкции", key: "rules" },
   { to: "/app/grids", label: "Сетки чатов", key: "grids" },
   { to: "/app/webhooks", label: "Вебхуки", key: "webhooks" },
   { to: "/app/llm", label: "LLM-судья", key: "llm" },
@@ -76,11 +76,14 @@ export function ConsoleLayout() {
 
   const hasToken = hasAuthSession();
 
+  const sessionRequest = useRef(0);
   const fetchSession = useCallback(async () => {
+    const request = ++sessionRequest.current;
     const [meData, orgsData] = await Promise.all([
       api<MeData>("/api/panel/me"),
       fetchOrganizations(),
     ]);
+    if (request !== sessionRequest.current) return;
     setMe(meData);
     setOrganizations(orgsData.organizations);
     setActiveOrgId(orgsData.active_org_id ?? meData.org?.id ?? null);
@@ -175,6 +178,16 @@ export function ConsoleLayout() {
     if (!hasAuthSession()) return;
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!hasToken || !me) return;
+    const sync = () =>
+      void refreshOnboarding().catch(() => {
+        // Keep the current session if the background refresh fails offline.
+      });
+    window.addEventListener("focus", sync);
+    return () => window.removeEventListener("focus", sync);
+  }, [hasToken, me, refreshOnboarding]);
 
   useEffect(() => {
     void pathname;
@@ -538,7 +551,7 @@ export function ConsoleLayout() {
         </aside>
 
         <main id="app-main" className="console-main" tabIndex={-1}>
-          <Outlet />
+          <Outlet key={activeOrgId} />
         </main>
       </div>
     </ConsoleContext.Provider>

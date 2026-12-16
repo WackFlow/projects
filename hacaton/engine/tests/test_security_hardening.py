@@ -44,7 +44,7 @@ from app.models.entities import (
 )
 from app.pipeline.links import UnsafeUrlError
 from app.services.auth_service import create_session
-from tests.conftest import TEST_DB, approve_test_org
+from tests.conftest import TEST_DB, approve_test_org, provision_groups
 
 ENGINE_ROOT = Path(__file__).resolve().parents[1]
 ROOT = ENGINE_ROOT.parent
@@ -507,6 +507,7 @@ async def test_context_cache_masked_minimized_and_ttl(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     token, data = await _register(client, "context@example.com", "Context Org")
+    await provision_groups(data["org"]["id"], "-54321")
     org_id = int(data["org"]["id"])
     api_key_data = await _api_key(client, token)
     key = str(api_key_data["api_key"])
@@ -561,6 +562,7 @@ async def test_optional_sensitive_encryption_roundtrip(
 ) -> None:
     monkeypatch.setattr(get_settings(), "encrypt_sensitive_data", True)
     token, data = await _register(client, "sensitive@example.com", "Sensitive Org")
+    await provision_groups(data["org"]["id"], "-54322")
     org_id = int(data["org"]["id"])
     api_key_data = await _api_key(client, token)
     key = str(api_key_data["api_key"])

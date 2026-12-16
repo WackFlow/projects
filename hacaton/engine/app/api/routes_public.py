@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,6 +37,7 @@ from app.pipeline.base import as_dict
 from app.services.analysis_service import AnalysisOutcome, analyze_text, check_request
 from app.services.audience_service import enqueue_action
 from app.services.capabilities_service import capabilities_payload
+from app.services.chat_binding import telegram_group, unlink_group
 from app.services.commands import handle_command
 from app.services.event_service import (
     ChatOwnershipError,
@@ -46,6 +47,7 @@ from app.services.event_service import (
     handle_event,
     load_chat,
 )
+from app.services.ingress import lock_binding
 from app.services.max_service import get_max_service, max_update_to_event
 from app.services.metrics_service import render_prometheus
 from app.services.metrics_service import snapshot as metrics_snapshot
@@ -404,7 +406,10 @@ async def internal_ensure_chat(
     if org is None:
         raise HTTPException(status_code=404, detail="Организация не найдена")
     require_approved(org)
+    await lock_binding(session, payload.platform, payload.external_chat_id)
     existing_chat = await load_chat(session, payload.platform, payload.external_chat_id)
+    if existing_chat is None and telegram_group(payload.platform, payload.external_chat_id):
+        raise HTTPException(409, "Сначала подключите группу командой /link")
     if existing_chat is not None and existing_chat.org_id != org.id:
         raise HTTPException(status_code=409, detail="Чат уже подключён к другой организации")
     chat = await get_or_create_chat(
@@ -418,6 +423,23 @@ async def internal_ensure_chat(
         "external_id": chat.external_id,
         "title": chat.title,
     }
+
+
+class UnlinkChatRequest(BaseModel):
+    external_chat_id: str = Field(pattern=r"^-[1-9][0-9]{0,18}$")
+    actor_telegram_id: int = Field(gt=0)
+
+
+@router.post("/internal/unlink-chat", dependencies=[Depends(require_internal)])
+async def internal_unlink_chat(
+    payload: UnlinkChatRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, bool]:
+    # Only the trusted moderator adapter can attest to live Telegram creator status.
+    await unlink_group(
+        session, payload.external_chat_id, actor_telegram_id=payload.actor_telegram_id
+    )
+    await session.commit()
+    return {"ok": True}
 
 
 class LinkChatRequest(BaseModel):
@@ -454,6 +476,11 @@ async def internal_link_chat(
     if org is None:
         raise HTTPException(status_code=400, detail="Организация не найдена")
     require_approved(org)
+    if not telegram_group(payload.platform, payload.external_chat_id) or not (
+        payload.actor_telegram_id and payload.actor_telegram_id > 0
+    ):
+        raise HTTPException(400, "Нужна группа Telegram и её администратор")
+    await lock_binding(session, payload.platform, payload.external_chat_id)
     existing = await load_chat(session, payload.platform, payload.external_chat_id)
     if existing is not None and existing.org_id != org_id:
         raise HTTPException(status_code=409, detail="Чат уже подключён к другой организации")
@@ -606,8 +633,14 @@ async def max_webhook(
     if target_org_id is None:
         raise HTTPException(status_code=400, detail="Укажите org_id для Max webhook")
     org = await session.get(Organization, target_org_id)
-    if org is None or org.status != "approved" or org.is_demo:
+    if org is None or org.status != "approved" or org.is_demo or org.deleted_at is not None:
         raise HTTPException(status_code=403, detail="Организация Max недоступна")
+    if org.max_bot_token_enc:
+        if not max_service.webhook_secret:
+            raise HTTPException(status_code=503, detail="Настройте секрет вебхука Max")
+        max_service = max_service.for_organization(decrypt_secret(org.max_bot_token_enc))
+        if not max_service.configured:
+            raise HTTPException(status_code=503, detail="Проверьте настройки Max организации")
     event_data = max_update_to_event(payload)
     if event_data is None:
         return {"ok": True, "ignored": True}

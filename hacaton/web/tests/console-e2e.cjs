@@ -637,11 +637,19 @@ async function exerciseRules(page, webUrl) {
   assert.equal(await text.inputValue(), "QA saved rules");
   await selector.selectOption({ index: 1 });
   assert.equal(await json.inputValue(), "", "policy draft carried over to another chat");
+  const secondChat = await selector.inputValue();
+  assert.notEqual(Number(secondChat), chat);
+  await page.reload();
+  assert.equal(await selector.inputValue(), secondChat);
+  await selector.selectOption(String(chat));
+  await page.waitForFunction(() => document.querySelector("#rules-text")?.value === "QA saved rules");
+  assert.equal(await text.inputValue(), "QA saved rules");
   for (const shadow_mode of [false, true]) {
     const updated = await panelMutation(page, `chats/${chat}`, "PATCH", { shadow_mode });
     assert.equal(updated.shadow_mode, shadow_mode);
     const [response] = await Promise.all([page.waitForResponse(`${webUrl}/api/panel/chats`), page.reload()]);
     assert.equal((await response.json()).items.find((item) => item.id === chat).shadow_mode, shadow_mode);
+    await page.waitForFunction(() => document.querySelector("#rules-text")?.value === "QA saved rules");
     assert.equal(await text.inputValue(), "QA saved rules");
   }
   await page.goto(`${webUrl}/app/incidents`);

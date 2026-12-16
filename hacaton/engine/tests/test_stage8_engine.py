@@ -36,7 +36,7 @@ from app.services.webhook_service import (
     process_pending_deliveries,
     validate_webhook_url,
 )
-from tests.conftest import INTERNAL_HEADERS, approve_test_org
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
 
 TEST_PASSWORD = "test" + "-pass-" + "12345"
 
@@ -105,6 +105,7 @@ async def test_chat_grids_crud_mass_policy_and_isolation(client: AsyncClient) ->
     token, data = await _register(client)
     org_id = int(data["org"]["id"])
     key = await _create_key(client, token)
+    await provision_groups(org_id, "-8101", "-8102")
     await _ingest_chat(client, key, "-8101", "g1")
     await _ingest_chat(client, key, "-8102", "g2")
     vk = await client.post(
@@ -254,7 +255,8 @@ async def test_chat_grids_crud_mass_policy_and_isolation(client: AsyncClient) ->
 
 
 async def test_grid_gban_scope_action_execution_and_command(client: AsyncClient) -> None:
-    token, _ = await _register(client, email="gban8@example.com")
+    token, data = await _register(client, email="gban8@example.com")
+    await provision_groups(data["org"]["id"], "-8201", "-8202", "-8203")
     key = await _create_key(client, token)
     await _ingest_chat(client, key, "-8201", "b1")
     await _ingest_chat(client, key, "-8202", "b2")
@@ -432,6 +434,7 @@ async def test_webhooks_api_hmac_ssrf_events_and_write_only_secret(
 ) -> None:
     token, data = await _register(client, email="hook8@example.com", org="ООО Вебхуки")
     key = await _create_key(client, token)
+    await provision_groups(data["org"]["id"], "-8301")
     await _ingest_chat(client, key, "-8301", "w1")
     chats = await _chat_map(client, token)
     setup_chat = await client.patch(
@@ -621,7 +624,8 @@ async def test_webhooks_api_hmac_ssrf_events_and_write_only_secret(
 
 
 async def test_webhook_delivery_hmac_retry_and_failure_log(client: AsyncClient) -> None:
-    token, _ = await _register(client, email="deliver8@example.com", org="ООО Доставка")
+    token, data = await _register(client, email="deliver8@example.com", org="ООО Доставка")
+    await provision_groups(data["org"]["id"], "-8401")
     key = await _create_key(client, token)
     await _ingest_chat(client, key, "-8401", "w1")
     chats = await _chat_map(client, token)

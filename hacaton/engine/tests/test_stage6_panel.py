@@ -19,7 +19,7 @@ from app.models.entities import (
     ChatSettings,
     JoinRequest,
 )
-from tests.conftest import INTERNAL_HEADERS, approve_test_org
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, provision_groups
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -46,6 +46,7 @@ async def _register(
 
 async def _setup_chat(client: AsyncClient, chat_ext: str) -> tuple[str, str, int, int]:
     token, data = await _register(client)
+    await provision_groups(data["org"]["id"], chat_ext, title="Чат Панели")
     key_response = await client.post(
         "/api/panel/api-keys", headers=_auth(token), json={"name": "k"}
     )
