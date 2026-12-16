@@ -1640,10 +1640,15 @@ async def test_stage3_demo_isolation_and_forbidden(
     assert benign.status_code == 200, benign.text
     assert state.calls == 0
 
-    incidents_two = await client.get("/api/panel/incidents", headers=_auth(token_two))
-    assert incidents_two.json()["total"] == 0
-    incidents_one = await client.get("/api/panel/incidents", headers=_auth(token_one))
-    assert incidents_one.json()["total"] == 1
+    # Both tenants have history, but only the first owns the extra fixture above.
+    incidents_two = await client.get("/api/panel/incidents?limit=200", headers=_auth(token_two))
+    incidents_one = await client.get("/api/panel/incidents?limit=200", headers=_auth(token_one))
+    assert incidents_two.json()["total"] > 0
+    assert incidents_one.json()["total"] == incidents_two.json()["total"] + 1
+    assert {row["id"] for row in incidents_one.json()["items"]}.isdisjoint(
+        row["id"] for row in incidents_two.json()["items"]
+    )
+    assert incidents_one.json()["items"][0]["chat_id"] == "-demo-chat"
     demo_incident_id = int(incidents_one.json()["items"][0]["id"])
     assert (
         await client.delete(f"/api/panel/incidents/{demo_incident_id}", headers=_auth(token_two))

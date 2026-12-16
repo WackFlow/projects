@@ -609,6 +609,8 @@ async def requeue_dead_action(
     if execution.status != "dead":
         raise OutboxConflictError("В очередь можно вернуть только мёртвое действие (dead)")
     diagnostics = dict(execution.diagnostics or {})
+    if diagnostics.get("demo_sample"):
+        raise OutboxConflictError("Демонстрационные действия нельзя отправить повторно")
     diagnostics["requeued_at"] = moment.isoformat()
     diagnostics["previous_dead_reason"] = diagnostics.get("dead_reason")
     diagnostics["requeue_count"] = int(diagnostics.get("requeue_count", 0)) + 1

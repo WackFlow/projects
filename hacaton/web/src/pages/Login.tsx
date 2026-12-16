@@ -5,7 +5,6 @@ import {
   ApiError,
   api,
   hasAuthSession,
-  loginDemo,
   loginEmail,
   loginMagic,
   registerEmail,
@@ -37,9 +36,6 @@ export function Login() {
   const [codeError, setCodeError] = useState("");
   const [codeLoading, setCodeLoading] = useState(false);
   const [telegramError, setTelegramError] = useState("");
-
-  const [demoError, setDemoError] = useState("");
-  const [demoLoading, setDemoLoading] = useState(false);
 
   const [magicError, setMagicError] = useState("");
   const [magicLoading, setMagicLoading] = useState(false);
@@ -146,20 +142,6 @@ export function Login() {
       }
     } finally {
       setCodeLoading(false);
-    }
-  }
-
-  async function onDemo() {
-    setDemoError("");
-    setDemoLoading(true);
-    try {
-      const response = await loginDemo();
-      setToken(response.token);
-      navigate("/app/overview");
-    } catch (err) {
-      setDemoError(err instanceof Error ? err.message : "Не удалось открыть демо-режим");
-    } finally {
-      setDemoLoading(false);
     }
   }
 
@@ -442,33 +424,6 @@ export function Login() {
             .
           </span>
         </div>
-      </div>
-
-      <div className="auth-card demo-card">
-        <div className="incident-top" style={{ marginBottom: 8 }}>
-          <div>
-            <span className="eyebrow">Изолированное демо</span>
-            <h2 className="mt-12" style={{ marginBottom: 0 }}>
-              Посмотреть консоль без регистрации
-            </h2>
-          </div>
-          <span className="badge badge-clay">DEMO</span>
-        </div>
-        <p className="muted" style={{ fontSize: 13 }}>
-          Открывает отдельную демо-организацию с изолированными данными: реальные чаты не
-          подключаются, API-ключи и настройки LLM недоступны для изменения.
-        </p>
-        <button
-          type="button"
-          className="btn btn-accent"
-          onClick={() => void onDemo()}
-          disabled={demoLoading}
-          style={{ width: "100%" }}
-        >
-          {demoLoading && <span className="spinner" />}
-          {demoLoading ? "Создаём демо..." : "Открыть демо"}
-        </button>
-        {demoError && <div className="error-text">{demoError}</div>}
       </div>
     </main>
   );

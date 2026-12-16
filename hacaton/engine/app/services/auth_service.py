@@ -24,6 +24,7 @@ from app.models.entities import (
     TelegramNotification,
     User,
 )
+from app.services.demo_data import provision_demo
 
 NOTIFICATION_MAX_ATTEMPTS = 3
 
@@ -224,6 +225,7 @@ async def create_demo_session(
     session.add(Membership(org_id=org.id, user_id=user.id, role="owner"))
     await session.flush()
     user.active_org_id = org.id
+    await provision_demo(session, org)
     token = await create_session(session, user.id, ip_address=ip_address, user_agent=user_agent)
     return user, org, token
 

@@ -454,6 +454,27 @@ async function fits(page) {
   assert.ok(overflow <= 1, `${new URL(page.url()).pathname}: horizontal overflow ${overflow}px`);
 }
 
+function demoEntries(page) {
+  return page.locator("a, button").filter({ hasText: /демо|demo/i });
+}
+
+async function landingActions(page, space = false) {
+  const main = page.getByRole("main");
+  const login = main.getByRole("link", { name: "Войти", exact: true });
+  await login.waitFor();
+  assert.equal(await main.locator(".btn-primary, .btn-accent").count(), 1);
+  assert.match(await login.getAttribute("class"), /\bbtn-primary\b/);
+  assert.equal(await demoEntries(page).count(), 1);
+  const demo = page.getByRole("button", { name: "Попробовать демо", exact: true });
+  assert.ok(await demo.isVisible());
+  assert.match(await demo.getAttribute("class"), /\bbtn-ghost\b/);
+  const prefix = space ? "#/" : "/";
+  assert.equal(await login.getAttribute("href"), `${prefix}login`);
+  const playground = main.getByRole("link", { name: "Открыть Playground", exact: true });
+  assert.equal(await playground.getAttribute("href"), `${prefix}playground`);
+  return login;
+}
+
 async function mobileFlow(browser, origin, run, space = false) {
   const context = await localContext(browser, origin, true, space);
   const page = await context.newPage();
@@ -462,6 +483,14 @@ async function mobileFlow(browser, origin, run, space = false) {
   try {
     await page.goto(origin);
     await page.getByRole("link", { name: "Открыть Playground", exact: true }).waitFor();
+    await landingActions(page, space);
+    const menu = page.getByRole("button", { name: "Меню навигации" });
+    await menu.click();
+    const nav = page.getByRole("navigation", { name: "Основная навигация" });
+    await nav.getByRole("link", { name: "Playground" }).waitFor();
+    await fits(page);
+    await menu.click();
+    await nav.waitFor({ state: "hidden" });
     await fits(page);
     await run(page);
   } finally {
@@ -472,7 +501,10 @@ async function mobileFlow(browser, origin, run, space = false) {
 }
 
 async function publicDemo(page) {
+  await page.getByRole("button", { name: "Общение", exact: true }).click();
+  await page.getByText("Пропустить", { exact: true }).waitFor();
   await page.getByRole("link", { name: "Открыть Playground", exact: true }).click();
+  await page.waitForURL("**/playground");
   await page.locator("#pg-text").fill("Привет! Как прошёл экзамен по математике?");
   await page.getByRole("button", { name: "Проверить", exact: true }).click();
   await page.locator(".verdict-badge").filter({ hasText: "allow" }).first().waitFor();
@@ -494,7 +526,11 @@ async function codeLogin(page, engineBase) {
     body: JSON.stringify({ telegram_id: ADMIN_TG_ID, name: "QA Admin" }),
   });
   assert.equal(issued.status, 200);
-  await page.goto(new URL("/login", page.url()).href);
+  await page.getByRole("main").getByRole("link", { name: "Войти", exact: true }).click();
+  await page.waitForURL("**/login");
+  await page.locator("#login-email").waitFor();
+  assert.equal(await demoEntries(page).count(), 0);
+  await fits(page);
   await page.getByRole("tab", { name: /Через Telegram/ }).click();
   const { code } = await issued.json();
   await page.locator("#login-code").fill(code).catch(() => {
@@ -575,7 +611,11 @@ async function flowConsole(browser, webUrl) {
   const serverErrors = [];
   trackPage(page, pageErrors, serverErrors);
   try {
-    await page.goto(`${webUrl}/login`, { waitUntil: "domcontentloaded" });
+    await page.goto(webUrl, { waitUntil: "domcontentloaded" });
+    const login = await landingActions(page);
+    await fits(page);
+    await login.click();
+    await page.waitForURL("**/login");
     await page.getByRole("heading", { name: "Вход в консоль" }).waitFor();
     await page.locator("#login-email").fill(E2E_EMAIL);
     await page.locator("#login-password").fill(E2E_PASSWORD);

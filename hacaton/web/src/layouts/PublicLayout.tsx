@@ -1,45 +1,23 @@
 import { useState } from "react";
-import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
-import { loginDemo, setToken } from "../api";
+import { Link, NavLink, Outlet, useMatch } from "react-router-dom";
 import { BrandMark } from "../components/BrandMark";
 import { useBrandLinks } from "../useBrand";
 
-export interface PublicLayoutContext {
-  openDemo: () => Promise<void>;
-  demoLoading: boolean;
-}
-
 export function PublicLayout() {
-  const navigate = useNavigate();
+  const isLogin = useMatch("/login");
   const links = useBrandLinks();
-  const [demoLoading, setDemoLoading] = useState(false);
-  const [demoError, setDemoError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
-
-  async function openDemo() {
-    setDemoError("");
-    setDemoLoading(true);
-    try {
-      const response = await loginDemo();
-      setToken(response.token);
-      navigate("/app/overview");
-    } catch (err) {
-      setDemoError(
-        err instanceof Error
-          ? err.message
-          : "Не удалось открыть демо. Попробуйте войти через /login.",
-      );
-      navigate("/login");
-    } finally {
-      setDemoLoading(false);
-    }
-  }
 
   return (
     <div className="site">
       <header className="topbar">
         <div className="container topbar-inner">
-          <Link to="/" className="brand" aria-label={`${links.brandName} — на главную`}>
+          <Link
+            to="/"
+            className="brand"
+            aria-label={`${links.brandName} — на главную`}
+            onClick={() => setMenuOpen(false)}
+          >
             <BrandMark size="md" decorative />
             <span className="brand-text">{links.brandName}</span>
           </Link>
@@ -87,33 +65,17 @@ export function PublicLayout() {
                 API
               </NavLink>
             </nav>
-            <div className="public-nav-actions">
+            {!isLogin && (
               <Link to="/login" className="nav-link-plain" onClick={() => setMenuOpen(false)}>
                 Войти
               </Link>
-              <button
-                type="button"
-                className="btn btn-accent btn-small"
-                onClick={() => void openDemo()}
-                disabled={demoLoading}
-              >
-                {demoLoading && <span className="spinner" />}
-                {demoLoading ? "Открываем..." : "Открыть демо"}
-              </button>
-            </div>
+            )}
           </div>
         </div>
-        {demoError && (
-          <div className="container">
-            <div className="banner banner-danger mt-12" style={{ marginBottom: 0 }}>
-              {demoError}
-            </div>
-          </div>
-        )}
       </header>
 
       <div className="site-main">
-        <Outlet context={{ openDemo, demoLoading } satisfies PublicLayoutContext} />
+        <Outlet />
       </div>
 
       <footer className="footer">
