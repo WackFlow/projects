@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   backend-and-e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16.16-alpine
@@ -65,8 +65,11 @@ jobs:
           cache: npm
           cache-dependency-path: hacaton/web/package-lock.json
 
-      - name: Install system clients
-        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Match PostgreSQL clients to the restore server
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
 
       - name: Install locked Python dependencies
         working-directory: hacaton
@@ -144,6 +147,8 @@ jobs:
       - name: Operational scripts (idempotent seed + backup/restore verify)
         working-directory: hacaton/engine
         run: |
+          pg_dump --version
+          psql --version
           python scripts/seed_demo.py --database-url "$DATABASE_URL"
           python scripts/seed_demo.py --database-url "$DATABASE_URL"
           BACKUP_ENCRYPTION_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')" \
