@@ -1,618 +1,410 @@
-"""Реальный бенчмарк /internal/events-for-org: 1000 смешанных запросов и BENCH.md.
-
-По умолчанию скрипт сам поднимает локальный uvicorn на свободном порту против
-указанной PostgreSQL (только одноразовая *_test/*_verify/*_bench БД, если не задан
---allow-nonverify), создаёт изолированную организацию и чаты, прогревает 5 запросов
-и измеряет 1000 mixed clean/phishing/rule/campaign/duplicate запросов.
-"""
+"""Два локальных HTTP-профиля по 1000 запросов. Только одноразовая chat_shield_verify."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import contextlib
-import ctypes
-import io
 import json
 import math
 import os
 import platform
 import random
 import socket
-import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from collections import Counter
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
-ENGINE_ROOT = Path(__file__).resolve().parents[1]
-if str(ENGINE_ROOT) not in sys.path:
-    sys.path.insert(0, str(ENGINE_ROOT))
-
-from app.db import normalize_db_url
-from app.models.entities import Chat, ChatSettings, Organization
-from app.services.policy_service import create_initial_policy_version
-
-PASSWORD = "hard-pass-98765"
-MIX: dict[str, float] = {
-    "clean": 0.35,
-    "phishing": 0.25,
-    "rule": 0.15,
-    "campaign": 0.10,
-    "duplicate": 0.15,
-}
-RULE_TEXT = "Это бенчмарк-запрещённое сообщение, требуется проверка правила."
-PHISHING_TEXTS = [
-    "Срочно! Ваш аккаунт Госуслуг заблокирован, подтвердите на gosuslugi-pay.ru",
-    "Ваш аккаунт будет удалён! Подтвердите данные: https://gosuslugi-pay.ru/login",
-    "Госуслуги: подозрительный вход, срочно подтвердите на gosuslugi-pay.ru",
-]
-CLEAN_TEXTS = [
+ENGINE = Path(__file__).resolve().parents[1]
+DATABASE = "postgresql+asyncpg://postgres@127.0.0.1:5432/chat_shield_verify"
+CHECK = "/api/v1/check"
+EVENT = "/internal/events-for-org"
+WARMUP = 5
+LIMIT = 10000
+MIX = {"clean": 350, "phishing": 250, "rule": 150, "campaign": 100, "duplicate": 150}
+RULE = "бенчмарк-запрещённое"
+CLEAN = (
     "Привет! Как прошёл экзамен по математике?",
     "Сегодня отличная погода, идём гулять в парк после работы.",
     "Коллеги, напоминаю про встречу в пятницу в 15:00.",
     "Спасибо за помощь с домашним заданием по физике!",
     "В выходные планируем поездку на природу, кто с нами?",
-]
-CAMPAIGN_BASE = "Гарантированный доход 300% в день! Пиши @bench_crypto"
-DUP_TEXT = "Дубликат бенчмарка: приветствие участникам сообщества."
-ENGINE_DIR = Path(__file__).resolve().parents[1]
+)
+PHISHING = (
+    "Срочно! Ваш аккаунт Госуслуг заблокирован, подтвердите на gosuslugi-pay.ru",
+    "Ваш аккаунт будет удалён! Подтвердите данные: https://gosuslugi-pay.ru/login",
+    "Госуслуги: подозрительный вход, срочно подтвердите на gosuslugi-pay.ru",
+)
+type Payload = dict[str, Any]
 
 
-def _db_safety(url: str, allow_nonverify: bool) -> str:
-    raw = normalize_db_url(url)
-    name = raw.rsplit("/", 1)[-1].split("?", 1)[0]
-    safe = name.endswith("_test") or "_verify" in name or "_bench" in name
-    if not safe and not allow_nonverify:
-        raise SystemExit(
-            f"Бенчмарк пишет в БД {name!r}; используйте одноразовую *_test/*_verify/*_bench "
-            "или явно --allow-nonverify"
-        )
-    return raw
-
-
-def _split_mix(total: int) -> dict[str, int]:
-    counts = {name: math.floor(total * ratio) for name, ratio in MIX.items()}
-    remainder = total - sum(counts.values())
-    for name in ("clean", "phishing", "rule", "campaign", "duplicate"):
-        if remainder <= 0:
-            break
-        counts[name] += 1
-        remainder -= 1
-    return counts
-
-
-def _percentile(values: list[float], pct: float) -> float:
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    rank = max(1, math.ceil((pct / 100.0) * len(ordered)))
-    return float(ordered[min(len(ordered), rank) - 1])
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
-def _launch_engine(
-    port: int, *, db_url: str, internal_token: str, use_existing_redis: bool
-) -> tuple[subprocess.Popen[bytes], str]:
-    env = os.environ.copy()
-    env.update(
-        {
-            "HACATON_VERIFICATION": "1",
-            "DATABASE_URL": db_url,
-            "INTERNAL_SERVICE_TOKEN": internal_token,
-            "LLM_PROVIDER": "disabled",
-            "LLM_API_KEY": "",
-            "LLM_BASE_URL": "http://127.0.0.1:9",
-            "BOTS_DRY_RUN": "true",
-            "ENABLE_RDAP": "false",
-        }
-    )
-    if not use_existing_redis:
-        env["REDIS_URL"] = ""
-        env["CONTEXT_REDIS_URL"] = ""
-    with tempfile.NamedTemporaryFile(
-        prefix="bench_engine_", suffix=".log", delete=False
-    ) as log_file:
-        log_path = log_file.name
-    with open(log_path, "wb") as log_handle:
-        process = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "uvicorn",
-                "app.main:app",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-                "--log-level",
-                "warning",
-            ],
-            cwd=str(ENGINE_DIR),
-            env=env,
-            stdout=log_handle,
-            stderr=subprocess.STDOUT,
-        )
-    return process, log_path
-
-
-def _print_log_tail(log_path: str) -> None:
-    if log_path and os.path.exists(log_path):
-        with contextlib.suppress(OSError):
-            tail = Path(log_path).read_text(encoding="utf-8", errors="replace")[-2000:]
-            if tail.strip():
-                print(tail, file=sys.stderr)
-
-
-def _stop_engine(process: subprocess.Popen[bytes] | None, log_path: str | None) -> None:
-    if process is not None:
-        process.terminate()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=10)
-        if process.poll() is None:
-            process.kill()
-            process.wait(timeout=5)
-    if log_path:
-        with contextlib.suppress(OSError):
-            os.unlink(log_path)
-
-
-def _cpu_model() -> str:
-    try:
-        if sys.platform == "win32":
-            import winreg
-
-            with winreg.OpenKey(
-                winreg.HKEY_LOCAL_MACHINE,
-                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
-            ) as key:
-                value, _ = winreg.QueryValueEx(key, "ProcessorNameString")
-                return str(value).strip()
-    except Exception:
-        pass
-    return platform.processor() or platform.machine() or "unknown"
-
-
-def _total_memory_gb() -> float | None:
-    try:
-        if sys.platform == "win32":
-
-            class _MemoryStatusEx(ctypes.Structure):
-                _fields_ = [
-                    ("dwLength", ctypes.c_ulong),
-                    ("dwMemoryLoad", ctypes.c_ulong),
-                    ("ullTotalPhys", ctypes.c_ulonglong),
-                    ("ullAvailPhys", ctypes.c_ulonglong),
-                    ("ullTotalPageFile", ctypes.c_ulonglong),
-                    ("ullAvailPageFile", ctypes.c_ulonglong),
-                    ("ullTotalVirtual", ctypes.c_ulonglong),
-                    ("ullAvailVirtual", ctypes.c_ulonglong),
-                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-                ]
-
-            status = _MemoryStatusEx()
-            status.dwLength = ctypes.sizeof(_MemoryStatusEx)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-                return round(status.ullTotalPhys / (1024**3), 2)
-        else:
-            pages = os.sysconf("SC_PHYS_PAGES")
-            page_size = os.sysconf("SC_PAGE_SIZE")
-            return round(pages * page_size / (1024**3), 2)
-    except Exception:
-        return None
-    return None
-
-
-def _hardware() -> dict[str, Any]:
+def _environment() -> dict[str, str]:
+    # No inherited app, proxy, PostgreSQL or provider settings. Do not consult ~/.pgpass.
     return {
-        "os": platform.platform(),
-        "machine": platform.machine(),
-        "processor": _cpu_model(),
-        "cpu_count": os.cpu_count(),
-        "memory_gb": _total_memory_gb(),
-        "python": platform.python_version(),
+        **{
+            k: os.environ[k]
+            for k in (
+                "SYSTEMROOT",
+                "TEMP",
+                "TMP",
+                "WINDIR",
+                "PROCESSOR_IDENTIFIER",
+                "PROCESSOR_ARCHITECTURE",
+            )
+            if k in os.environ
+        },
+        "USERPROFILE": str(ENGINE / f"absent-{uuid.uuid4().hex}"),
+        "PGPASSFILE": str(ENGINE / f"absent-{uuid.uuid4().hex}"),
+        "PGSSLMODE": "disable",
+        "HACATON_VERIFICATION": "1",
+        "DATABASE_URL": DATABASE,
+        "INTERNAL_SERVICE_TOKEN": uuid.uuid4().hex,
+        "SECRET_KEY": uuid.uuid4().hex,
+        "LLM_PROVIDER": "disabled",
+        "LLM_BASE_URL": "http://127.0.0.1:9",
+        "LLM_API_KEY": "",
+        "REDIS_URL": "",
+        "CONTEXT_REDIS_URL": "",
+        "ENABLE_RDAP": "false",
+        "BOTS_DRY_RUN": "true",
+        "MAX_ENABLED": "false",
+        "RATE_LIMIT_ANONYMOUS_PER_MINUTE": str(LIMIT),
+        "ANONYMOUS_CHECK_PER_IP_DAILY_LIMIT": str(LIMIT),
+        "ANONYMOUS_CHECK_GLOBAL_DAILY_LIMIT": str(LIMIT),
     }
 
 
-def _build_events(
-    *,
-    run_id: str,
-    events: int,
-    chat_ids: list[str],
-) -> list[dict[str, Any]]:
-    rng = random.Random(42)
-    counts = _split_mix(events)
-    kinds: list[str] = []
-    for name in ("clean", "phishing", "rule", "campaign", "duplicate"):
-        kinds.extend([name] * counts[name])
-    rng.shuffle(kinds)
-    events_payload: list[dict[str, Any]] = []
-    for index, kind in enumerate(kinds):
-        chat_ext = chat_ids[index % len(chat_ids)]
-        update_id = f"bench-{run_id}-{index}"
-        payload: dict[str, Any] = {
-            "type": "message",
-            "platform": "telegram",
-            "bot_id": "bench",
-            "update_id": update_id,
-            "chat": {"platform": "telegram", "external_id": chat_ext, "title": "Bench"},
-            "user": {"id": str(10000 + (index % 50)), "username": f"bench_user_{index % 50}"},
-            "message": {
-                "id": f"bench-msg-{run_id}-{index}",
-                "text": CLEAN_TEXTS[index % len(CLEAN_TEXTS)],
-            },
-        }
-        if kind == "phishing":
-            text_value = PHISHING_TEXTS[index % len(PHISHING_TEXTS)]
-            payload["message"] = {
-                "id": f"bench-msg-{run_id}-{index}",
-                "text": text_value,
-                "urls": ["https://gosuslugi-pay.ru/login"],
-                "has_link": True,
-            }
-            payload["update_id"] = f"bench-{run_id}-phish-{index}"
-        elif kind == "rule":
-            payload["message"] = {
-                "id": f"bench-msg-{run_id}-{index}",
-                "text": f"{RULE_TEXT} Номер {index}.",
-            }
-            payload["update_id"] = f"bench-{run_id}-rule-{index}"
-        elif kind == "campaign":
-            # Пунктуация/пробелы меняются, нормализованный текст остаётся тем же для SimHash.
-            suffix = " " + ("!" * (1 + index % 3)) + " " * (index % 2)
-            payload["message"] = {
-                "id": f"bench-msg-{run_id}-{index}",
-                "text": CAMPAIGN_BASE + suffix,
-            }
-            payload["update_id"] = f"bench-{run_id}-camp-{index}"
-        elif kind == "duplicate":
-            group = index % 10
-            payload["update_id"] = f"bench-{run_id}-dup-{group}"
-            payload["chat"] = {
-                "platform": "telegram",
-                "external_id": chat_ids[group % len(chat_ids)],
-                "title": "Bench",
-            }
-            payload["message"] = {
-                "id": f"bench-dup-{run_id}-{group}",
-                "text": DUP_TEXT,
-            }
-        events_payload.append(payload)
-    return events_payload
+def _event(kind: str, i: int, chats: list[str], run: str) -> Payload:
+    # Ten distinct deliveries in the replay group; identical retries including author.
+    if kind == "duplicate":
+        i %= 10
+    key = f"{run}-{kind}-{i}"
+    message: Payload = {"id": key, "text": CLEAN[i % len(CLEAN)]}
+    if kind == "phishing":
+        message.update(text=PHISHING[i % 3], urls=["https://gosuslugi-pay.ru/login"], has_link=True)
+    elif kind == "rule":
+        message["text"] = f"Это {RULE} сообщение, требуется проверка правила. Номер {i}."
+    elif kind == "campaign":
+        message["text"] = "Гарантированный доход 300% в день! Пиши @bench_crypto" + "!" * (
+            1 + i % 3
+        )
+    elif kind == "duplicate":
+        message["text"] = "Дубликат бенчмарка: приветствие участникам сообщества."
+    return {
+        "type": "message",
+        "platform": "telegram",
+        "bot_id": "bench",
+        "update_id": key,
+        "chat": {"platform": "telegram", "external_id": chats[i % len(chats)], "title": "Bench"},
+        "user": {"id": str(10000 + i % 50), "username": f"bench_user_{i % 50}"},
+        "message": message,
+    }
 
 
-async def _setup_chats(db_url: str, *, run_id: str, chat_count: int) -> tuple[int, list[str]]:
-    engine = create_async_engine(db_url, pool_pre_ping=True)
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    try:
-        async with factory() as session:
-            try:
-                await session.execute(text("SELECT 1 FROM organizations LIMIT 1"))
-            except Exception as exc:
-                raise SystemExit(
-                    "Схема БД не готова: выполните alembic upgrade head перед bench_check.py"
-                ) from exc
-            await session.rollback()
-            org = Organization(
-                name=f"Bench {run_id}",
-                slug=f"bench-{run_id}",
-                status="approved",
-                plan="pro",
-                max_chats=max(100, chat_count),
-                max_events_per_minute=100000,
-                max_webhooks=50,
+def _events(run: str, chats: list[str]) -> list[Payload]:
+    kinds = list(Counter(MIX).elements())
+    random.Random(42).shuffle(kinds)
+    return [_event(kind, i, chats, run) for i, kind in enumerate(kinds)]
+
+
+def _check(event: Payload) -> Payload:
+    message = event["message"]
+    return {
+        "text": message["text"],
+        "urls": message.get("urls", []),
+        "rules_text": RULE,
+        "stop_words": [RULE],
+        "use_llm": False,
+    }
+
+
+async def _setup(engine: AsyncEngine, run: str, count: int) -> tuple[int, list[str]]:
+    from app.models.entities import Chat, ChatSettings, Organization, Webhook
+    from app.services.policy_service import create_initial_policy_version
+
+    async with async_sessionmaker(engine, expire_on_commit=False).begin() as session:
+        if await session.scalar(text("SELECT 1 FROM platform_settings WHERE key = 'llm'")):
+            raise RuntimeError("Нужна одноразовая БД без переопределения platform_settings.llm")
+        org = Organization(
+            name=f"Bench {run}",
+            slug=f"bench-{run}",
+            status="approved",
+            plan="pro",
+            max_chats=count + 1,
+            max_events_per_minute=LIMIT,
+            max_messages_per_day=LIMIT,
+            shadow_mode=False,
+        )
+        session.add(org)
+        await session.flush()
+        # Enqueue only: no lifespan tasks, DNS resolution or webhook delivery.
+        session.add(Webhook(org_id=org.id, url="https://events.invalid/bench", events=["incident"]))
+        chats = [f"-100{run}{i}" for i in range(count + 1)]
+        for external_id in chats:
+            chat = Chat(
+                org_id=org.id,
+                platform="telegram",
+                external_id=external_id,
+                title="Bench",
+                mode="auto",
                 shadow_mode=False,
+                policy_version=1,
             )
-            session.add(org)
+            settings = ChatSettings(
+                review_threshold=40,
+                block_threshold=70,
+                custom_rules_text=RULE,
+                rules_text=RULE,
+                stop_words=[RULE],
+                antiraid={"enabled": False},
+            )
+            chat.settings = settings
+            session.add(chat)
             await session.flush()
-            external_ids: list[str] = []
-            for idx in range(chat_count):
-                external_id = f"-100{run_id}{idx}"
-                chat = Chat(
-                    org_id=org.id,
-                    platform="telegram",
-                    external_id=external_id,
-                    title=f"Bench chat {idx}",
-                    mode="auto",
-                    shadow_mode=False,
-                    policy_version=1,
-                )
-                session.add(chat)
-                await session.flush()
-                settings = ChatSettings(
-                    chat_id=chat.id,
-                    review_threshold=40,
-                    block_threshold=70,
-                    custom_rules_text="бенчмарк-запрещённое\n",
-                    rules_text="бенчмарк-запрещённое\n",
-                    stop_words=[],
-                    enabled_categories=[
-                        "PHISHING",
-                        "RECRUITMENT",
-                        "SCAM",
-                        "SPAM",
-                        "TOXICITY",
-                        "RULES",
-                    ],
-                )
-                chat.settings = settings
-                session.add(settings)
-                await session.flush()
-                await create_initial_policy_version(session, chat, settings)
-                external_ids.append(external_id)
-            await session.commit()
-            return int(org.id), external_ids
-    finally:
-        await engine.dispose()
+            await create_initial_policy_version(session, chat, settings)
+        return org.id, chats
 
 
-async def _db_version(db_url: str) -> str:
-    engine = create_async_engine(db_url, pool_pre_ping=True)
-    try:
-        async with engine.connect() as conn:
-            value = await conn.scalar(text("SHOW server_version"))
-            return str(value or "unknown")
-    finally:
-        await engine.dispose()
+def _validate(
+    unique: int, receipts: int, incidents: set[int], stored: list[int], pending: list[int]
+) -> None:
+    if receipts != unique:
+        raise RuntimeError(f"ingress_receipts: {receipts}, ожидалось {unique}")
+    if not incidents or sorted(incidents) != sorted(stored) or sorted(stored) != sorted(pending):
+        raise RuntimeError("Несовпадение или отсутствие incidents / pending webhook_deliveries")
 
 
-async def _wait_live(client: httpx.AsyncClient, process: subprocess.Popen[bytes] | None) -> None:
-    deadline = time.monotonic() + 45.0
-    while time.monotonic() < deadline:
-        if process is not None and process.poll() is not None:
-            raise RuntimeError(f"uvicorn завершился раньше времени с кодом {process.returncode}")
-        try:
-            response = await client.get("/live")
-            if response.status_code == 200:
-                return
-        except httpx.HTTPError:
-            pass
-        await asyncio.sleep(0.2)
-    raise RuntimeError("Движок не поднялся на /live за 45 секунд")
-
-
-async def _run_requests(
-    base_url: str,
-    *,
-    internal_token: str,
-    org_id: int,
-    events: list[dict[str, Any]],
-    concurrency: int,
-) -> dict[str, Any]:
-    headers = {"X-Internal-Token": internal_token}
-    timeout = httpx.Timeout(30.0)
-    limits = httpx.Limits(
-        max_connections=max(20, concurrency * 2), max_keepalive_connections=max(10, concurrency)
-    )
-    latencies_ms: list[float] = []
-    statuses: Counter[int] = Counter()
-    verdicts: Counter[str] = Counter()
-    categories: Counter[str] = Counter()
-    layers: Counter[str] = Counter()
-    errors: list[str] = []
-    llm_calls = 0
-    llm_skipped = 0
-    llm_deflected = 0
-    semaphore = asyncio.Semaphore(concurrency)
-    async with httpx.AsyncClient(base_url=base_url, timeout=timeout, limits=limits) as client:
-        await _wait_live(client, None)
-        for index in range(min(5, len(events))):
-            warm = dict(events[index])
-            warm["update_id"] = f"warm-{uuid.uuid4().hex}"
-            if isinstance(warm.get("message"), dict):
-                warm["message"] = {**warm["message"], "id": f"warm-{uuid.uuid4().hex}"}
-            await client.post(
-                f"/internal/events-for-org?org_id={org_id}",
-                headers=headers,
-                json=warm,
-            )
-
-        async def one(event: dict[str, Any]) -> None:
-            async with semaphore:
-                started = time.perf_counter()
-                try:
-                    response = await client.post(
-                        f"/internal/events-for-org?org_id={org_id}",
-                        headers=headers,
-                        json=event,
-                    )
-                    elapsed_ms = (time.perf_counter() - started) * 1000.0
-                    latencies_ms.append(elapsed_ms)
-                    statuses[response.status_code] += 1
-                    if response.status_code >= 400:
-                        errors.append(f"{response.status_code}: {response.text[:160]}")
-                        return
-                    data = response.json()
-                    verdicts[str(data.get("verdict", ""))] += 1
-                    if data.get("category"):
-                        categories[str(data["category"])] += 1
-                    layers[str(data.get("layer", ""))] += 1
-                    nonlocal llm_calls, llm_skipped, llm_deflected
-                    if data.get("llm_called"):
-                        llm_calls += 1
-                    if data.get("llm_skipped"):
-                        llm_skipped += 1
-                    if data.get("llm_deflected"):
-                        llm_deflected += 1
-                except Exception as exc:
-                    elapsed_ms = (time.perf_counter() - started) * 1000.0
-                    latencies_ms.append(elapsed_ms)
-                    statuses[0] += 1
-                    errors.append(type(exc).__name__)
-
-        wall_started = time.perf_counter()
-        await asyncio.gather(*(one(event) for event in events))
-        wall_seconds = time.perf_counter() - wall_started
-    total = len(events)
-    successful = sum(count for code, count in statuses.items() if 200 <= code < 300)
+async def _persistence(
+    engine: AsyncEngine, org: int, warm_chat: str, unique: int, incidents: set[int]
+) -> Payload:
+    params = {"org": org, "warm": warm_chat}
+    async with engine.connect() as conn:
+        version = await conn.scalar(text("SHOW server_version"))
+        receipts = await conn.scalar(
+            text("""
+            SELECT count(*) FROM ingress_receipts r JOIN chats c ON r.chat_id=c.id
+            WHERE c.org_id=:org AND c.external_id<>:warm AND r.result->>'verdict' IS NOT NULL
+        """),
+            params,
+        )
+        stored = await conn.scalars(
+            text("""
+            SELECT i.id FROM incidents i JOIN chats c ON c.id=i.chat_id
+            WHERE i.org_id=:org AND c.external_id<>:warm
+        """),
+            params,
+        )
+        pending = await conn.scalars(
+            text("""
+            SELECT (d.payload->>'incident_id')::bigint FROM webhook_deliveries d
+            JOIN incidents i ON i.id=(d.payload->>'incident_id')::bigint
+            JOIN chats c ON c.id=i.chat_id
+            WHERE d.org_id=:org AND c.external_id<>:warm AND d.status='pending' AND d.attempts=0
+        """),
+            params,
+        )
+        _validate(unique, int(receipts or 0), incidents, list(stored), list(pending))
     return {
-        "total_requests": total,
-        "successful_requests": successful,
-        "failed_requests": len(errors),
-        "status_counts": {str(code): count for code, count in sorted(statuses.items())},
-        "wall_seconds": round(wall_seconds, 4),
-        "throughput_rps": round(total / wall_seconds, 2) if wall_seconds > 0 else 0.0,
-        "p50_ms": round(_percentile(latencies_ms, 50), 3),
-        "p95_ms": round(_percentile(latencies_ms, 95), 3),
-        "p99_ms": round(_percentile(latencies_ms, 99), 3),
-        "mean_ms": round(sum(latencies_ms) / len(latencies_ms), 3) if latencies_ms else 0.0,
-        "max_ms": round(max(latencies_ms), 3) if latencies_ms else 0.0,
-        "verdicts": dict(sorted(verdicts.items())),
-        "categories": dict(sorted(categories.items())),
-        "layers": dict(sorted(layers.items())),
-        "llm_calls": llm_calls,
-        "llm_skipped": llm_skipped,
-        "llm_deflected": llm_deflected,
-        "deflection_rate": round((successful - llm_calls) / successful, 4) if successful else 0.0,
-        "error_samples": errors[:5],
+        "postgres": version,
+        "receipts": receipts,
+        "incidents": len(incidents),
+        "pending": len(incidents),
     }
 
 
-def _render_markdown(result: dict[str, Any]) -> str:
-    hw = result["hardware"]
-    mem = f"{hw['memory_gb']} GB" if hw.get("memory_gb") else "n/a"
-    lines = [
-        "# BENCH.md — EasyContur Engine benchmark",
-        "",
-        "Реальные замеры `scripts/bench_check.py` на локальном HTTP API + PostgreSQL.",
-        "",
-        f"- Дата (UTC): `{result['measured_at']}`",
-        f"- Стенд: `{result['setup_note']}`",
-        f"- Запросов: **{result['total_requests']}** (прогрев 5 запросов не учитывается), "
-        f"concurrency **{result['concurrency']}**, чатов **{result['chats']}**",
-        f"- Микс: `{json.dumps(result['mix'], ensure_ascii=False)}`",
-        f"- Запросов/с: **{result['throughput_rps']}** (wall {result['wall_seconds']} с)",
-        f"- Задержка: **p50 {result['p50_ms']} мс**, **p95 {result['p95_ms']} мс**, "
-        f"**p99 {result['p99_ms']} мс**, mean {result['mean_ms']} мс, max {result['max_ms']} мс",
-        f"- Deflection (ответы без вызова LLM): **{result['deflection_rate'] * 100:.2f}%**; "
-        f"LLM calls: {result['llm_calls']}, skipped: {result['llm_skipped']}, "
-        f"deflected: {result['llm_deflected']}",
-        f"- HTTP статусы: `{json.dumps(result['status_counts'], ensure_ascii=False)}`; "
-        f"ошибок: {result['failed_requests']}",
-        f"- Вердикты: `{json.dumps(result['verdicts'], ensure_ascii=False)}`",
-        f"- Категории: `{json.dumps(result['categories'], ensure_ascii=False)}`",
-        f"- Слои: `{json.dumps(result['layers'], ensure_ascii=False)}`",
-        f"- PostgreSQL: `{result['postgres_version']}`",
-        "",
-        "## Hardware",
-        "",
-        f"- OS: `{hw['os']}`",
-        f"- CPU: `{hw['processor']}` ({hw['cpu_count']} logical cores)",
-        f"- RAM: {mem}",
-        f"- Python: `{hw['python']}`",
-        "",
-        "## Условия",
-        "",
-        f"- {result['notes']}",
-        "- Замер выполнен через реальный uvicorn HTTP-сервер и PostgreSQL; "
-        "`/live` и `/internal/events-for-org` использовали реальные обработчики.",
-        "- Deflection = доля успешных запросов, обработанных без вызова LLM "
-        "(`llm_called == false`); при `LLM_PROVIDER=disabled` это ожидаемо 100%.",
-        "",
-        "Для воспроизведения: `python scripts/bench_check.py --output ../BENCH.md` "
-        "на одноразовой БД `*_verify` после `alembic upgrade head`.",
-        "",
-    ]
-    return "\n".join(lines)
+def _result(response: httpx.Response, route: str) -> Payload:
+    if response.status_code != 200:
+        raise RuntimeError(f"{route}: HTTP {response.status_code}")
+    data = response.json()
+    if data["llm_called"] is not False or data["llm_used"] or data["cost_micros"]:
+        raise RuntimeError(f"{route}: неожиданный вызов LLM")
+    layer = data["layers"][-1] if route == CHECK else data["layer"]
+    if layer not in ("L0", "L1"):
+        raise RuntimeError(f"{route}: неожиданный слой")
+    return {**data, "layer": layer}
 
 
-async def run_bench(args: argparse.Namespace) -> dict[str, Any]:
-    db_url = args.database_url or os.getenv("DATABASE_URL", "")
-    if not db_url:
-        raise SystemExit("Укажите --database-url или DATABASE_URL")
-    db_url = _db_safety(db_url, bool(args.allow_nonverify))
-    run_id = uuid.uuid4().hex[:10]
-    org_id, chat_ids = await _setup_chats(db_url, run_id=run_id, chat_count=max(1, args.chats))
-    events = _build_events(run_id=run_id, events=args.events, chat_ids=chat_ids)
-    internal_token = args.internal_token or os.getenv(
-        "INTERNAL_SERVICE_TOKEN", "dev-internal-token-change-me"
-    )
-    process: subprocess.Popen[bytes] | None = None
-    log_path: str | None = None
-    base_url = args.base_url.rstrip("/") if args.base_url else ""
+async def _profile(
+    client: httpx.AsyncClient,
+    route: str,
+    org: int,
+    warm: list[Payload],
+    bodies: list[Payload],
+    concurrency: int,
+) -> tuple[Payload, set[int]]:
+    headers = {} if route == CHECK else {"X-Internal-Token": os.environ["INTERNAL_SERVICE_TOKEN"]}
+    path = route if route == CHECK else f"{route}?org_id={org}"
+    if route == CHECK:
+        warm, bodies = list(map(_check, warm)), list(map(_check, bodies))
+    for body in warm:
+        _result(await client.post(path, headers=headers, json=body), route)
+
+    latencies: list[float] = []
+    layers: Counter[str] = Counter()
+    verdicts: Counter[str] = Counter()
+    duplicates = deflected = skipped = overlap = 0
+    incidents: set[int] = set()
+    active: Counter[str] = Counter()
+    queue = iter(bodies)
+
+    async def worker() -> None:
+        nonlocal duplicates, deflected, skipped, overlap
+        for body in queue:
+            if route == EVENT:
+                chat = body["chat"]["external_id"]
+                overlap += int(active[chat] > 0)
+                active[chat] += 1
+            start = time.perf_counter()
+            response = await client.post(path, headers=headers, json=body)
+            latencies.append((time.perf_counter() - start) * 1000)
+            data = _result(response, route)
+            if route == EVENT:
+                active[body["chat"]["external_id"]] -= 1
+                duplicates += int(data["trace"].get("L0", {}).get("duplicate", False))
+                if data["incident_id"] is not None:
+                    incidents.add(data["incident_id"])
+            layers[data["layer"]] += 1
+            verdicts[data["verdict"]] += 1
+            deflected += int(data["llm_deflected"])
+            skipped += int(data["llm_skipped"])
+
+    start = time.perf_counter()
+    async with asyncio.TaskGroup() as group:
+        for _ in range(concurrency):
+            group.create_task(worker())
+    seconds = time.perf_counter() - start
+    latencies.sort()
+    n = len(latencies)
+    return {
+        "route": route,
+        "http_200": n,
+        "rps": round(n / seconds, 2),
+        "seconds": round(seconds, 3),
+        **{f"p{p}": round(latencies[math.ceil(n * p / 100) - 1], 3) for p in (50, 95, 99)},
+        "L0": layers["L0"],
+        "L1": layers["L1"],
+        "verdicts": dict(sorted(verdicts.items())),
+        "deflection": (layers["L0"] + layers["L1"]) / n,
+        "llm_deflected": deflected,
+        "llm_skipped": skipped,
+        "duplicates": duplicates,
+        "overlap": overlap,
+    }, incidents
+
+
+async def _run(concurrency: int, chats: int) -> Payload:
+    engine = create_async_engine(DATABASE)
+    run = uuid.uuid4().hex[:12]
     try:
-        if not base_url:
-            port = _free_port()
-            base_url = f"http://127.0.0.1:{port}"
-            process, log_path = await asyncio.to_thread(
-                _launch_engine,
-                port,
-                db_url=db_url,
-                internal_token=internal_token,
-                use_existing_redis=bool(args.use_existing_redis),
-            )
-        setup_note = (
-            f"local uvicorn + PostgreSQL, REDIS_URL={'configured' if args.use_existing_redis else 'disabled (memory cache)'}"
-            if process is not None
-            else f"external API {base_url} + PostgreSQL"
+        org, ids = await _setup(engine, run, chats)
+        warm_chat = ids.pop()
+        warm = [_event("clean", i, [warm_chat], run + "warm") for i in range(WARMUP)]
+        events = _events(run, ids)
+        unique = len({e["update_id"] for e in events})
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        # Pydantic may construct the dotenv source even when verification excludes it.
+        bootstrap = (
+            "import sys, uvicorn; sys.path.insert(0, '.'); from app.config import Settings; "
+            "Settings.model_config['env_file']=None; "
+            f"uvicorn.run('app.main:app', host='127.0.0.1', port={port}, lifespan='off', "
+            "access_log=False, log_level='warning')"
         )
-        async with httpx.AsyncClient(base_url=base_url, timeout=httpx.Timeout(10.0)) as probe:
-            await _wait_live(probe, process)
-        measured = await _run_requests(
-            base_url,
-            internal_token=internal_token,
-            org_id=org_id,
-            events=events,
-            concurrency=max(1, args.concurrency),
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", "-c", bootstrap, cwd=ENGINE
         )
-        result: dict[str, Any] = {
-            "measured_at": datetime.now(UTC).isoformat(),
-            "setup_note": setup_note,
-            "chats": len(chat_ids),
-            "concurrency": max(1, args.concurrency),
-            "mix": _split_mix(args.events),
-            "postgres_version": await _db_version(db_url),
-            "hardware": _hardware(),
-            "notes": (
-                "Одноразовая БД; LLM отключён (детерминированный L0-L2 без внешних вызовов); "
-                "Redis отключён, кеш в памяти процесса."
-                if not args.use_existing_redis and not args.base_url
-                else "Внешний/существующий Redis или API: см. setup_note."
-            ),
-            **measured,
+        try:
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=30
+            ) as client:
+                deadline = time.monotonic() + 45
+                while process.returncode is None and time.monotonic() < deadline:
+                    try:
+                        if (await client.get("/live")).status_code != 200:
+                            raise RuntimeError("/live: ожидался HTTP 200")
+                        break
+                    except httpx.ConnectError:
+                        await asyncio.sleep(0.2)
+                else:
+                    raise RuntimeError("uvicorn не запустился")
+                public, _ = await _profile(client, CHECK, org, warm, events, concurrency)
+                internal, incidents = await _profile(client, EVENT, org, warm, events, concurrency)
+                if internal["duplicates"] != len(events) - unique:
+                    raise RuntimeError("Число повторных доставок не совпадает с миксом")
+        finally:
+            if process.returncode is None:
+                process.terminate()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), timeout=10)
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+        db = await _persistence(engine, org, warm_chat, unique, incidents)
+        return {
+            "check": public,
+            "event": internal,
+            "db": db,
+            "concurrency": concurrency,
+            "chats": chats,
         }
-        return result
-    except Exception:
-        if log_path:
-            await asyncio.to_thread(_print_log_tail, log_path)
-        raise
     finally:
-        await asyncio.to_thread(_stop_engine, process, log_path)
+        await engine.dispose()
+
+
+def _render_markdown(result: Payload) -> str:
+    event, db = result["event"], result["db"]
+    rows = []
+    for profile in (result["check"], event):
+        rows.append(
+            "| `{route}` | {http_200} | {seconds} | {rps} | {p50} | {p95} | {p99} | "
+            "{L0} | {L1} | {deflection:.1%} | {llm_skipped} | {llm_deflected} |".format(**profile)
+        )
+    return f"""# EasyContur — два локальных HTTP-профиля
+
+{time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())} · {platform.platform()} · {platform.processor() or platform.machine()} ({os.cpu_count()} логических CPU) · Python {platform.python_version()} · PostgreSQL {db["postgres"]}.
+
+| POST | HTTP 200 | с | запросов/с | p50 мс | p95 мс | p99 мс | L0 | L1 | Deflection L0/L1 | llm_skipped | llm_deflected |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+{chr(10).join(rows)}
+
+## Методика
+
+- Один локальный uvicorn, HTTPX keep-alive по loopback. Профили последовательно, по {WARMUP} нетаймируемых запросов перед каждым (для событий отдельный чат). По 1000 запросов, concurrency {result["concurrency"]} без пауз. Задержка от начала POST до получения тела, без ожидания свободного клиента; процентили nearest-rank. Throughput = запросы / полное время серии, включая разбор ответов. Любой не-200 прерывает прогон.
+- Один порядок (seed 42): `{json.dumps(MIX)}`. Анонимные минутный и оба дневных лимита, минутная и дневная квоты организации подняты до {LIMIT}; счётчики работают в памяти. Redis, RDAP, LLM и фоновые задачи отключены. Это не SLA и не замер провайдера.
+- `{CHECK}`: анонимный stateless L0+L1, без ключа, состояния чата, дедупликации и записи событий. Повторный текст анализируется заново. Это не чистое CPU-время: включены HTTP/JSON, middleware, валидация, лимиты, сессия и чтение из PostgreSQL двух списков (домены и каналы), нормализация, правила и TF-IDF. Вердикты: `{result["check"]["verdicts"]}`.
+- `{EVENT}`: одна организация, {result["chats"]} чатов по кругу, повторы закреплены за чатом. При старте {event["overlap"]} запросов уже был запрос в тот же чат (клиентское пересечение, не измерение ожидания блокировки). Время включает проверку токена, квоты, конкуренцию за транзакционную advisory-блокировку PostgreSQL на чат, дедупликацию по update_id, контекст, статистику и commit. Вердикты: `{event["verdicts"]}`.
+- Проверка после commit без прогрева: {db["receipts"]} завершённых ingress_receipts, {event["duplicates"]} повторов, {db["incidents"]} инцидентов и {db["pending"]} соответствующих записей outbox webhook_deliveries (pending, 0 попыток). Только постановка в очередь для `.invalid`, без отправки и исполнения действий ботами.
+- L0 и L1 — финальный слой (`layers[-1]` или `layer`), включая L0-повторы. Deflection = доля ответов L0/L1 без вызова модели. При отключённой модели 100% ожидаемы, не оценка экономии. `llm_deflected` — отдельный флаг маршрутизации TF-IDF, не синоним отсутствия вызова. Вызовов и затрат LLM: 0.
+
+Из `engine/` на отдельной локальной `chat_shield_verify` после миграций, без других процессов: `python scripts/bench_check.py --database-url {DATABASE} --concurrency {result["concurrency"]} --chats {result["chats"]} --output ../BENCH.md`.
+"""
 
 
 def main() -> None:
-    if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--events", type=int, default=1000)
-    parser.add_argument("--concurrency", type=int, default=10)
-    parser.add_argument("--chats", type=int, default=8)
-    parser.add_argument("--base-url", default="")
-    parser.add_argument("--database-url", default="")
-    parser.add_argument("--internal-token", default="")
-    parser.add_argument("--use-existing-redis", action="store_true")
-    parser.add_argument("--allow-nonverify", action="store_true")
-    parser.add_argument("--output", default="")
+    parser.add_argument("--database-url", required=True, choices=[DATABASE])
+    parser.add_argument("--concurrency", type=int, default=10, choices=range(1, 13))
+    parser.add_argument("--chats", type=int, default=8, choices=range(1, 101))
+    parser.add_argument("--output", type=Path, default=ENGINE.parent / "BENCH.md")
     args = parser.parse_args()
-    result = asyncio.run(run_bench(args))
-    if args.output:
-        output_path = Path(args.output)
-        output_path.write_text(_render_markdown(result), encoding="utf-8")
-        print(f"BENCH.md записан: {output_path}")
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    env = _environment()
+    os.environ.clear()
+    os.environ.update(env)
+    sys.path.insert(0, str(ENGINE))
+    from app.config import Settings
+
+    Settings.model_config["env_file"] = None
+    result = asyncio.run(_run(args.concurrency, args.chats))
+    args.output.write_text(_render_markdown(result), encoding="utf-8")
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

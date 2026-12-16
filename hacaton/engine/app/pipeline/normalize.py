@@ -446,7 +446,14 @@ DOT_WORD_RE = re.compile(
 )
 SPACED_DOT_RE = re.compile(r"(?<=[\w])\s+\.\s+(?=[\w])")
 SPACED_SLASH_RE = re.compile(r"\s*/\s*")
-SPACED_AT_RE = re.compile(r"\s*@\s*")
+# Keep the left boundary: removing it turns a mention into an email local part.
+SPACED_AT_RE = re.compile(r"@\s*")
+DEFANGED_AT_RE = re.compile(r"(?<!\w)[\[({]\s*(?:at|@|собака)\s*[\])}]\s*", re.I)
+SPACED_SCHEME_RE = re.compile(r"\bh\s*([tx])\s*\1\s*p\s*(s?)\s*:\s*/\s*/\s*", re.I)
+TG_SHORT_RE = re.compile(r"(?<![\w.])[tтτ]\s*\.\s*[mмμ]\s*[eеε](?=\s*/)", re.I)
+SPACED_HANDLE_RE = re.compile(
+    r"(?:(?<!\w)@|\bt\.me/)([a-z](?: [a-z0-9_]){4,31})(?!\w|\.[\w-])", re.I
+)
 INVITE_PLUS_SPACE_RE = re.compile(r"(?i:(t\.me|telegram\.me|telegram\.dog))/\+\s+(?=[\w-])")
 IDEOGRAPHIC_DOTS = "。｡．"
 ZERO_WIDTH_AND_BIDI = {
@@ -578,14 +585,19 @@ def normalize_link_text(text: str, *, casefold: bool = True, translit: bool = Tr
         return ""
     value = unicodedata.normalize("NFKC", _cap(text))
     value = strip_invisible(value)
+    value = re.sub(r"\s+", " ", value)
     for dot in IDEOGRAPHIC_DOTS:
         value = value.replace(dot, ".")
+    value = SPACED_SCHEME_RE.sub(r"http\2://", value)
     value = HXXP_RE.sub(lambda match: "http" + match.group(1), value)
     value = BRACKET_DOT_RE.sub(".", value)
     value = DOT_WORD_RE.sub(".", value)
+    value = TG_SHORT_RE.sub("t.me", value)
     value = SPACED_DOT_RE.sub(".", value)
     value = SPACED_SLASH_RE.sub("/", value)
+    value = DEFANGED_AT_RE.sub("@", value)
     value = SPACED_AT_RE.sub("@", value)
+    value = SPACED_HANDLE_RE.sub(lambda match: match.group().replace(" ", ""), value)
     value = INVITE_PLUS_SPACE_RE.sub(lambda match: f"{match.group(1)}/+", value)
     value = re.sub(r"\s+", " ", value)
     if casefold:

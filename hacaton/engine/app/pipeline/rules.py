@@ -240,6 +240,8 @@ SOLICIT_RE = re.compile(
     re.IGNORECASE,
 )
 TARGETED_ACTION_RE = re.compile(
+    r"\b(?:нужно|необходимо|требуется)\s+(?:срочно\s+)?перевести\s+"
+    r"(?:деньги|остаток|средства)\s+на\s+(?:безопасный|резервный|защищенный)\s+счет\b|"
     r"\b(?:проверь|проверьте|проверить|открой|откройте|открыть|посмотри|посмотрите)\s+"
     r"(?:аккаунт|профиль|баланс|данные|карту|счет|счёт|заявку|статус|подписку|почту|"
     r"безопасность|уведомления|информацию|ссылки|сайт|приложение|личный кабинет)\b|"
@@ -1354,7 +1356,8 @@ def analyze_context(text: str) -> TextContext:
     strong_warning = bool(STRONG_WARNING_RE.search(context_text))
     topic_text = ATTACK_DENIAL_RE.sub(" ", context_text)
     topic = bool(TOPIC_RE.search(topic_text))
-    report = bool(REPORT_RE.search(context_text))
+    # Secrecy demands are not questions about a suspicious job.
+    report = bool(REPORT_RE.search(re.sub(r"\bбез (?:лишних )?вопросов\b", " ", context_text)))
     # topic + question сам по себе не считается warning: нужен явный
     # report/warning-маркер (иначе фишинговый вопрос без обращения подавлялся бы).
     warning = not solicit and (strong_warning or (topic and report))
@@ -1449,9 +1452,81 @@ def load_rules(rules_dir: Path | None = None) -> tuple[Rule, ...]:
     return tuple(rules)
 
 
+def _offer(rule_id: str, category: Category, title: str, *signals: str) -> Rule:
+    # Require ordered, local evidence rather than unrelated words anywhere in a chat.
+    pattern = r".{0,80}?".join(rf"(?:{signal})" for signal in signals)
+    return Rule(rule_id, category, title, 58, title, {"regex": pattern})
+
+
 @lru_cache(maxsize=1)
 def default_rules() -> tuple[Rule, ...]:
-    return load_rules()
+    return (
+        *load_rules(),
+        _offer(
+            "phish_invited_login",
+            Category.PHISHING,
+            "Внешнее приглашение с запросом входа",
+            r"\b(?:вступи(?:те)?|присоединяй(?:ся|тесь)|переходи(?:те)?)\b",
+            r"\b[a-z0-9-]{2,63}\.[a-z]{2,24}/\S{1,80}",
+            r"\b(?:войди(?:те)?|авторизуй(?:ся|тесь)|введи(?:те)?)\b.{0,24}\b(?:номер|телефон|код|пароль)",
+        ),
+        _offer(
+            "scam_advance_fee",
+            Category.SCAM,
+            "Предоплата за обещанную выплату",
+            r"\b(?:сначала|заранее|предварительно|сперва)\s+(?:оплати|внеси|перечисли|заплати)(?:те)?\b",
+            r"\b(?:сбор|расходы|комиссию|пошлину|налог|страховку)\b",
+            r"\b(?:деньги|выплата|выигрыш|перевод|средства)\s+(?:поступ|прид|получ|отправ|зачисл)",
+        ),
+        _offer(
+            "scam_deposit_yield",
+            Category.SCAM,
+            "Взнос с обещанием краткосрочной доходности",
+            r"\b(?:депозит|взнос|вложи(?:те)?|инвестируй(?:те)?|вклад|стейкинг|usdt|крипт\w*)\b",
+            r"\b(?:обеща|гарантир|доход|прибыл|заработа)\w*",
+            r"\d+\s*%\s*(?:за|в)\s+(?:день|сутки|неделю|час)\b",
+        ),
+        _offer(
+            "scam_transfer_return",
+            Category.SCAM,
+            "Перевод с обещанием возврата и бонуса",
+            r"\b(?:переведи|переводи|пришли|отправь|скинь)(?:те)?\s+(?:мне|нам|на кошелек)\b",
+            r"\d{2,}",
+            r"\b(?:верну|возвраща(?:ю|ем)|отдам|вернем)\s+(?:с (?:бонусом|процентами)|вдвое|\d{2,}.{0,12}через)",
+        ),
+        _offer(
+            "scam_data_trade",
+            Category.SCAM,
+            "Продажа клиентских данных за криптовалюту",
+            r"\b(?:продаю|продам|куплю|покупаю)\b",
+            r"\b(?:баз[уы] (?:клиент|данных|карт)|доступ к (?:личным|чужим)|паспортные данные)",
+            r"\b(?:крипт\w*|usdt|btc|биткоин\w*)\b",
+        ),
+        _offer(
+            "spam_promoted_exchange",
+            Category.SPAM,
+            "Реклама обмена с призывом перевести средства",
+            r"\b(?:обменник|обмен|обменяем)\w*\s+(?:крипт\w*|usdt|btc|биткоин\w*)\b",
+            r"\b(?:выше рынка|выгодн\w*|лучш\w*|без комисси\w*)\b",
+            r"\b(?:переводи|отправляй|переходи|пиши)(?:те)?\b",
+        ),
+        _offer(
+            "spam_fast_credit",
+            Category.SPAM,
+            "Реклама быстрого займа без проверок",
+            r"\b(?:займ|заем|кредит|микрозайм)\w*\b",
+            r"\bбез (?:справок|проверок|отказа|поручителей|залога)\b",
+            r"\b(?:выдача|оформление|решение|одобрение|деньги)\b.{0,24}\d+\s*мин",
+        ),
+        _offer(
+            "spam_sales_pitch",
+            Category.SPAM,
+            "Торговое предложение с рекламой доставки и контактом",
+            r"\b(?:продам|продаем|продаю|продажа)\b",
+            r"\b(?:дешев\w*|низк\w* цен\w*|оптом|скидк\w*)\b",
+            r"\b(?:доставк\w*|отправк\w*)\b.{0,40}\b(?:пишите|заказывайте|обращайтесь|звоните)\b",
+        ),
+    )
 
 
 def detect_rules(text: str, rules: tuple[Rule, ...] | None = None) -> list[Finding]:

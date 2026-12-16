@@ -96,6 +96,7 @@ TG_INVITE_RE = re.compile(
 )
 TG_JOIN_RE = re.compile(r"tg://join\?invite=([A-Za-z0-9_-]+)", re.IGNORECASE)
 TG_RESOLVE_RE = re.compile(r"tg://resolve\?domain=([A-Za-z0-9_]+)", re.IGNORECASE)
+HANDLE_RE = re.compile(r"(?<![\w@./+-])@([A-Za-z][A-Za-z0-9_]{4,31})(?!\w|\.[\w-])")
 TG_PRIVATE_MESSAGE_RE = re.compile(
     r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/c/(\d+)(?:/(\d+))?",
     re.IGNORECASE,
@@ -320,6 +321,8 @@ def _telegram_links(text: str) -> list[Link]:
                 username=match.group(1).lower(),
             )
         )
+    for match in HANDLE_RE.finditer(text):
+        found.append(Link(LinkKind.MENTION, match.group().lower(), username=match[1].lower()))
     for match in TG_PUBLIC_RE.finditer(text):
         username = match.group(1).lower()
         if username in RESERVED_TELEGRAM_PATHS:
