@@ -364,12 +364,13 @@ def _journal_items(
             if index < len(results)
             else ActionResult(action_type, False, "результат не получен")
         )
+        target = action_dict.get("message_id") or message_id
         items.append(
             {
                 "platform": "vk",
                 "external_chat_id": str(chat_id),
                 "incident_id": incident_id,
-                "message_id": str(message_id) if message_id is not None else None,
+                "message_id": str(target) if target is not None else None,
                 "action_type": action_type,
                 "verdict": dict(verdict),
                 "attempt": {
@@ -414,7 +415,7 @@ async def execute_and_report_actions(
     message_id: Any = None,
 ) -> list[ActionResult]:
     raw_actions = response.get("actions") or []
-    if not raw_actions:
+    if response.get("dry_run") or not raw_actions:
         return []
     actions = [_action_to_dict(action) for action in raw_actions]
     results = await execute_actions(actions, executor, chat_id=chat_id)

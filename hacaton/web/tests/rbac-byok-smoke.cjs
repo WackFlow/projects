@@ -115,6 +115,35 @@ async function scenario(browser, rank, owner = false) {
               ]),
         ],
       });
+    if (rank === 5 && endpoint === "/chats/42/analyst") {
+      const summary = {
+        mood: "mixed",
+        topics: ["Оплата"],
+        risk: "medium",
+        sample_size: 8,
+        flagged: 2,
+        byok_available: owner,
+      };
+      if (fail) return route.fulfill({ status: 403, json: { detail: sample } });
+      if (method === "GET") return ok(summary);
+      if (method === "POST")
+        return ok({
+          ...summary,
+          source: owner ? "byok" : "fallback",
+          reason: owner ? null : "no_byok",
+          answer: `<b>Оплата</b> ${"я".repeat(150)}`,
+        });
+    }
+    if (rank === 5 && endpoint === "/chats/45/analyst" && method === "GET")
+      return ok({
+        mood: "unknown",
+        topics: [],
+        risk: "unknown",
+        sample_size: 0,
+        flagged: 0,
+        byok_available: false,
+      });
+    if (endpoint === "/chats/45/staff" && rank === 5) return ok({ items: [] });
     if (endpoint === "/chats/42/staff" && rank >= 3) return ok({ items: staff });
     if (endpoint.startsWith("/chats/42/staff/") && rank >= 3) return ok({ ok: true });
     if (endpoint === "/chats/42" && method === "PATCH" && rank >= 3)
@@ -200,6 +229,44 @@ async function scenario(browser, rank, owner = false) {
   try {
     await go(rank < 5 ? "llm" : "chats");
     await wait("Assigned");
+    if (rank < 5) {
+      await absent("#chat-mood,#analyst-question");
+      assert.equal(last("/chats/42/analyst"), undefined);
+    } else {
+      const panel = page.getByRole("region", { name: "Настроение чата" });
+      const input = panel.getByLabel("Вопрос о чате");
+      await wait("Смешанное");
+      await wait("Темы: Оплата");
+      assert.equal(await input.getAttribute("maxlength"), "500");
+      await input.fill("   ");
+      assert.ok(await button("Задать вопрос").isDisabled());
+      await input.fill("  О чём спорят?  ");
+      await button("Задать вопрос").click();
+      await wait(owner ? "Модель организации (BYOK)" : "Локальный ответ");
+      assert.deepEqual(last("/chats/42/analyst").fields, { question: "О чём спорят?" });
+      await panel.getByText(/<b>Оплата<\/b>/).waitFor();
+      await page.setViewportSize({ width: 360, height: 740 });
+      assert.ok(
+        await panel.evaluate((el) => el.scrollWidth <= el.clientWidth && el.clientWidth <= 360),
+      );
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await input.fill("Черновик");
+      await wait("Second");
+      await page.getByText("Second", { exact: true }).click();
+      await wait("Пока нет сообщений для анализа.");
+      assert.equal(await input.inputValue(), "");
+      await absent(".analyst-answer");
+      await page.getByText("Assigned", { exact: true }).click();
+      await wait("Смешанное");
+      fail = true;
+      await button("Обновить сводку").click();
+      await wait("Нет доступа к аналитике этого чата.");
+      await absent("#analyst-question");
+      await noLeak();
+      fail = false;
+      await button("Обновить сводку").click();
+      await wait("Смешанное");
+    }
     if (!owner) assert.equal(await page.getByRole("button", { name: "Отвязать чат" }).count(), 0);
     if (rank < 5) {
       assert.equal(new URL(page.url()).pathname, "/app/chats");

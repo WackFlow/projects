@@ -5,6 +5,7 @@ import { useConsole } from "../../layouts/ConsoleLayout";
 import { chatRank, fullAccess, scopedModerator } from "../../panel-access";
 import type { IntegrationsResponse, MeData, OrganizationItem, PanelChat } from "../../panel-types";
 import { TelegramLinkModal } from "../TelegramLinkModal";
+import { ChatAnalyst } from "./ChatAnalyst";
 import { ChatStaff } from "./ChatStaff";
 import { ConfirmModal } from "./ConfirmModal";
 import { VkConnectPanel } from "./VkConnectPanel";
@@ -114,6 +115,9 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
   const busy = loading || saving || staffSaving;
   const selected = chats.find((chat) => chat.id === selectedId);
   const admin = fullAccess(me) || me.role === "admin";
+  const canAnalyze =
+    (admin || me.user.is_superadmin) &&
+    (org.status === "approved" || (org.is_demo && org.status === "demo"));
   const rank = selected ? chatRank(me, selected) : 0;
   const canConnect = admin && org.status === "approved" && !org.is_demo;
   const canManage =
@@ -342,6 +346,7 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
                 </button>
               )}
             </div>
+            {canAnalyze && <ChatAnalyst chatId={selected.id} />}
             {actionError && !confirmId && (
               <p role="alert" className="error-text">
                 {actionError}

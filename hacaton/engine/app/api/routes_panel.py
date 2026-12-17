@@ -23,6 +23,7 @@ from app.api.deps import (
     get_onboarding_context,
     onboarding_complete,
     optional_auth_context,
+    rate_limit,
     require_approved,
     require_chat_access,
     require_editor,
@@ -94,6 +95,7 @@ from app.pipeline.links import UnsafeUrlError
 from app.services import analytics_service, chat_staff, dashboard, email_otp, panel_access
 from app.services.action_outbox import outbox_summary
 from app.services.analysis_service import analyze_text
+from app.services.analyst import AnalystQuestion, chat_analyst
 from app.services.analytics_service import (
     analytics_export_rows,
     events_export_rows,
@@ -1589,6 +1591,33 @@ async def panel_chat_diagnostics(
 ) -> dict[str, Any]:
     chat = await _owned_chat(session, ctx, chat_id)
     return await chat_diagnostics(session, chat)
+
+
+@router.get("/chats/{chat_id}/analyst")
+async def panel_chat_analyst(
+    chat_id: int,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_org_admin(ctx)
+    chat = await _owned_chat(session, ctx, chat_id)
+    assert ctx.org is not None
+    return await chat_analyst(session, ctx.org, chat.id)
+
+
+@router.post("/chats/{chat_id}/analyst")
+async def panel_ask_analyst(
+    chat_id: int,
+    payload: AnalystQuestion,
+    request: Request,
+    ctx: AuthContext = Depends(require_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    _require_org_admin(ctx)
+    chat = await _owned_chat(session, ctx, chat_id)
+    assert ctx.org is not None
+    await rate_limit(request, 10, identity=f"analyst:{ctx.org.id}:{ctx.user.id}")
+    return await chat_analyst(session, ctx.org, chat.id, payload.question)
 
 
 @router.get("/usage")

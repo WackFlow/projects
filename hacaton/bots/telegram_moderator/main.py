@@ -436,12 +436,13 @@ def _journal_items(
             result = results[index]
         else:
             result = ActionResult(action_type, False, "результат не получен")
+        target = action_dict.get("message_id") or message_id
         items.append(
             {
                 "platform": "telegram",
                 "external_chat_id": str(chat_id),
                 "incident_id": incident_id,
-                "message_id": str(message_id) if message_id is not None else None,
+                "message_id": str(target) if target is not None else None,
                 "action_type": action_type,
                 "verdict": dict(verdict),
                 "attempt": {

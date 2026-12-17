@@ -2,6 +2,10 @@
 
 ## CURRENT_STATE
 
+### Split moderation and chat analyst
+
+Regression coverage: encrypted fragment expiry and isolation, joined/glued detection, one incident with per-target deletion, shadow mode, ordinary replies, analyst authorization, tenant scope, masked provider payloads, deadlines and fallback. No new durable state or migration. Rollback uses the previous application images; split keys expire in 15 seconds.
+
 ### Telegram live-test fixes and active sessions
 
 `verify.ps1` passed 8/8 after preserving delivery IDs for `bot_added` and testing LLM failure notifications with an explicit log chat. Engine: 700 passed, 1 skipped; bots: 261 passed; acceptance reruns: 36 and 26. Zero basedpyright errors. Holdout: 0/100 safe false positives, 283/300 threats detected (94.33%). Both builds, migration cycle, encrypted backup restore, desktop/mobile Playwright and secret scan passed. Non-blocking warnings: pytest-asyncio loop scope, Biome schema, npm devdir and Vite chunks.

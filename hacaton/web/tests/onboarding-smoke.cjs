@@ -382,6 +382,16 @@ async function createMocks(page, initial) {
         max: { token_configured: !!state.maxConfigured },
       });
     }
+    if (/^\/api\/panel\/chats\/\d+\/analyst$/.test(pathname) && method === "GET") {
+      return fulfillJson(route, 200, {
+        mood: "unknown",
+        topics: [],
+        risk: "unknown",
+        sample_size: 0,
+        flagged: 0,
+        byok_available: false,
+      });
+    }
     if (pathname === "/api/panel/chats/42/unlink" && method === "POST") {
       if (state.denyUnlink) return fail(403, "Только владелец может отвязать чат");
       state.chats = state.chats.filter((chat) => chat.id !== 42);

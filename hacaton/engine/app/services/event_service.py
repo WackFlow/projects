@@ -36,6 +36,7 @@ from app.models.entities import (
     UserActivity,
 )
 from app.pipeline.base import Category, Finding, as_dict
+from app.pipeline.links import extract_links
 from app.pipeline.metadata import inspect_message_metadata
 from app.pipeline.normalize import mask_pii, normalize_text
 from app.services import ingress
@@ -66,6 +67,7 @@ from app.services.quota_service import (
     enforce_message_quota,
 )
 from app.services.simhash import assign_simhash_cluster
+from app.services.split_messages import SHORT, SplitWindow
 from app.services.stats import audit, bump_daily_stat, create_incident, dispatch_webhooks
 
 CONNECT_HINT = (
@@ -461,6 +463,7 @@ async def _l0_message_filter(
     message_id: str,
     revision: str,
     started: float,
+    split: dict[str, Any] | None = None,
 ) -> EventResponse | None:
     filters = {**DEFAULT_CONTENT_FILTERS, **(settings.content_filters or {})}
     now = datetime.now(UTC)
@@ -477,7 +480,8 @@ async def _l0_message_filter(
     ) -> EventResponse:
         actions: list[Action] = []
         if action_taken == "delete" and message.id is not None:
-            actions.append(Action(type="delete_message", message_id=str(message.id)))
+            targets = split["message_ids"] if split else [str(message.id)]
+            actions.extend(Action(type="delete_message", message_id=mid) for mid in targets)
         elif action_taken == "delete" and message_id:
             actions.append(Action(type="delete_message", message_id=message_id))
         if short_text:
@@ -492,6 +496,8 @@ async def _l0_message_filter(
             actions.clear()
             action_taken = ""
         trace = {"L0": trace_l0}
+        if split:
+            trace["split"] = split
         incident, duplicate = await _create_incident_once(
             session,
             message_revision=revision,
@@ -745,8 +751,15 @@ async def handle_event(
         return duplicate
     brand = await get_brand_name(session)
     shadow_mode = bool(chat.shadow_mode or (org is not None and org.shadow_mode))
-    result = await _process_event(session, event, chat, cache, brand, started, shadow_mode)
+    pending: list[SplitWindow] = []
+    result = await _process_event(session, event, chat, cache, brand, started, shadow_mode, pending)
     await ingress.finish(session, keys, result)
+    # Do not consume the previous fragments if analysis or receipt recording failed.
+    for window in pending:
+        if result.trace.get("split") or result.incident_id is not None:
+            await window.clear()
+        elif result.action == "allow":
+            await window.save()
     return result
 
 
@@ -758,6 +771,7 @@ async def _process_event(
     brand: str,
     started: float,
     shadow_mode: bool,
+    split_windows: list[SplitWindow] | None = None,
 ) -> EventResponse:
     settings = ensure_settings(chat)
     if event.chat.title and chat.title != event.chat.title:
@@ -1152,6 +1166,54 @@ async def _process_event(
             ttl_seconds=ctx_ttl,
         )
 
+    window = None
+    if (
+        split_windows is not None
+        and event.type == "message"
+        and message.id
+        and user.id
+        and 0 < len(message.text.strip()) <= SHORT
+    ):
+        window = await SplitWindow.load(
+            context_scoped,
+            sender_hash=f"{chat.policy_version}:{user_hash}",
+            shadow=shadow_mode,
+            message_id=message.id,
+            text=message.text,
+        )
+        split_windows.append(window)
+        # Prefer the literal reconstructed URL over the detector's space repair.
+        for suffix in window.suffixes():
+            linked = next(
+                (
+                    (form, combined)
+                    for form, combined in reversed(suffix.forms().items())
+                    if extract_links(combined).urls
+                ),
+                None,
+            )
+            if linked is None:
+                continue
+            form, combined = linked
+            reconstructed = message.model_copy(update={"text": combined, "has_link": True})
+            filtered = await _l0_message_filter(
+                session,
+                media_result=None,
+                shadow_mode=shadow_mode,
+                chat=chat,
+                settings=settings,
+                event=event,
+                message=reconstructed,
+                user=user,
+                message_id=message_id,
+                revision=revision,
+                started=started,
+                split={"message_ids": suffix.ids, "form": form},
+            )
+            if filtered is not None:
+                return filtered
+            break
+
     metadata = inspect_message_metadata(event)
     behavior_findings: list[Finding] = list(metadata.findings)
     behavior_summary: dict[str, Any] = {}
@@ -1189,11 +1251,9 @@ async def _process_event(
         org_id=chat.org_id,
         network_id=chat.network_id,
     )
-    outcome = await analyze_text(
-        session,
+    analysis_options: dict[str, Any] = dict(
         user_id=user.id,
-        text=message.text,
-        urls=tuple(message.urls),
+        deadline_at=started + max(0.05, float(get_settings().check_deadline_seconds)),
         review_threshold=settings.review_threshold,
         block_threshold=settings.block_threshold,
         soft_preset=(settings.advanced or {}).get("moderation_preset") == "soft",
@@ -1208,12 +1268,47 @@ async def _process_event(
         context=context,
         chat_id=chat.id,
         policy_version=chat.policy_version,
+    )
+    outcome = await analyze_text(
+        session,
+        **analysis_options,
+        text=message.text,
+        urls=tuple(message.urls),
         metadata_findings=behavior_findings,
         metadata_summary=metadata_summary,
         dedup_id=(
             f"event:{event.platform}:{event.update_id}" if event.update_id is not None else None
         ),
     )
+    targets = [message.id] if message.id else []
+    if window and outcome.action == "allow" and not outcome.trace.get("quiet_log"):
+        # Never attribute a standalone violation or a failed judge to earlier messages.
+        for form, combined in window.forms().items():
+            candidate = await analyze_text(
+                session,
+                **analysis_options,
+                text=combined,
+                dedup_id=window.dedup_id(form),
+            )
+            if (
+                candidate.action == "block"
+                and not candidate.requires_manual_review
+                and (outcome.action != "block" or candidate.score > outcome.score)
+            ):
+                outcome = candidate
+                targets = window.ids
+                # Exclude unrelated earlier replies without additional provider calls.
+                if candidate.layer == "L1":
+                    for suffix in window.suffixes()[:-1]:
+                        shorter = suffix.forms()[form]
+                        local = await analyze_text(
+                            session, **analysis_options, text=shorter, use_llm=False
+                        )
+                        if local.action == "block":
+                            outcome, targets, combined = local, suffix.ids, shorter
+                            break
+                message = message.model_copy(update={"text": combined})
+                outcome.trace["split"] = {"message_ids": targets, "form": form}
     trace = dict(outcome.trace or {})
     l0_trace = dict(trace.get("L0") or {})
     l0_trace["normal"] = True
@@ -1321,7 +1416,8 @@ async def _process_event(
                 **sim_kwargs,
                 **_llm_incident_kwargs(outcome),
             )
-            _ = duplicate
+            if duplicate:
+                return _duplicate_from_incident(incident, started)
             await bump_daily_stat(
                 session,
                 chat=chat,
@@ -1503,8 +1599,8 @@ async def _process_event(
 
     if chat.mode == "review" or soft_sensitive:
         verdict_label = "quarantine" if high_risk else "review"
-        if high_risk and message.id:
-            actions.append(Action(type="delete_message", message_id=message.id))
+        if high_risk:
+            actions.extend(Action(type="delete_message", message_id=mid) for mid in targets)
         incident, duplicate = await _create_incident_once(
             session,
             message_revision=revision,
@@ -1541,8 +1637,7 @@ async def _process_event(
         action_taken = "queued_review"
     else:
         verdict_label = "block"
-        if message.id:
-            actions.append(Action(type="delete_message", message_id=message.id))
+        actions.extend(Action(type="delete_message", message_id=mid) for mid in targets)
         previous = await _count_active_strikes(session, chat.id, user.id)
         strike_number = previous + 1
         stage = _pick_stage(list(settings.punishment_matrix or []), strike_number)

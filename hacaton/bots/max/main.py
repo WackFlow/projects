@@ -178,7 +178,8 @@ async def long_poll_one(
                 except EngineError as exc:
                     logger.warning("Max событие не обработано: %s", exc)
                     continue
-                await execute_actions(result.get("actions") or [], executor, chat_id=chat_id)
+                if not result.get("dry_run"):
+                    await execute_actions(result.get("actions") or [], executor, chat_id=chat_id)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             logger.info("Max polling ошибка: %s", exc)
             await asyncio.sleep(5)
