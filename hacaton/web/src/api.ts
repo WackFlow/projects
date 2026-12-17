@@ -45,11 +45,16 @@ const API_BASE = (
 )
   .trim()
   .replace(/\/+$/, "");
+const crossOrigin =
+  Boolean(API_BASE) &&
+  typeof window !== "undefined" &&
+  new URL(API_BASE, window.location.href).origin !== window.location.origin;
+const credentials: RequestCredentials = crossOrigin ? "omit" : "same-origin";
 let authToken: string | null = null;
 let csrfToken: string | null = null;
 
 function readCookie(name: string): string | null {
-  if (typeof document === "undefined") return null;
+  if (crossOrigin || typeof document === "undefined") return null;
   const prefix = `${name}=`;
   for (const part of document.cookie.split(";")) {
     const item = part.trim();
@@ -134,7 +139,7 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   const response = await fetch(`${API_BASE}${path}`, {
     ...requestInit,
     headers,
-    credentials: "include",
+    credentials,
   });
   let data: unknown = null;
   const text = await response.text();
@@ -738,7 +743,7 @@ export async function downloadPanelExport(params: ExportParams): Promise<Downloa
   if (token) headers.Authorization = `Bearer ${token}`;
   const response = await fetch(`${API_BASE}/api/panel/audience/export?${query.toString()}`, {
     headers,
-    credentials: "include",
+    credentials,
   });
   if (!response.ok) {
     const text = await response.text();
@@ -815,7 +820,7 @@ export async function importAnalyticsData(
   const csrf = getCsrfToken();
   const response = await fetch(`${API_BASE}/api/panel/analytics/import?format=${format}`, {
     method: "POST",
-    credentials: "include",
+    credentials,
     headers: {
       "Content-Type": format === "json" ? "application/json" : "text/csv",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -852,7 +857,7 @@ export async function downloadAnalyticsExport(params: {
   if (token) headers.Authorization = `Bearer ${token}`;
   const response = await fetch(`${API_BASE}/api/panel/analytics/export?${query.toString()}`, {
     headers,
-    credentials: "include",
+    credentials,
   });
   if (!response.ok) {
     const text = await response.text();

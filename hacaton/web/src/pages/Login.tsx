@@ -92,7 +92,7 @@ export function Login() {
   useEffect(() => {
     if (searchParams.get("token") || !hasAuthSession()) return;
     let cancelled = false;
-    api("/api/panel/me", { skipAuth: true })
+    api("/api/panel/me")
       .then(() => {
         if (!cancelled) navigate("/app/overview", { replace: true });
       })

@@ -59,7 +59,7 @@ nano .env
 - `TELEGRAM_MODERATOR_BOT_TOKEN=...`, `TELEGRAM_CONFIG_BOT_TOKEN=...`, `TELEGRAM_SUPPORT_BOT_TOKEN=...`
 - `TELEGRAM_MODERATOR_BOT_USERNAME=EasyConturMod_bot`, `TELEGRAM_CONFIG_BOT_USERNAME=EasyContur_app`, `TELEGRAM_SUPPORT_BOT_USERNAME=EasyConturHelp_bot`
 - `SUPERADMIN_TELEGRAM_IDS=...` (Telegram ID владельца/суперадмина, через запятую)
-- `SPACE_ALLOWED_ORIGINS=...` — origin витрины Space через запятую (например `https://showcase.space.example,https://*.space.example`); `https://easycontur.cloud-ip.cc` остаётся в CORS автоматически из `PUBLIC_BASE_URL`
+- `SPACE_ALLOWED_ORIGINS` по умолчанию в Compose: `https://*.sea-ailab.ru,http://localhost:*`. Пустое значение отключает эти шаблоны. Space использует Bearer в памяти вкладки без сторонних cookie; после перезагрузки нужен новый вход. Для записи через cookie нужны точный origin и CSRF.
 - `ALLOWED_WEBHOOK_HOSTS=...` — опциональный белый список доменов исходящих вебхуков (если пусто — разрешены любые публичные хосты после SSRF-проверки)
 
 Генерируйте независимые значения в менеджере секретов, не печатайте их в терминал. Для пароля PostgreSQL используйте URL-безопасный алфавит: Compose вставляет значение в DSN. Не генерируйте заново ключи при обновлении. Если задан `SECRET_KEY_RING`, первый ключ используется для записи. Сначала добавьте новый ключ перед старыми, проверьте `docker compose exec -T engine python scripts/rotate_secrets.py --dry-run` и только после резервного копирования согласуйте перешифрование. Не удаляйте старые ключи до проверки всех данных и архивов.

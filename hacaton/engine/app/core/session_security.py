@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import re
 import secrets
 from urllib.parse import urlsplit
 
@@ -33,15 +34,10 @@ def _normalize_origin(value: str) -> str:
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}".rstrip("/")
 
 
-def _allowed_origins() -> set[str]:
-    settings = get_settings()
-    return {_normalize_origin(origin) for origin in settings.cors_origin_list if origin}
-
-
 def request_origin(request: Request) -> str:
-    origin = request.headers.get("origin") or request.headers.get("Origin")
-    if origin:
-        return _normalize_origin(origin)
+    origin = request.headers.get("origin")
+    if origin is not None:
+        return origin if origin == _normalize_origin(origin) else ""
     referer = request.headers.get("referer") or request.headers.get("Referer")
     if referer:
         return _normalize_origin(referer)
@@ -51,16 +47,18 @@ def request_origin(request: Request) -> str:
 def validate_request_origin(request: Request, *, required: bool) -> None:
     origin = request_origin(request)
     if not origin:
-        if required:
+        if required or "origin" in request.headers or "referer" in request.headers:
             raise HTTPException(
                 status_code=403, detail="Не удалось проверить Origin/Referer запроса"
             )
         return
-    allowed = _allowed_origins()
-    if "*" in {origin_raw.strip() for origin_raw in get_settings().cors_origin_list}:
+    settings = get_settings()
+    if origin in settings.cors_origin_list:
         return
-    if origin not in allowed:
-        raise HTTPException(status_code=403, detail="Запрещённый Origin запроса")
+    # Wildcard hosts may use explicit bearer tokens, never ambient cookie writes.
+    if not required and re.fullmatch(settings.cors_origin_regex, origin):
+        return
+    raise HTTPException(status_code=403, detail="Запрещённый Origin запроса")
 
 
 def validate_csrf(request: Request) -> None:

@@ -5,6 +5,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import Select
 from starlette.requests import Request
 
@@ -119,3 +120,29 @@ def test_configured_spa_and_space_origins_for_browser_writes(
             {"type": "http", "method": "POST", "headers": [(b"origin", origin.encode())]}
         )
         session_security.validate_request_origin(request, required=True)
+
+
+def test_space_bearer_origins_do_not_authorize_cookie_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings.model_construct(
+        cors_origins="*", space_allowed_origins="https://*.sea-ailab.ru,http://localhost:*"
+    )
+    monkeypatch.setattr(session_security, "get_settings", lambda: settings)
+    for origin in ("https://a.b.sea-ailab.ru", "http://localhost:43981"):
+        request = Request({"type": "http", "headers": [(b"origin", origin.encode())]})
+        session_security.validate_request_origin(request, required=False)
+        with pytest.raises(HTTPException) as exc:
+            session_security.validate_request_origin(request, required=True)
+        assert exc.value.status_code == 403
+    for origin in (
+        "null",
+        "https://a.sea-ailab.ru.evil.org",
+        "http://localhost:12.evil.org",
+        "http://a.sea-ailab.ru",
+        "https://a.sea-ailab.ru/path",
+    ):
+        request = Request({"type": "http", "headers": [(b"origin", origin.encode())]})
+        with pytest.raises(HTTPException) as exc:
+            session_security.validate_request_origin(request, required=False)
+        assert exc.value.status_code == 403

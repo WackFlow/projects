@@ -188,10 +188,7 @@ class Settings(BaseSettings):
         raw_values = [*self.cors_origins.split(","), *self.space_allowed_origins.split(",")]
         for raw in raw_values:
             origin = _normalize_origin(raw)
-            if origin == "*":
-                if "*" not in origins:
-                    origins.append("*")
-            elif origin and "*" not in origin and origin not in origins:
+            if origin and "*" not in origin and origin not in origins:
                 origins.append(origin)
         for raw in (self.public_link_base, self.public_url):
             origin = _normalize_origin(raw)
@@ -207,8 +204,15 @@ class Settings(BaseSettings):
             origin = _normalize_origin(raw)
             if not origin or origin == "*" or "*" not in origin:
                 continue
-            escaped = re.escape(origin).replace(r"\*", r"[a-zA-Z0-9.-]+")
-            pattern = f"^{escaped}$"
+            if origin == "http://localhost:*":
+                # Browsers omit the default port when serializing Origin.
+                pattern = r"^http://localhost(?::[0-9]{1,5})?$"
+            elif origin.startswith("https://*.") and origin.count("*") == 1:
+                suffix = re.escape(origin.removeprefix("https://*."))
+                label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+                pattern = rf"^https://(?:{label}\.)+{suffix}$"
+            else:
+                continue
             if pattern not in patterns:
                 patterns.append(pattern)
         return "|".join(patterns)

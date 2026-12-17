@@ -842,7 +842,8 @@ async def test_space_cors_preflight_through_engine(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://easycontur.cloud-ip.cc/")
     monkeypatch.setenv("CORS_ORIGINS", "http://localhost:5173")
     monkeypatch.setenv(
-        "SPACE_ALLOWED_ORIGINS", "https://showcase.space.example,https://*.space.example"
+        "SPACE_ALLOWED_ORIGINS",
+        "https://showcase.space.example,https://*.space.example,https://*.sea-ailab.ru,http://localhost:*",
     )
     get_settings.cache_clear()
     try:
@@ -853,12 +854,15 @@ async def test_space_cors_preflight_through_engine(monkeypatch: pytest.MonkeyPat
                 "https://easycontur.cloud-ip.cc",
                 "https://showcase.space.example",
                 "https://demo.space.example",
+                "https://demo.sea-ailab.ru",
+                "http://localhost:4173",
             ):
                 response = await http_client.options(
                     "/api/public/config",
                     headers={
                         "Origin": origin,
                         "Access-Control-Request-Method": "GET",
+                        "Access-Control-Request-Headers": "authorization,content-type,x-csrf-token",
                     },
                 )
                 assert response.status_code == 200, (origin, response.text)
