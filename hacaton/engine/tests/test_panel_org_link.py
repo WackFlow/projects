@@ -96,7 +96,7 @@ async def test_panel_organizations_switch_and_link_code_status(client: AsyncClie
         json={"code": code.lower()},
     )
     assert pending.status_code == 200
-    assert pending.json() == {"used": False, "expired": False, "chats_count": 0}
+    assert pending.json() == {"used": False, "expired": False, "conflict": False, "chats_count": 0}
 
     linked = await client.post(
         "/internal/link-chat",
@@ -121,6 +121,17 @@ async def test_panel_organizations_switch_and_link_code_status(client: AsyncClie
 
     chats = await client.get("/api/panel/chats", headers=_auth(token))
     assert any(chat["external_id"] == "-100999888" for chat in chats.json()["items"])
+    profile = (await client.get("/api/panel/me", headers=_auth(token))).json()
+    bot = await client.post(
+        "/internal/config/chats",
+        headers=INTERNAL_HEADERS,
+        json={"telegram_id": profile["user"]["telegram_id"]},
+    )
+    assert profile["org"]["id"] == bot.json()["org"]["id"] == second_org_id
+    assert profile["chats_count"] == len(bot.json()["chats"]) == 1
+    assert profile["recent_chats"] == [
+        {"id": bot.json()["chats"][0]["id"], "title": "Подключённый чат", "platform": "telegram"}
+    ]
     async with get_session_factory()() as session:
         rows = list((await session.execute(select(Membership))).scalars().all())
         assert len(rows) == 2
@@ -136,6 +147,9 @@ async def test_panel_organizations_switch_and_link_code_status(client: AsyncClie
         json={"code": code},
     )
     assert foreign_code.status_code == 404
+    switched = (await client.get("/api/panel/me", headers=_auth(token))).json()
+    assert switched["org"]["id"] == first_org_id
+    assert switched["chats_count"] == 0 and switched["recent_chats"] == []
 
     old_id = linked.json()["chat_id"]
     external_id = linked.json()["external_id"]
@@ -151,12 +165,18 @@ async def test_panel_organizations_switch_and_link_code_status(client: AsyncClie
     relink = {**body, "code": fresh.json()["code"]}
     conflict = await client.post("/internal/link-chat", headers=INTERNAL_HEADERS, json=relink)
     assert conflict.status_code == 409
+    status_path = "/api/panel/telegram/link-status"
+    lookup = {"code": relink["code"]}
+    state = await client.post(status_path, headers=_auth(token), json=lookup)
+    assert state.json() == {"used": False, "expired": False, "conflict": True, "chats_count": 0}
     denied = await client.post("/internal/unlink-chat", json=body)
     assert denied.status_code in {401, 403}
     detached = await client.post("/internal/unlink-chat", headers=INTERNAL_HEADERS, json=body)
     assert detached.status_code == 200, detached.text
     rebound = await client.post("/internal/link-chat", headers=INTERNAL_HEADERS, json=relink)
     assert rebound.status_code == 200, rebound.text
+    state = await client.post(status_path, headers=_auth(token), json=lookup)
+    assert state.json() == {"used": True, "expired": False, "conflict": False, "chats_count": 1}
     new_id = rebound.json()["chat_id"]
     assert new_id != old_id and rebound.json()["org_id"] == first_org_id
     async with get_session_factory()() as session:

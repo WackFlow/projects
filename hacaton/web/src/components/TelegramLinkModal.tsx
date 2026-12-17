@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { ApiError, api } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { ApiError, api, checkTelegramLinkStatus } from "../api";
 import { normalizeUsername, telegramUrl } from "../brand";
 import type { LinkCodeResponse } from "../panel-types";
 import { useBrandLinks } from "../useBrand";
@@ -22,9 +22,15 @@ export function TelegramLinkModal({ isDemo, onClose, onConnected }: TelegramLink
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState("");
   const [checking, setChecking] = useState(false);
-  const [statusMessage, setStatusMessage] = useState("");
+  const [statusMessage, setStatusMessage] = useState("Ожидаем подключение в Telegram.");
   const [statusError, setStatusError] = useState("");
   const [success, setSuccess] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const [checkNow, setCheckNow] = useState(false);
+  const connected = useRef(onConnected);
+  useEffect(() => {
+    connected.current = onConnected;
+  }, [onConnected]);
 
   const { moderatorBot } = useBrandLinks();
   const moderatorUsername = normalizeUsername(
@@ -34,7 +40,10 @@ export function TelegramLinkModal({ isDemo, onClose, onConnected }: TelegramLink
 
   async function generate() {
     setGenerateError("");
-    setStatusMessage("");
+    setStatusMessage("Ожидаем подключение в Telegram.");
+    setExpired(false);
+    setCode(null);
+    setStep(2);
     setStatusError("");
     setGenerating(true);
     try {
@@ -57,38 +66,52 @@ export function TelegramLinkModal({ isDemo, onClose, onConnected }: TelegramLink
     }
   }
 
-  async function checkStatus() {
-    if (!code) return;
-    setStatusError("");
-    setStatusMessage("");
-    setChecking(true);
-    try {
-      const data = await api<{ used: boolean; expired: boolean; chats_count: number }>(
-        "/api/panel/telegram/link-status",
-        {
-          method: "POST",
-          body: JSON.stringify({ code: code.code }),
-        },
-      );
-      if (data.used) {
-        setSuccess(true);
-        setStatusMessage(`Чат подключён. Чатов в организации: ${data.chats_count}.`);
-        onConnected();
-      } else if (data.expired) {
-        setStatusMessage("Срок действия кода истёк. Сгенерируйте новый код на шаге 2.");
-      } else {
-        setStatusMessage("Код ещё не использован — ожидаем подключение в Telegram.");
+  useEffect(() => {
+    if (step !== 3 || !code || success || expired) return;
+    let active = true;
+    let timer: number;
+    async function poll(value: string) {
+      setChecking(true);
+      setStatusError("");
+      try {
+        const data = await checkTelegramLinkStatus(value);
+        if (!active) return;
+        if (data.used) {
+          setSuccess(true);
+          setStatusMessage(`Чат подключён. Чатов в организации: ${data.chats_count}.`);
+          connected.current();
+        } else if (data.expired) {
+          setExpired(true);
+          setStatusMessage("Срок действия кода истёк. Сгенерируйте новый код.");
+        } else {
+          setStatusMessage(
+            data.conflict === true
+              ? "Чат уже привязан к другой организации (HTTP 409). Проверьте личные сообщения бота-модератора. Пока код действует, можно повторить /link после отвязки."
+              : "Код ещё не использован — ожидаем подключение в Telegram.",
+          );
+        }
+      } catch (err) {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setExpired(true);
+          setStatusMessage("Код не найден или истёк. Сгенерируйте новый код.");
+        } else {
+          setStatusError("Не удалось проверить статус. Повторите проверку.");
+        }
+      } finally {
+        if (active) {
+          setChecking(false);
+          setCheckNow(false);
+          timer = window.setTimeout(() => void poll(value), 5000);
+        }
       }
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setStatusError("Код не найден или истёк. Сгенерируйте новый код.");
-      } else {
-        setStatusError(err instanceof Error ? err.message : "Не удалось проверить статус");
-      }
-    } finally {
-      setChecking(false);
     }
-  }
+    timer = window.setTimeout(() => void poll(code.code), checkNow ? 0 : 5000);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [checkNow, code, expired, step, success]);
 
   const commandText = `/link@${moderatorUsername} ${code?.code ?? "CODE"}`;
 
@@ -217,26 +240,40 @@ export function TelegramLinkModal({ isDemo, onClose, onConnected }: TelegramLink
         <div className="modal-body">
           {code ? (
             <>
-              <p className="muted" style={{ fontSize: 14 }}>
-                Код <code>{code.code}</code> · команда <code>{commandText}</code>. Нажмите
-                «Проверить статус», когда администратор выполнит подключение.
-              </p>
-              <div className="inline-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => void checkStatus()}
-                  disabled={checking}
-                >
-                  {checking && <span className="spinner" />}
-                  {checking ? "Проверяем..." : "Проверить статус"}
-                </button>
-                <button type="button" className="btn btn-ghost" onClick={() => setStep(2)}>
-                  Назад к коду
-                </button>
+              {!success && !expired && (
+                <>
+                  <p className="muted" style={{ fontSize: 14 }}>
+                    Команда: <code>{commandText}</code>. Статус обновляется автоматически. Проверьте
+                    личные сообщения от @{moderatorUsername}: не все ошибки видны в панели.
+                  </p>
+                  <div className="inline-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => setCheckNow(true)}
+                      disabled={checking}
+                    >
+                      {checking && <span className="spinner" />}
+                      {checking ? "Проверяем..." : "Проверить статус"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={checking}
+                      onClick={() => setStep(2)}
+                    >
+                      Назад к коду
+                    </button>
+                  </div>
+                </>
+              )}
+              <div role="status" className={success ? "success-text" : "warning-text"}>
+                {statusMessage}
               </div>
-              {statusMessage && (
-                <div className={success ? "success-text" : "warning-text"}>{statusMessage}</div>
+              {expired && (
+                <button type="button" className="btn btn-primary" onClick={() => void generate()}>
+                  Сгенерировать новый код
+                </button>
               )}
               {statusError && <div className="error-text">{statusError}</div>}
               {success && (

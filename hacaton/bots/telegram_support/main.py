@@ -124,15 +124,23 @@ async def cmd_ticket(message: Message, client: EngineClient) -> None:
     await message.answer(f"✅ Обращение #{data.get('ticket_id')} принято.")
 
 
+def _number(value: str) -> int | None:
+    digits = value.removeprefix("#")
+    if not (digits.isascii() and digits.isdecimal() and len(digits) <= 19):
+        return None
+    number = int(digits)
+    return number if 0 < number < 2**63 else None
+
+
 async def cmd_appeal(message: Message, client: EngineClient) -> None:
     if not message.from_user:
         return
     tg_id = int(message.from_user.id)
     parts = (message.text or "").split(maxsplit=2)
-    if len(parts) < 2 or not parts[1].lstrip("#").isdigit():
+    incident_id = _number(parts[1]) if len(parts) >= 2 else None
+    if incident_id is None:
         await message.answer("Использование: /appeal <номер инцидента> <пояснение>")
         return
-    incident_id = int(parts[1].lstrip("#"))
     text = parts[2].strip() if len(parts) > 2 else ""
     try:
         data = await client.support_appeal(tg_id, message.from_user.username, incident_id, text)
@@ -164,10 +172,10 @@ async def cmd_close(message: Message, client: EngineClient) -> None:
         return
     tg_id = int(message.from_user.id)
     parts = (message.text or "").split()
-    if len(parts) < 2 or not parts[1].lstrip("#").isdigit():
+    ticket_id = _number(parts[1]) if len(parts) == 2 else None
+    if ticket_id is None:
         await message.answer("Использование: /close <номер обращения>")
         return
-    ticket_id = int(parts[1].lstrip("#"))
     try:
         await client.support_ticket_status(tg_id, ticket_id, "closed")
     except EngineError as exc:

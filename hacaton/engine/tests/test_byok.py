@@ -2,6 +2,7 @@
 
 import json
 import secrets
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -123,7 +124,7 @@ async def test_probe_masking_and_provider_binding(
 ) -> None:
     _, auth = await owner()
     key = secrets.token_hex(24)
-    monkeypatch.setattr(byok, "validate_llm_base_url", lambda url: url)
+    monkeypatch.setattr(byok, "validate_llm_base_url", lambda url, **kwargs: url)
     seen: list[httpx.Request] = []
 
     async def transport(self: object, request: httpx.Request) -> httpx.Response:
@@ -194,6 +195,7 @@ async def test_access_and_superadmin(client: httpx.AsyncClient, admin_telegram_i
             ("PUT", PATH),
             ("DELETE", PATH),
             ("POST", PATH + "/test"),
+            ("POST", PATH + "/models"),
         ]:
             assert (
                 await client.request(method, url, headers=headers, json=payload)
@@ -217,6 +219,11 @@ async def test_real_org_check_and_closed_fallback(
     monkeypatch.setattr(get_settings(), "llm_strong_base_url", "https://example.invalid")
     monkeypatch.setattr(get_settings(), "llm_strong_model", "managed")
     monkeypatch.setattr(llm_client, "validate_llm_base_url", lambda url, **kwargs: url)
+    monkeypatch.setattr(
+        byok,
+        "request_target",
+        AsyncMock(return_value=(byok.BASE_URLS["openai"] + "/chat/completions", {}, {})),
+    )
     seen: list[httpx.Request] = []
 
     async def transport(self: object, request: httpx.Request) -> httpx.Response:
@@ -224,7 +231,12 @@ async def test_real_org_check_and_closed_fallback(
         if len(seen) > 1:
             return httpx.Response(401, text=key)
         result = {"verdict": "review", "risk_score": 50, "category": "RULES", "explanation": key}
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result)}}]})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(result)}}]
+            },
+        )
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", transport)
     assert (
@@ -260,3 +272,101 @@ async def test_real_org_check_and_closed_fallback(
         org.byok_key_enc = org.byok_provider = None
         org.llm_base_url = "https://example.invalid/custom"
         assert not (await get_llm_config(session, org_id)).api_key
+
+
+@pytest.mark.parametrize("protocol", ["anthropic", "openai"])
+async def test_protocol_catalog_and_opt_in(client, monkeypatch, protocol):
+    import asyncio
+
+    org_id, auth = await owner()
+    monkeypatch.setattr(get_settings(), "llm_provider", "openai")
+    monkeypatch.setattr(get_settings(), "llm_api_key", secrets.token_hex(24))
+    monkeypatch.setattr(get_settings(), "llm_strong_api_key", secrets.token_hex(24))
+    monkeypatch.setattr(get_settings(), "llm_strong_model", "managed")
+    loop = asyncio.get_running_loop()
+    resolve = loop.getaddrinfo
+
+    async def lookup(host, port, **kwargs):
+        if host == "example.invalid":
+            return [(2, 1, 6, "", ("1.1.1.1", 443))]
+        return await resolve(host, port, **kwargs)
+
+    monkeypatch.setattr(loop, "getaddrinfo", lookup)
+    key = secrets.token_hex(24)
+    base = "https://example.invalid/custom/v1"
+    conn = {"protocol": protocol, "base_url": base + "/", "api_key": key}
+    requests = []
+
+    async def transport(self, request):
+        requests.append(request)
+        return httpx.Response(
+            200, json={"data": [{"id": "model-b"}, {"id": key}, {"id": "a"}, {"id": "a"}, None]}
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", transport)
+    result = await client.post(PATH + "/models", headers=auth, json=conn)
+    assert result.json() == {"models": ["a", "model-b"]}
+    req = requests[0]
+    assert req.url.host == "1.1.1.1" and req.url.path == "/custom/v1/models"
+    assert req.headers["Host"] == req.extensions["sni_hostname"] == "example.invalid"
+    if protocol == "anthropic":
+        assert req.headers["x-api-key"] == key and req.headers["anthropic-version"] == "2023-06-01"
+        assert "Authorization" not in req.headers
+        invalid = dict(conn, text_model="a", stt_model="model-b")
+        assert (await client.put(PATH, headers=auth, json=invalid)).status_code == 422
+    else:
+        assert req.headers["Authorization"] == f"Bearer {key}"
+    assert not (await client.get(PATH, headers=auth)).json()["configured"]
+    async with get_session_factory()() as session:
+        cfg = await get_llm_config(session, org_id)
+        assert not cfg.enabled and not cfg.api_key and not cfg.for_tier("strong").api_key
+    saved = await client.put(PATH, headers=auth, json=dict(conn, text_model="a"))
+    assert saved.json()["configured"] and not saved.json()["enabled"] and key not in saved.text
+    del conn["api_key"]
+    for changed in [
+        dict(conn, base_url=base + "2"),
+        dict(conn, protocol="anthropic" if protocol == "openai" else "openai"),
+    ]:
+        assert (await client.post(PATH + "/models", headers=auth, json=changed)).status_code == 422
+        assert (
+            await client.put(PATH, headers=auth, json=dict(changed, text_model="a"))
+        ).status_code == 422
+    assert len(requests) == 1
+    assert (await client.post(PATH + "/models", headers=auth, json=conn)).status_code == 200
+    enabled = dict(conn, text_model="a", vision_model="model-b", enabled=True)
+    assert (await client.put(PATH, headers=auth, json=enabled)).json()["enabled"]
+    assert (
+        await client.put("/api/panel/llm", headers=auth, json={"reset": True})
+    ).status_code == 409
+    async with get_session_factory()() as session:
+        cfg = await get_llm_config(session, org_id)
+        assert cfg.enabled and cfg.provider == protocol and cfg.base_url == base
+        assert cfg.for_tier("strong").api_key == key and cfg.vision_model == "model-b"
+    assert not (await client.put(PATH, headers=auth, json=dict(enabled, enabled=False))).json()[
+        "enabled"
+    ]
+    assert not (await client.delete(PATH, headers=auth)).json()["configured"]
+    async with get_session_factory()() as session:
+        cfg = await get_llm_config(session, org_id)
+        assert not cfg.enabled and not cfg.api_key and not cfg.for_tier("strong").api_key
+
+
+async def test_catalog_errors_are_private(client, monkeypatch):
+    _, auth = await owner()
+    key = secrets.token_hex(24)
+    payload = {"protocol": "openai", "base_url": "https://example.invalid/v1", "api_key": key}
+    failed = AsyncMock(side_effect=TimeoutError(key))
+    monkeypatch.setattr(byok, "models", failed)
+    for url in [
+        "http://example.invalid",
+        "https://localhost",
+        "https://example.invalid/?key=" + key,
+        "https://example.invalid/" + key,
+    ]:
+        response = await client.post(
+            PATH + "/models", headers=auth, json=dict(payload, base_url=url)
+        )
+        assert response.status_code == 422 and key not in response.text
+    failed.assert_not_called()
+    response = await client.post(PATH + "/models", headers=auth, json=payload)
+    assert response.status_code == 502 and key not in response.text

@@ -131,6 +131,14 @@ async def test_pack_sent_first_unique_sample_and_thumbnails():
         assert decoded.getpixel((896, 896)) == pytest.approx((0, 0, 255), abs=5)
 
 
+async def test_static_sticker_missing_optional_size_uses_bounded_thumbnail():
+    bot = Bot()
+    preview = bot.file("preview", image(), width=64, height=64)
+    sent = Obj(file_id="static", file_size=None, thumbnail=preview)
+    assert await media.prepare_media(message(sticker=sent), bot, "stickers")
+    assert bot.calls == ["preview"]
+
+
 async def test_optional_pack_failure_and_invalid_sent():
     bot = Bot()
     sent = bot.file("static", image(), width=64, height=64, set_name="pack")

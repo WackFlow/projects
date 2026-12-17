@@ -103,7 +103,11 @@ def _render(files: list[bytes], collage: bool) -> str | None:
 
 
 def _sticker_file(sticker: Any) -> Any:
-    if getattr(sticker, "is_animated", False) or getattr(sticker, "is_video", False):
+    if (
+        getattr(sticker, "is_animated", False)
+        or getattr(sticker, "is_video", False)
+        or not _fits(sticker, _MIB // 2)
+    ):
         sticker = getattr(sticker, "thumbnail", None)
     if _fits(sticker, _MIB // 2) and _pixels(sticker.width, sticker.height, 512, 512**2):
         return sticker

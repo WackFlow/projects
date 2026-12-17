@@ -32,7 +32,8 @@ export function Rules() {
   const org = organizations.find((item) => item.id === activeOrgId);
   const [params, setParams] = useSearchParams();
   const requestedId = Number(params.get("chat"));
-  const [chats, setChats] = useState<PanelChat[]>([]);
+  const [items, setChats] = useState<PanelChat[]>([]);
+  const chats = scopedModerator(me) ? items.filter((chat) => chatRank(me, chat) >= 3) : items;
   const [advanced, setAdvanced] = useState(defaults);
   const [dirty, setDirty] = useState(false);
   const [copying, setCopying] = useState(false);
@@ -93,9 +94,7 @@ export function Rules() {
     setError("");
     try {
       const data = await api<{ items: PanelChat[] }>("/api/panel/chats");
-      setChats(
-        scopedModerator(me) ? data.items.filter((chat) => chatRank(me, chat) >= 3) : data.items,
-      );
+      setChats(data.items);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         clearToken();
@@ -106,7 +105,7 @@ export function Rules() {
     } finally {
       setLoading(false);
     }
-  }, [navigate, me]);
+  }, [navigate]);
 
   useEffect(() => {
     void loadChats();
@@ -131,7 +130,7 @@ export function Rules() {
     if (!selectedChat || !canCopy || saving || copying || loading || dirty) return;
     if (
       !window.confirm(
-        `Заменить правила и режим модерации во всех остальных активных чатах организации «${org.name}» сохранёнными настройками чата «${selectedChat.title || selectedChat.external_id}»? Ключи и права доступа не копируются.`,
+        `Заменить правила и режим модерации во всех остальных активных чатах организации «${org.name} #${org.id}» сохранёнными настройками чата «${selectedChat.title || selectedChat.external_id}»? Ключи и права доступа не копируются.`,
       )
     )
       return;

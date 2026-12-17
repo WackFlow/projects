@@ -11,6 +11,7 @@ from aiogram.exceptions import TelegramForbiddenError
 from aiogram.methods import DeleteMessage, SendMessage
 from aiogram.types import CallbackQuery, Message
 
+from bots.common.engine_client import EngineError
 from bots.common.telegram import TelegramExecutor
 from bots.telegram_moderator import main, ux
 from bots.telegram_support.main import build_router
@@ -118,3 +119,51 @@ async def test_support_ignores_group_messages_and_callbacks() -> None:
         }
     )
     assert await router.propagate_event("callback_query", callback) is UNHANDLED
+
+
+async def test_link_conflict_warns_before_rebinding() -> None:
+    bot, client = AsyncMock(), AsyncMock()
+    bot.get_chat_member.return_value = SimpleNamespace(status="creator")
+    client.link_chat.side_effect = EngineError("conflict", 409)
+    await dispatch("/link TEST42", bot, client)
+    text = bot.send_message.await_args.kwargs["text"]
+    assert "уже привязан" in text and "/unlink" in text and "удалятся" in text
+    client.unlink_chat.assert_not_awaited()
+
+
+async def test_no_username_still_expires_generic_dm_notice(monkeypatch: pytest.MonkeyPatch) -> None:
+    bot = AsyncMock()
+    bot.me.side_effect = TimeoutError
+    bot.send_message.side_effect = [
+        TelegramForbiddenError(method=SendMessage(chat_id=42, text="private"), message="blocked"),
+        SimpleNamespace(message_id=99),
+    ]
+    monkeypatch.setattr(
+        ux, "asyncio", SimpleNamespace(sleep=AsyncMock(), create_task=asyncio.create_task)
+    )
+    await dispatch("/help", bot, AsyncMock())
+    assert bot.send_message.await_args.kwargs["reply_markup"] is None
+    await asyncio.gather(*ux._expiry_tasks)
+    bot.delete_message.assert_awaited_with(chat_id=-1001, message_id=99)
+
+
+async def test_admin_demotion_warns_only_on_transition() -> None:
+    executor = AsyncMock()
+    update = SimpleNamespace(
+        chat=SimpleNamespace(type="supergroup", id=-5),
+        old_chat_member=SimpleNamespace(status="administrator"),
+        new_chat_member=SimpleNamespace(status="member"),
+    )
+    await main.on_bot_membership(update, executor)
+    update.old_chat_member = update.new_chat_member
+    await main.on_bot_membership(update, executor)
+    executor.reply.assert_awaited_once()
+    assert "/diag" in executor.reply.await_args.kwargs["text"]
+
+
+async def test_sandbox_media_restriction_uses_independent_permissions() -> None:
+    bot = AsyncMock()
+    await TelegramExecutor(bot).mute(-1, 42, 10, {"mode": "media"})
+    kwargs = bot.restrict_chat_member.await_args.kwargs
+    assert kwargs["use_independent_chat_permissions"]
+    assert kwargs["permissions"].can_send_messages and not kwargs["permissions"].can_send_photos

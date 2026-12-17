@@ -138,7 +138,7 @@ MODERATOR_COMMANDS: tuple[str, ...] = (
 COMMAND_DESCRIPTIONS: dict[str, str] = {
     "link": "Подключить чат по коду",
     "ec_link": "Подключить чат по коду EasyContur",
-    "unlink": "Отключить чат (только владелец)",
+    "unlink": "Удалить привязку, историю и настройки (владелец)",
     "check": "Проверить текст без действия",
     "mode": "Режим модерации",
     "threshold": "Пороги review/block",
@@ -507,8 +507,19 @@ async def _handle_binding(
         if command == "unlink":
             if status != "creator":
                 text = "Отключить чат может только владелец группы."
-            elif argument:
-                text = "Использование: /unlink"
+            elif not argument:
+                code = executor.request_unlink(chat_id, actor.id)
+                warning = (
+                    f"Внимание! Отключение группы {message.chat.title} ({chat_id}) безвозвратно "
+                    "удалит историю модерации и настройки чата в сервисе. "
+                    "Для подтверждения в течение 2 минут отправьте в этой группе:\n"
+                    f"/unlink {code}"
+                )
+                if not await private_reply(message, executor, warning, delete=False):
+                    executor.confirm_unlink(chat_id, actor.id, code)
+                return
+            elif not executor.confirm_unlink(chat_id, actor.id, argument):
+                text = "Подтверждение неверно или истекло. Начните заново: /unlink"
             else:
                 await client.unlink_chat(external_chat_id=str(chat_id), actor_telegram_id=actor.id)
                 text = "Чат отключён. Для нового подключения используйте /link с новым кодом."
@@ -534,7 +545,12 @@ async def _handle_binding(
             400: "Код приглашения недействителен или истёк.",
             403: "Организация недоступна.",
             404: "Чат не подключён.",
-            409: "Сначала владелец группы должен выполнить /unlink или отключить чат в панели.",
+            409: (
+                "Не удалось подтвердить отключение. Проверьте привязку в панели."
+                if command == "unlink"
+                else "Чат уже привязан. Для смены организации владелец должен подтвердить "
+                "отключение через /unlink или в панели. История модерации и настройки удалятся."
+            ),
             429: "Достигнут лимит. Проверьте настройки в панели.",
         }.get(exc.status_code or 0, "Повторите попытку позже.")
         text = f"Не удалось {verb} чат: {reason}"
@@ -599,6 +615,10 @@ async def _handle_event(
     message_id = _event_message_id(event, message)
     reply_target = message.message_id if message is not None else message_id
     actions = _attach_reply_target(raw_actions, reply_target)
+    if any(a.get("type") == "delete_message" for a in actions):
+        for action in actions:
+            if action.get("type") == "reply":
+                action["params"].setdefault("allow_sending_without_reply", True)
     incident_id = _coerce_incident_id(response.get("incident_id"))
     if incident_id and incident_id > 0 and event.get("type") in {"message", "edit"}:
         _incident_buttons(actions, incident_id, chat_id)
@@ -612,7 +632,10 @@ async def _handle_event(
                 results.append(ActionResult(kind, False, _PROMOTE, "MissingBotRights"))
                 continue
             if failed and kind in {"reply", "answer_callback", "notify"}:
-                action = {**action, "text": _PROMOTE}
+                params = dict(action.get("params") or {})
+                params.pop("reply_markup", None)
+                params.pop("review", None)
+                action = {**action, "text": _PROMOTE, "params": params}
             result = (
                 await execute_actions([action], executor, chat_id=chat_id, callback_id=callback_id)
             )[0]
@@ -950,6 +973,16 @@ async def on_message(
     *,
     event_update: Any = None,
 ) -> None:
+    new_id = getattr(message, "migrate_to_chat_id", None)
+    if new_id is not None:
+        if message.chat.type == "group" and message.chat.id < 0 and new_id < 0:
+            try:
+                await client.migrate_chat(
+                    external_chat_id=str(message.chat.id), migrate_to_chat_id=str(new_id)
+                )
+            except EngineError as exc:
+                logger.warning("Не удалось перенести привязку группы: статус %s", exc.status_code)
+        return
     if message.chat.type == "private":
         parsed_dm = parse_command(
             message.text or "", bot_username=settings.telegram_moderator_bot_username or None
@@ -1173,15 +1206,19 @@ async def on_chat_member(
     if chat is None or new_member is None:
         return
     new_status = _normalize_member_status(getattr(new_member, "status", ""))
-    if new_status not in _JOINED_MEMBER_STATUSES:
+    if new_status not in _JOINED_MEMBER_STATUSES or (
+        new_status == "restricted" and not getattr(new_member, "is_member", True)
+    ):
         return
     old_member = getattr(update, "old_chat_member", None)
     if old_member is not None:
         old_status = _normalize_member_status(getattr(old_member, "status", ""))
-        if old_status in _JOINED_MEMBER_STATUSES:
+        if old_status in {"administrator", "creator", "member"} or (
+            old_status == "restricted" and getattr(old_member, "is_member", True)
+        ):
             return
     member_user = getattr(new_member, "user", None)
-    if member_user is None:
+    if member_user is None or getattr(member_user, "is_bot", False):
         return
     user = user_to_dict(member_user)
     if user is None:
@@ -1194,7 +1231,7 @@ async def on_chat_member(
         "platform": "telegram",
         "chat": chat_to_dict(chat),
         "user": user,
-        "member_status": str(getattr(new_member, "status", "") or ""),
+        "member_status": new_status,
         "invite_link": _invite_link_from_update(update, new_member),
         "via_chat_folder_invite_link": bool(getattr(update, "via_chat_folder_invite_link", False)),
     }
@@ -1203,6 +1240,30 @@ async def on_chat_member(
     if update_id is not None:
         event["update_id"] = update_id
     await _handle_event(event, None, client, executor)
+
+
+async def on_bot_membership(update: Any, executor: TelegramExecutor) -> None:
+    if update.chat.type not in {"group", "supergroup"}:
+        return
+    old, new = update.old_chat_member, update.new_chat_member
+    status = _normalize_member_status(new.status)
+    if _normalize_member_status(old.status) != "administrator" or status not in {
+        "member",
+        "restricted",
+        "administrator",
+    }:
+        return
+    required = ("can_delete_messages", "can_restrict_members")
+    if status != "administrator" or any(
+        getattr(old, key, False) and not getattr(new, key, False) for key in required
+    ):
+        await executor.reply(
+            chat_id=update.chat.id,
+            text="Бот потерял права модерации. Назначьте его администратором с правами "
+            "удалять сообщения и ограничивать участников. Проверка: /diag.",
+            reply_to_message_id=None,
+            params={},
+        )
 
 
 async def on_chat_join_request(
@@ -1315,6 +1376,7 @@ async def on_callback_query(
 router.message()(on_message)
 router.edited_message(F.chat.type != "private")(on_edited_message)
 router.chat_member()(on_chat_member)
+router.my_chat_member()(on_bot_membership)
 router.chat_join_request()(on_chat_join_request)
 router.callback_query()(on_callback_query)
 

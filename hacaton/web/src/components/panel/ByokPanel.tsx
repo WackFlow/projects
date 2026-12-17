@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { ApiError, api, fetchIntegrations, saveIntegrations } from "../../api";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { ApiError, api, clearToken, fetchIntegrations, saveIntegrations } from "../../api";
 
 const endpoint = "/api/panel/byok";
 const models = {
@@ -8,9 +9,12 @@ const models = {
   stt_model: "Whisper / STT · голос (необязательно)",
 };
 type Model = keyof typeof models;
+type Protocol = "openai" | "anthropic";
 type Config = Record<Model, string | null> & {
   configured: boolean;
-  provider: string | null;
+  enabled: boolean;
+  protocol: Protocol | null;
+  base_url: string | null;
   key_masked: string | null;
 };
 
@@ -29,14 +33,42 @@ function failure(error: unknown) {
   return "Не удалось выполнить запрос. Проверьте настройки и повторите попытку.";
 }
 
-export function ByokPanel({ onChanged }: { onChanged: () => void }) {
+// Client-side completeness check only. DNS and destination policy belong to the server.
+function validBase(value: string) {
+  if (!/^https:\/\/[^\s@?#\\]+\/v1\/?$/.test(value)) return false;
+  try {
+    const { hostname } = new URL(value);
+    return (
+      /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(hostname) &&
+      !/\.(?:\d+|localhost|local|internal|lan)$/.test(hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function ByokPanel() {
+  const navigate = useNavigate();
+  const requestError = useCallback(
+    (err: unknown) => {
+      if (err instanceof ApiError && err.status === 401) {
+        clearToken();
+        navigate("/login", { replace: true });
+      }
+      return failure(err);
+    },
+    [navigate],
+  );
   const [saved, setSaved] = useState<Config | null>(null);
-  const [provider, setProvider] = useState("openai");
+  const [protocol, setProtocol] = useState<Protocol>("openai");
+  const [base, setBase] = useState("");
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [revision, setRevision] = useState(0);
+  const [catalog, setCatalog] = useState<string[]>([]);
+  const [catalogError, setCatalogError] = useState("");
+  const [refresh, setRefresh] = useState(0);
   const [retry, setRetry] = useState(0);
 
   useEffect(() => {
@@ -45,54 +77,88 @@ export function ByokPanel({ onChanged }: { onChanged: () => void }) {
     api<Config>(endpoint, { signal: controller.signal, cache: "no-store" })
       .then((data) => {
         if (controller.signal.aborted) return;
-        setProvider(data.provider || "openai");
+        setProtocol(data.protocol || "openai");
+        setBase(data.base_url || "");
         setSaved(data);
       })
       .catch((err) => {
-        if (!controller.signal.aborted) setError(failure(err));
+        if (!controller.signal.aborted) setError(requestError(err));
       });
     return () => controller.abort();
-  }, [retry]);
+  }, [retry, requestError]);
 
-  const needsKey = !saved?.configured || saved.provider !== provider;
+  const same = saved?.configured && saved.protocol === protocol && saved.base_url === base;
+  const complete = validBase(base) && (key ? /^[!-~]{8,512}$/.test(key) : !!same);
+  const credentials = JSON.stringify({ protocol, base_url: base, api_key: key || undefined });
+
+  function invalidate() {
+    setCatalog([]);
+    setCatalogError("");
+    setRefresh((n) => n + 1);
+  }
+
+  // Cancel the previous timer/request synchronously when the destination changes.
+  useLayoutEffect(() => {
+    void refresh;
+    if (!complete || busy) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await api<{ models: string[] }>(`${endpoint}/models`, {
+          method: "POST",
+          body: credentials,
+          signal,
+        });
+        if (signal.aborted) return;
+        if (data.models.length) setCatalog(data.models);
+        else setCatalogError("В каталоге нет доступных моделей.");
+      } catch (err) {
+        if (!signal.aborted) setCatalogError(requestError(err));
+      }
+    }, 550);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [busy, complete, credentials, refresh, requestError]);
+
   async function submit(action: string, form: FormData) {
     if (busy || !saved) return;
     const remove = action === "remove";
-    if (
-      remove &&
-      !window.confirm("Удалить ключ и модели BYOK? Организация вернётся к обычным настройкам LLM.")
-    )
+    const pause = action === "pause";
+    if (remove && !window.confirm("Удалить ключ и модели BYOK? ИИ организации будет отключён."))
+      return;
+    if (!remove && !pause && (!complete || !catalog.includes(String(form.get("text_model")))))
       return;
     setMessage("");
     setError("");
     setBusy(true);
+    invalidate();
     try {
+      // Pausing always targets the persisted configuration, never an unsaved draft.
       const body = JSON.stringify({
-        provider,
-        api_key: key || undefined,
-        text_model: form.get("text_model"),
-        vision_model: form.get("vision_model") || null,
-        stt_model: form.get("stt_model") || null,
+        protocol: pause ? saved.protocol : protocol,
+        base_url: pause ? saved.base_url : base,
+        api_key: pause ? undefined : key || undefined,
+        text_model: pause ? saved.text_model : form.get("text_model"),
+        vision_model: pause ? saved.vision_model : form.get("vision_model") || null,
+        stt_model: pause ? saved.stt_model : form.get("stt_model") || null,
+        enabled: !pause,
       });
-      if (action === "test") {
-        const result = await api<{ ok: boolean }>(`${endpoint}/test`, { method: "POST", body });
-        if (result.ok)
-          setMessage("Ключ принят провайдером. Модели не проверялись. Изменения не сохранены.");
-        else setError("Проверка не пройдена. Проверьте ключ и провайдера.");
-        return;
-      }
-      setKey("");
       const data = await api<Config>(
         endpoint,
         remove ? { method: "DELETE" } : { method: "PUT", body },
       );
       setSaved(data);
-      setProvider(data.provider || "openai");
-      setRevision((v) => v + 1);
-      setMessage(remove ? "Ключ BYOK удалён." : "Настройки BYOK сохранены.");
-      onChanged();
+      setKey("");
+      setProtocol(data.protocol || "openai");
+      setBase(data.base_url || "");
+      setMessage(
+        remove ? "Ключ BYOK удалён." : pause ? "ИИ приостановлен." : "Настройки BYOK сохранены.",
+      );
     } catch (err) {
-      setError(failure(err));
+      setError(requestError(err));
     } finally {
       setBusy(false);
     }
@@ -102,8 +168,9 @@ export function ByokPanel({ onChanged }: { onChanged: () => void }) {
     <section className="panel-section" aria-labelledby="byok-title">
       <h2 id="byok-title">Свой ключ ИИ · BYOK</h2>
       <p>
-        Ключ используется для проверок организации. Проверка отправляет запрос провайдеру без данных
-        чатов. Vision и STT сохраняются для обработки медиа, но не включают её.
+        Укажите доверенный публичный адрес API по HTTPS с путём /v1. После ввода ключа сервер
+        автоматически запросит каталог по этому адресу без данных чатов. Список моделей не проверяет
+        их возможности: уточните поддержку текста, изображений и голоса у поставщика.
       </p>
       {!saved &&
         (error ? (
@@ -122,7 +189,6 @@ export function ByokPanel({ onChanged }: { onChanged: () => void }) {
         ))}
       {saved && (
         <form
-          key={revision}
           autoComplete="off"
           onChange={() => {
             setError("");
@@ -140,60 +206,137 @@ export function ByokPanel({ onChanged }: { onChanged: () => void }) {
           <fieldset disabled={busy} className="chat-staff-fields">
             <legend>
               {saved.configured
-                ? `Подключён ${saved.provider} · ${mask(saved.key_masked)}`
+                ? `${saved.enabled ? "ИИ включён" : "ИИ выключен"} · ${mask(saved.key_masked)}`
                 : "Ключ не подключён"}
             </legend>
-            <label className="field-label" htmlFor="byok-provider">
-              Провайдер
+            {saved.configured && !saved.enabled && (
+              <p>
+                Ключ сохранён, но ИИ не работает: включена пауза или действует ограничение
+                платформы.
+              </p>
+            )}
+            {saved.configured && (
+              <p style={{ overflowWrap: "anywhere" }}>
+                {saved.protocol && saved.base_url
+                  ? `Сохранено: ${saved.protocol === "openai" ? "OpenAI" : "Anthropic"} · ${saved.base_url} · Текст: ${saved.text_model} · Vision: ${saved.vision_model || "—"} · STT: ${saved.stt_model || "—"}`
+                  : "Старая конфигурация. Настройте подключение заново или удалите ключ."}
+              </p>
+            )}
+            <label className="field-label" htmlFor="byok-protocol">
+              Протокол
             </label>
             <select
-              id="byok-provider"
-              value={provider}
+              id="byok-protocol"
+              value={protocol}
               onChange={(e) => {
-                setProvider(e.target.value);
+                invalidate();
+                setProtocol(e.target.value as Protocol);
                 setKey("");
+                setBase("");
               }}
             >
               <option value="openai">OpenAI</option>
-              <option value="openrouter">OpenRouter</option>
-              <option value="nanogpt">NanoGPT</option>
+              <option value="anthropic">Anthropic</option>
             </select>
+            <label className="field-label" htmlFor="byok-base-url">
+              Базовый URL API
+            </label>
+            <input
+              id="byok-base-url"
+              type="url"
+              required
+              value={base}
+              spellCheck={false}
+              placeholder={
+                protocol === "openai" ? "https://api.openai.com/v1" : "https://api.anthropic.com/v1"
+              }
+              onChange={(e) => {
+                invalidate();
+                setKey("");
+                setBase(e.target.value);
+              }}
+            />
+            {base && !validBase(base) && (
+              <p>Нужен публичный HTTPS-адрес с окончанием /v1 без параметров.</p>
+            )}
             <label className="field-label" htmlFor="byok-key">
-              API-ключ {needsKey ? "· обязателен" : "· оставьте пустым, чтобы сохранить текущий"}
+              API-ключ{" "}
+              {same ? "· оставьте пустым для использования сохранённого ключа" : "· обязателен"}
             </label>
             <input
               id="byok-key"
               type="password"
               autoComplete="new-password"
               value={key}
-              onChange={(e) => setKey(e.target.value)}
-              required={needsKey}
+              onChange={(e) => {
+                invalidate();
+                setKey(e.target.value);
+              }}
+              required={!same}
               pattern="[!-~]{8,512}"
               title="8–512 печатных символов ASCII без пробелов"
             />
-            {(Object.keys(models) as Model[]).map((name) => (
-              <div key={name}>
-                <label className="field-label" htmlFor={`byok-${name}`}>
-                  {models[name]}
-                </label>
-                <input
-                  id={`byok-${name}`}
-                  name={name}
-                  defaultValue={saved[name] || ""}
-                  required={name === "text_model"}
-                  pattern={"[A-Za-z0-9][A-Za-z0-9._:\\/\\-]{0,119}"}
-                  maxLength={120}
-                  title="Идентификатор модели провайдера без пробелов"
-                />
-              </div>
-            ))}
+            {key && !/^[!-~]{8,512}$/.test(key) && (
+              <p>Введите 8–512 символов ASCII без пробелов.</p>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={!complete}
+              onClick={invalidate}
+            >
+              {catalogError ? "Повторить загрузку моделей" : "Обновить модели"}
+            </button>
+            {catalogError && (
+              <p role="alert" className="error-text">
+                {catalogError}
+              </p>
+            )}
+            {complete && !busy && !catalog.length && !catalogError && (
+              <p role="status">Загружаем модели…</p>
+            )}
+            {(Object.keys(models) as Model[])
+              .filter((name) => name !== "stt_model" || protocol === "openai")
+              .map((name) => (
+                <div key={name}>
+                  <label className="field-label" htmlFor={`byok-${name}`}>
+                    {models[name]}
+                  </label>
+                  <select
+                    key={catalog.length}
+                    id={`byok-${name}`}
+                    name={name}
+                    disabled={!catalog.length}
+                    defaultValue={
+                      same && saved[name] && catalog.includes(saved[name]) ? saved[name] : ""
+                    }
+                    required={name === "text_model"}
+                  >
+                    <option value="">
+                      {name === "text_model" ? "Выберите модель" : "Не использовать"}
+                    </option>
+                    {catalog.map((model) => (
+                      <option key={model} value={model}>
+                        {model}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
             <div className="inline-actions">
-              <button className="btn btn-ghost" type="submit" value="test">
-                Проверить ключ
+              <button
+                className="btn btn-primary"
+                type="submit"
+                value="save"
+                disabled={!complete || !catalog.length}
+              >
+                Сохранить и включить ИИ
               </button>
-              <button className="btn btn-primary" type="submit" value="save">
-                {saved.configured ? "Обновить BYOK" : "Подключить BYOK"}
-              </button>
+              {saved.enabled && saved.protocol && saved.base_url && saved.text_model && (
+                <button className="btn btn-ghost" type="submit" formNoValidate value="pause">
+                  Приостановить ИИ
+                </button>
+              )}
               {saved.configured && (
                 <button className="btn btn-danger" type="submit" formNoValidate value="remove">
                   Удалить ключ BYOK
@@ -365,7 +508,8 @@ export function ByokOversight({ orgId }: { orgId: number }) {
         (config.configured ? (
           <>
             <p>
-              {config.provider} · {mask(config.key_masked)} · {config.text_model} · Vision:{" "}
+              {config.protocol || "Старая конфигурация"} · {config.enabled ? "включён" : "выключен"}{" "}
+              · {mask(config.key_masked)} · {config.text_model} · Vision:{" "}
               {config.vision_model || "—"} · STT: {config.stt_model || "—"}
             </p>
             <button

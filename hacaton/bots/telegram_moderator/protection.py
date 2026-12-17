@@ -178,23 +178,28 @@ async def apply_night(client: EngineClient, bot: Bot, job: dict[str, Any]) -> No
     if current is None:
         return
     live = current.model_dump(exclude_none=True, include=set(ChatPermissions.model_fields))
-    original = job["snapshot"].get("permissions", live)
+    restoring = job["op"] == "restore"
+    original = job["snapshot"].get("permissions", None if restoring else live)
     if not original:
         return
-    locked = {
-        k: False if k.startswith("can_send_") or k == "can_add_web_page_previews" else v
-        for k, v in original.items()
+    sending = {
+        k
+        for k in ChatPermissions.model_fields
+        if k.startswith("can_send_") or k == "can_add_web_page_previews"
     }
+    locked = {k: False if k in sending else v for k, v in original.items()}
     payload = {k: job[k] for k in ("group", "binding", "op")}
     payload.update(permissions=original, complete=False)
     if not (await client.update_night(payload)).get("ok"):
         return
     # Never overwrite an administrator's later changes during recovery or restore.
-    active = {k for k, value in live.items() if value}
-    source, dest = (original, locked) if job["op"] == "lock" else (locked, original)
+    # Unrelated changes (e.g. invite rights) must not strand the chat in read-only mode.
+    active = {k for k in sending if live.get(k)}
+    source, desired = (locked, original) if restoring else (original, locked)
+    dest = {**live, **{k: v for k, v in desired.items() if k in sending}}
     if (
-        active == {k for k, value in source.items() if value}
-        and source != dest
+        active == {k for k in sending if source.get(k)}
+        and active != {k for k in sending if desired.get(k)}
         and not await bot.set_chat_permissions(
             group, ChatPermissions.model_validate(dest), use_independent_chat_permissions=True
         )

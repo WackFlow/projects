@@ -36,6 +36,8 @@ CONFIG_COMMANDS: tuple[str, ...] = (
     "link",
     "panel",
     "org",
+    "myorgs",
+    "chats",
     "status",
 )
 COMMAND_DESCRIPTIONS: dict[str, str] = {
@@ -45,12 +47,15 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "link": "Подключить чат",
     "panel": "Открыть панель",
     "org": "Организации",
+    "myorgs": "Мои организации и выбор активной",
+    "chats": "Подключённые чаты активной организации",
     "status": "Статус организации и заявки",
 }
 
 AUTH_CONFIRM_PREFIX = "authconfirm:"
 AUTH_DEEPLINK_PREFIX = "auth_"
 ORG_SELECT_PREFIX = "org:select:"
+SELECT_ORG = "Выберите организацию: /myorgs."
 ORG_DECISION_PREFIX = "orgdecision:"
 DEFAULT_MODERATOR_USERNAME = "EasyConturMod_bot"
 TOKEN_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
@@ -82,6 +87,19 @@ router = Router()
 
 def _tg_id(user: Any) -> int:
     return int(user.id)
+
+
+def _identity(tg_id: int) -> str:
+    digits = str(tg_id)
+    suffix = digits[-4:] if len(digits) > 4 else ""
+    return f"Привязанный Telegram ID: ***{suffix}"
+
+
+def _org_label(org: dict[str, Any] | None) -> str:
+    if not org:
+        return "не выбрана"
+    name = str(org.get("name") or "Организация")
+    return f"{name} #{org['id']}" if org.get("id") is not None else name
 
 
 def _username(user: Any) -> str | None:
@@ -174,19 +192,16 @@ def _extract_org(data: dict[str, Any]) -> dict[str, Any] | None:
     org = data.get("org")
     if isinstance(org, dict) and org:
         return org
+    organizations = _organizations_list(data)
+    active_id = data.get("active_org_id")
+    if "active_org_id" in data:
+        if active_id is None:
+            return None
+        return next((item for item in organizations if item.get("id") == active_id), None)
     organization = data.get("organization")
     if isinstance(organization, dict) and organization:
         return organization
-    organizations = _organizations_list(data)
-    active_id = data.get("active_org_id")
-    if active_id is not None:
-        for item in organizations:
-            if item.get("id") == active_id:
-                return item
-    for item in organizations:
-        if item.get("is_active"):
-            return item
-    return organizations[0] if organizations else None
+    return next((item for item in organizations if item.get("is_active")), None)
 
 
 def _org_status(org: dict[str, Any] | None, data: dict[str, Any] | None = None) -> str | None:
@@ -372,7 +387,6 @@ async def handle_start(message: Any, client: EngineClient, settings: BotSettings
         return
     brand = _brand(settings, data)
     org = _extract_org(data)
-    org_name = org.get("name") if org else None
     superadmin = _is_superadmin(tg_id, settings, data)
     superadmin_url = _superadmin_url(settings, data)
     working = _is_working_org(org, data)
@@ -381,13 +395,16 @@ async def handle_start(message: Any, client: EngineClient, settings: BotSettings
     if superadmin:
         lines.append("Суперадмин платформы")
     lines.append("")
-    lines.append(f"Организация: {org_name or 'не выбрана'}")
-    if org is None:
+    lines.append(_identity(tg_id))
+    lines.append(f"Организация: {_org_label(org)}")
+    if org is None and _organizations_list(data):
+        lines.append(SELECT_ORG)
+    elif org is None:
         lines.append(
             "Чтобы начать, подайте заявку на организацию командой /neworg <название> "
             "или нажмите кнопку ниже."
         )
-    status = _org_status(org, data)
+    status = _org_status(org, data) if org else None
     if status:
         lines.append(f"Статус: {_status_label(status)}")
         if status.lower() == "pending":
@@ -397,7 +414,7 @@ async def handle_start(message: Any, client: EngineClient, settings: BotSettings
     elif org is not None and data.get("approval_required"):
         lines.append("Статус: ожидает одобрения суперадмина")
     role = data.get("role")
-    if role:
+    if org and role:
         lines.append(f"Роль: {role}")
     if superadmin and superadmin_url:
         lines.append(f"Панель суперадмина: {superadmin_url}")
@@ -407,11 +424,12 @@ async def handle_start(message: Any, client: EngineClient, settings: BotSettings
         "/neworg <название> — подать заявку на организацию",
         "/code — код для входа в панель",
         "/panel — открыть панель",
-        "/org — организации",
+        "/org или /myorgs — выбрать организацию",
         "/status — статус заявки",
     ]
     if working:
         command_lines.insert(2, "/link — подключить чат")
+        command_lines.insert(3, "/chats — проверить подключение чатов")
     lines.extend(command_lines)
     await message.answer(
         "\n".join(lines),
@@ -450,10 +468,24 @@ async def _send_auth_confirmation(message: Any, settings: BotSettings, token: st
     )
 
 
-async def handle_code(message: Any, client: EngineClient, settings: BotSettings) -> None:
-    if not _is_private_event(message):
-        return
-    user = getattr(message, "from_user", None)
+def _login_actor(message: Any, actor: Any) -> Any:
+    # A callback's message was written by the bot, not by the person clicking it.
+    user = actor if actor is not None else getattr(message, "from_user", None)
+    if (
+        _event_chat_type(message) != "private"
+        or user is None
+        or getattr(user, "is_bot", False)
+        or getattr(user, "id", 0) <= 0
+        or getattr(message.chat, "id", None) != user.id
+    ):
+        return None
+    return user
+
+
+async def handle_code(
+    message: Any, client: EngineClient, settings: BotSettings, *, actor: Any = None
+) -> None:
+    user = _login_actor(message, actor)
     if user is None:
         return
     tg_id = _tg_id(user)
@@ -475,10 +507,12 @@ async def handle_code(message: Any, client: EngineClient, settings: BotSettings)
     )
 
 
-async def handle_link(message: Any, client: EngineClient, settings: BotSettings) -> None:
+async def handle_link(
+    message: Any, client: EngineClient, settings: BotSettings, *, actor: Any = None
+) -> None:
     if not _is_private_event(message):
         return
-    user = getattr(message, "from_user", None)
+    user = actor or getattr(message, "from_user", None)
     if user is None:
         return
     tg_id = _tg_id(user)
@@ -486,7 +520,8 @@ async def handle_link(message: Any, client: EngineClient, settings: BotSettings)
         data = await client.config_chat_link_code(tg_id)
     except EngineError as exc:
         await message.answer(
-            f"Не удалось создать код для подключения чата: {_sanitize_error(exc, settings)}"
+            f"Не удалось создать код для подключения чата: {_sanitize_error(exc, settings)}\n"
+            f"{SELECT_ORG} Проверьте статус: /status."
         )
         return
     code = str(data.get("code") or "").strip()
@@ -495,17 +530,18 @@ async def handle_link(message: Any, client: EngineClient, settings: BotSettings)
     if code and "/link" in command_hint and code not in command_hint:
         command_hint = f"/link {code}"
     deep_link = data.get("deep_link")
-    lines = ["Подключение чата"]
+    lines = ["Подключение чата", _identity(tg_id)]
     if code:
         lines.append(f"\nКод: <code>{code}</code>")
     if deep_link:
         lines.append(f"Ссылка для добавления бота: {deep_link}")
     lines.append(
         f"\nДобавьте {moderator} администратором в супергруппу "
-        "(права удалять сообщения и ограничивать участников), затем администратор чата "
-        f"отправит {command_hint}."
+        "(права удалять сообщения и ограничивать участников). Затем администратор чата "
+        f"должен отправить в этой группе <code>{command_hint}</code>."
     )
     lines.append("Код одноразовый и действует ограниченное время.")
+    lines.append("Добавление бота само по себе не подключает чат. Проверьте привязку: /chats.")
     buttons: list[list[InlineKeyboardButton]] = []
     if deep_link:
         buttons.append(
@@ -531,10 +567,10 @@ def _panel_link_from(data: dict[str, Any]) -> str:
     return ""
 
 
-async def handle_panel(message: Any, client: EngineClient, settings: BotSettings) -> None:
-    if not _is_private_event(message):
-        return
-    user = getattr(message, "from_user", None)
+async def handle_panel(
+    message: Any, client: EngineClient, settings: BotSettings, *, actor: Any = None
+) -> None:
+    user = _login_actor(message, actor)
     if user is None:
         return
     tg_id = _tg_id(user)
@@ -550,26 +586,57 @@ async def handle_panel(message: Any, client: EngineClient, settings: BotSettings
         await message.answer("Движок не вернул ссылку для входа в панель. Попробуйте позже.")
         return
     await message.answer(
-        f"Одноразовая ссылка для входа в панель (действует 5 минут):\n{link}",
+        f"{_identity(tg_id)}\nОдноразовая ссылка для входа в панель (действует 5 минут):\n{link}",
+        disable_web_page_preview=True,
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[[InlineKeyboardButton(text=BTN_OPEN_PANEL, url=link)]]
         ),
     )
 
 
-def _format_organizations(data: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
+async def handle_chats(message: Any, client: EngineClient, settings: BotSettings) -> None:
+    user = getattr(message, "from_user", None)
+    if not _is_private_event(message) or user is None:
+        return
+    tg_id = _tg_id(user)
+    try:
+        data = await client.config_chats(tg_id)
+    except EngineError as exc:
+        if exc.status_code == 404:
+            await message.answer(f"Нет активной организации. {SELECT_ORG}")
+        else:
+            await message.answer("Не удалось загрузить чаты. Проверьте доступ: /status.")
+        return
+    org = _extract_org(data)
+    if not org:
+        await message.answer(SELECT_ORG)
+        return
+    chats = data.get("chats") or []
+    lines = [_identity(tg_id), f"Организация: {_org_label(org)}", f"Подключено чатов: {len(chats)}"]
+    for chat in chats:
+        title = chat.get("title") or f"Чат #{chat['id']}"
+        line = f"• {title} ({chat['platform']}) — {chat['mode']}"
+        if len("\n".join(lines)) + len(line) > 3900:
+            lines.append("Полный список: /panel.")
+            break
+        lines.append(line)
+    if not chats:
+        lines.append("Подключённых чатов пока нет.")
+    if _is_approved_org(org):
+        lines.append("Подключить Telegram-чат: /link.")
+    lines.append("Сменить организацию: /myorgs.")
+    await message.answer("\n".join(lines))
+
+
+def _format_organizations(data: dict[str, Any], tg_id: int) -> tuple[str, InlineKeyboardMarkup]:
     organizations = _organizations_list(data)
     current_org = _extract_org(data)
-    active_id = data.get("active_org_id")
-    if active_id is None and current_org is not None:
-        active_id = current_org.get("id")
-    current_name = current_org.get("name") if current_org else None
+    active_id = current_org.get("id") if current_org else None
     current_status = _org_status(current_org, data) if current_org else None
-    if current_org is None:
-        active_id = None
-
-    lines = ["Организации"]
-    lines.append(f"Текущая организация: {current_name or 'не выбрана'}")
+    lines = ["Организации", _identity(tg_id)]
+    lines.append(f"Текущая организация: {_org_label(current_org)}")
+    if not current_org and organizations:
+        lines.append("Выберите организацию кнопкой ниже.")
     if current_status:
         lines.append(f"Статус: {_status_label(current_status)}")
     if not organizations:
@@ -579,17 +646,16 @@ def _format_organizations(data: dict[str, Any]) -> tuple[str, InlineKeyboardMark
         lines.append("")
         for org in organizations:
             org_id = org.get("id")
-            name = org.get("name") or f"Организация #{org_id}"
-            is_active = bool(
-                org.get("is_active") or (active_id is not None and org_id == active_id)
-            )
+            name = _org_label(org)
+            is_active = active_id is not None and org_id == active_id
             status_text = _status_label(org.get("status"))
             mark = "• "
             suffix = " — активная" if is_active else ""
             status_suffix = f" ({status_text})" if status_text else ""
             lines.append(f"{mark}{name}{suffix}{status_suffix}")
             if org_id is not None:
-                button_text = f"{name}{' (активная)' if is_active else ''}{status_suffix}"
+                button_text = f"#{org_id} {org.get('name') or 'Организация'}"
+                button_text += f"{' (активная)' if is_active else ''}{status_suffix}"
                 buttons.append(
                     [
                         InlineKeyboardButton(
@@ -616,7 +682,7 @@ async def _send_organizations(
     except EngineError as exc:
         await message.answer(f"Не удалось загрузить организации: {_sanitize_error(exc, settings)}")
         return
-    text, keyboard = _format_organizations(data)
+    text, keyboard = _format_organizations(data, tg_id)
     await message.answer(text, reply_markup=keyboard)
 
 
@@ -633,12 +699,14 @@ def _format_status(data: dict[str, Any]) -> str:
     organizations = _organizations_list(data)
     org = _extract_org(data)
     if org is None:
+        if organizations:
+            return f"Статус\nОрганизация: не выбрана\n{SELECT_ORG}"
         return (
             "Статус\n"
             "Организация: не выбрана\n"
             "Организация ещё не создана. Подайте заявку командой /neworg <название>."
         )
-    name = org.get("name") or f"#{org.get('id')}"
+    name = _org_label(org)
     status = _org_status(org, data)
     lines = ["Статус", f"Организация: {name}"]
     if status:
@@ -649,7 +717,7 @@ def _format_status(data: dict[str, Any]) -> str:
                 "Заявка ожидает решения суперадмина. После одобрения вы получите уведомление."
             )
         elif normalized == "approved":
-            lines.append("Организация подтверждена: можно подключать чаты и открывать панель.")
+            lines.append("Организация подтверждена. Подключить чат: /link. Проверить: /chats.")
         elif normalized == "rejected":
             lines.append("Заявка отклонена. Можно подать новую заявку: /neworg <название>.")
     role = org.get("role")
@@ -666,10 +734,12 @@ def _format_status(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-async def handle_status(message: Any, client: EngineClient, settings: BotSettings) -> None:
+async def handle_status(
+    message: Any, client: EngineClient, settings: BotSettings, *, actor: Any = None
+) -> None:
     if not _is_private_event(message):
         return
-    user = getattr(message, "from_user", None)
+    user = actor or getattr(message, "from_user", None)
     if user is None:
         return
     tg_id = _tg_id(user)
@@ -678,7 +748,10 @@ async def handle_status(message: Any, client: EngineClient, settings: BotSetting
     except EngineError as exc:
         await message.answer(f"Не удалось загрузить статус: {_sanitize_error(exc, settings)}")
         return
-    await message.answer(_format_status(data))
+    await message.answer(
+        f"{_identity(tg_id)}\n{_format_status(data)}\n"
+        "Для привязки Telegram к аккаунту панели получите /code и введите его на сайте."
+    )
 
 
 async def handle_neworg(message: Any, client: EngineClient, settings: BotSettings) -> None:
@@ -705,7 +778,7 @@ async def handle_neworg(message: Any, client: EngineClient, settings: BotSetting
     org = data["org"] if isinstance(data.get("org"), dict) else {}
     if not org and isinstance(data.get("organization"), dict):
         org = data["organization"]
-    created_name = org.get("name") or data.get("name") or name
+    created_name = _org_label({**org, "name": org.get("name") or data.get("name") or name})
     status = _org_status(org or None, data)
     status_text = _status_label(status) or "ожидает одобрения суперадмина"
     lines = [f"Организация «{created_name}» создана.", f"Статус: {status_text}."]
@@ -791,14 +864,14 @@ async def _handle_org_select(
         updated = await client.config_organizations(tg_id)
     except EngineError:
         org = result["org"] if isinstance(result.get("org"), dict) else {}
-        selected_name = org.get("name") or result.get("name") or f"#{org_id}"
+        selected_name = _org_label({"id": org_id, "name": org.get("name") or result.get("name")})
         await _edit_or_answer(
             message,
             f"Организация «{selected_name}» выбрана.",
             reply_markup=None,
         )
         return
-    text, keyboard = _format_organizations(updated)
+    text, keyboard = _format_organizations(updated, tg_id)
     await _edit_or_answer(message, text, reply_markup=keyboard)
 
 
@@ -836,9 +909,9 @@ def _decision_result_line(org_id: int, decision: str, data: dict[str, Any]) -> s
     backend_message = str(data.get("message") or "").strip()
     if backend_message:
         if org_name:
-            return f"{backend_message}: «{org_name}»."
+            return f"{backend_message}: «{org_name}» #{org_id}."
         return f"{backend_message}."
-    target = f"Организация «{org_name}»" if org_name else f"Заявка организации #{org_id}"
+    target = f"Организация «{org_name}» #{org_id}" if org_name else f"Заявка организации #{org_id}"
     return f"Решение принято: {target} {label}."
 
 
@@ -931,7 +1004,7 @@ async def handle_callback(
     if not _is_private_event(callback):
         return
     user = getattr(callback, "from_user", None)
-    if user is None:
+    if user is None or getattr(user, "is_bot", False):
         await _answer_callback(callback)
         return
     data = getattr(callback, "data", None) or ""
@@ -969,19 +1042,19 @@ async def handle_callback(
     if data == "cfg:code":
         await _answer_callback(callback)
         if message is not None:
-            await handle_code(message, client, settings)
+            await handle_code(message, client, settings, actor=user)
         return
 
     if data == "cfg:connect":
         await _answer_callback(callback)
         if message is not None:
-            await handle_link(message, client, settings)
+            await handle_link(message, client, settings, actor=user)
         return
 
     if data == "cfg:panel":
         await _answer_callback(callback)
         if message is not None:
-            await handle_panel(message, client, settings)
+            await handle_panel(message, client, settings, actor=user)
         return
 
     if data == "cfg:org":
@@ -993,7 +1066,7 @@ async def handle_callback(
     if data == "cfg:status":
         await _answer_callback(callback)
         if message is not None:
-            await handle_status(message, client, settings)
+            await handle_status(message, client, settings, actor=user)
         return
 
     if data == "cfg:neworg":
@@ -1015,7 +1088,9 @@ async def handle_fallback(message: Any, client: EngineClient, settings: BotSetti
     user = getattr(message, "from_user", None)
     if user is None:
         return
-    await message.answer("Команды: /neworg <название>, /start, /code, /panel, /org, /status")
+    await message.answer(
+        "Команды: /neworg <название>, /start, /code, /panel, /org, /myorgs, /status, /chats"
+    )
 
 
 def _notification_markup(buttons: Any) -> InlineKeyboardMarkup | None:
@@ -1182,7 +1257,8 @@ router.message.register(_start_handler, CommandStart(), F.chat.type == "private"
 router.message.register(_code_handler, Command("code"), F.chat.type == "private")
 router.message.register(_link_handler, Command("link"), F.chat.type == "private")
 router.message.register(_panel_handler, Command("panel"), F.chat.type == "private")
-router.message.register(_org_handler, Command("org"), F.chat.type == "private")
+router.message.register(_org_handler, Command("org", "myorgs"), F.chat.type == "private")
+router.message.register(handle_chats, Command("chats"), F.chat.type == "private")
 router.message.register(_status_handler, Command("status"), F.chat.type == "private")
 router.message.register(_neworg_handler, Command("neworg"), F.chat.type == "private")
 router.message.register(_fallback_handler, F.text, F.chat.type == "private")

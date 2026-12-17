@@ -284,7 +284,13 @@ async def analyze_text(
             and base_verdict.action is VerdictAction.ALLOW
             and tfidf_probability < float(settings.tfidf_deflect_threshold)
         )
-        if deflect:
+        if not routed_config.enabled or not routed_config.api_key or org_id is None:
+            llm_status = "disabled"
+            llm_skipped = True
+            tokens_saved = _estimate_skipped_saved(text)
+            judge_trace.update({"status": "disabled"})
+            await _record_usage(session, org_id, llm_skipped_calls=1, tokens_saved=tokens_saved)
+        elif deflect:
             llm_status = "deflected"
             llm_deflected = True
             llm_skipped = True

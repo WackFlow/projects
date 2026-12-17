@@ -2198,6 +2198,17 @@
   font-size: 11px;
 }
 
+.console-tg .badge,
+#connect-panel,
+.console-main .panel-header p {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#connect-panel .modal-head {
+  flex-wrap: wrap;
+}
+
 .console-tg {
   display: grid;
   gap: 6px;

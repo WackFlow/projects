@@ -253,7 +253,8 @@ async function createMocks(page, initial) {
           : null,
         role: org ? state.role : "viewer",
         brand: "EasyContur",
-        chats_count: 0,
+        chats_count: state.chats?.length ?? 0,
+        recent_chats: state.chats?.slice(-5).reverse() ?? [],
         public_url: "http://127.0.0.1",
       };
     };
@@ -306,12 +307,16 @@ async function createMocks(page, initial) {
         return fail(404, "Организация не найдена");
       }
       state.activeOrgId = orgId;
+      if (state.failSelectionResponse) return fail(503, "Не удалось подтвердить организацию");
       return fulfillJson(route, 200, organizationsPayload());
     }
     if (pathname === "/api/panel/auth/sessions" && method === "GET") {
       return fulfillJson(route, 200, { items: [] });
     }
     const auth = pathname.replace(/^\/api\/panel\/auth\//, "");
+    if (method === "POST" && auth === "magic" && state.magicUsed) {
+      return fail(401, "Ссылка недействительна или истекла");
+    }
     if (method === "POST" && ["register", "login", "magic"].includes(auth)) {
       return fulfillJson(route, 200, { token: "mock-session" });
     }
@@ -365,6 +370,7 @@ async function createMocks(page, initial) {
         used: body.code === "TEST42",
         expired: false,
         chats_count: 2,
+        ...state.linkStatus,
       });
     }
     if (pathname === "/api/panel/integrations" && ["GET", "PUT"].includes(method)) {
@@ -552,7 +558,9 @@ async function flowSwitchBackToApprovedOrg(browser, baseUrl) {
     await page.getByRole("heading", { name: "Заявка на одобрении" }).waitFor();
     assert.equal(state.operationalCalls.length, 0, "pending onboarding must not call work APIs");
 
-    const switchButton = page.getByRole("button", { name: "Перейти в «Одобренная организация»" });
+    const switchButton = page.getByRole("button", {
+      name: "Перейти в «Одобренная организация #21»",
+    });
     await switchButton.waitFor();
     await switchButton.click();
     await page.waitForURL("**/app/overview");
@@ -634,7 +642,7 @@ async function flowApprovedUserCreatesNewOrg(browser, baseUrl) {
 
     await page.getByRole("heading", { name: "Заявка на одобрении" }).waitFor();
     await page.getByText("Новое сообщество").first().waitFor();
-    await page.getByRole("button", { name: "Перейти в «Одобренная организация»" }).waitFor();
+    await page.getByRole("button", { name: "Перейти в «Одобренная организация #30»" }).waitFor();
     assert.equal(state.createdOrgs.length, 1);
     assert.deepEqual(state.createdOrgs[0], {
       id: 31,
@@ -682,6 +690,14 @@ async function flowChatSettings(browser, baseUrl) {
     state.orgs.push(orgItem(45, "Из Telegram", "approved"));
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await page.locator('#console-org-select option[value="45"]').waitFor({ state: "attached" });
+    assert.equal(
+      await page.locator("#console-org-select option:checked").textContent(),
+      "Основная #40",
+    );
+    const identity = await page.locator(".console-tg").textContent();
+    assert.match(identity, /ID •••001/);
+    assert.doesNotMatch(identity, /555001|bound_user/);
+    await page.setViewportSize({ width: 375, height: 812 });
     await tab(/VK/).click();
     assert.equal(await page.locator("#tg-link-title").count(), 0);
     await page.locator("#vk-group-id").fill("41");
@@ -700,9 +716,27 @@ async function flowChatSettings(browser, baseUrl) {
     await button("Далее: получить код").click();
     await button("Сгенерировать код").click();
     await page.getByText("/link@Example_bot TEST42", { exact: true }).waitFor();
+    assert(await page.locator("#connect-panel").evaluate((el) => el.scrollWidth <= el.clientWidth));
+    state.linkStatus = { used: false };
+    await button("Далее: проверить статус").click();
+    const status = page.locator('#connect-panel [role="status"]');
+    await button("Проверить статус").click();
+    await status.filter({ hasText: /Код ещё не использован/ }).waitFor();
+    assert.doesNotMatch(await status.textContent(), /409|другой организации/);
+    state.linkStatus.conflict = true;
+    await button("Проверить статус").click();
+    await status.filter({ hasText: /другой организации.*409.*личные сообщения/ }).waitFor();
+    state.linkStatus = { used: false, expired: true, conflict: false };
+    await button("Проверить статус").click();
+    await status.filter({ hasText: /истёк/ }).waitFor();
+    assert.equal(await button("Назад к коду").count(), 0);
+    await button("Сгенерировать новый код").click();
+    state.linkStatus = { used: true, conflict: false };
     await button("Далее: проверить статус").click();
     await button("Проверить статус").click();
+    await status.filter({ hasText: /Чат подключён/ }).waitFor();
     await button("Готово").click();
+    await page.setViewportSize({ width: 1280, height: 900 });
     const selectChat = () => page.getByRole("button", { name: /Группа 42/ }).click();
     await selectChat();
     await page.locator(".chat-grid").getByRole("link", { name: "Правила и санкции" }).click();
@@ -717,6 +751,11 @@ async function flowChatSettings(browser, baseUrl) {
     await page.getByLabel(/Порог проверки/).fill("35");
     await page.locator("#rules-mode").selectOption("auto");
     await page.locator("#rules-stop-words").fill("спам, реклама\nставки");
+    const synced = page.waitForResponse((response) =>
+      response.url().endsWith("/api/panel/organizations"),
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await synced;
     await page.getByLabel(/Теневой режим чата/).check();
     await page.getByRole("combobox", { name: "Санкция" }).first().selectOption("delete");
     await page.getByLabel("Минуты мута").fill("45");
@@ -732,10 +771,27 @@ async function flowChatSettings(browser, baseUrl) {
       { strike: 2, action: "mute", minutes: 45 },
       { strike: 3, action: "ban" },
     ]);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector("#rules-mode")?.value === "auto");
+    assert.equal(await page.locator("#rules-chat-select").inputValue(), "42");
+    assert.equal(await page.locator("#rules-stop-words").inputValue(), "спам, реклама, ставки");
+    assert.equal(await page.getByLabel("Минуты мута").inputValue(), "45");
+    assert(await page.getByLabel(/Теневой режим чата/).isChecked());
     await page.goto(`${baseUrl}/app/chats`);
+    await page.locator(".chat-grid").waitFor();
     assert.equal(await button("Отвязать чат").count(), 0);
     await selectChat();
     state.denyUnlink = true;
+    await button("Отвязать чат").click();
+    await page
+      .getByRole("dialog")
+      .getByText(/Настройки чата.*история/)
+      .waitFor();
+    await button("Отмена").click();
+    assert.equal(
+      state.calls.some((c) => c.path.endsWith("/unlink")),
+      false,
+    );
     await button("Отвязать чат").click();
     await button("Подтвердить отвязку").click();
     await page.getByText("Только владелец может отвязать чат").waitFor();
@@ -743,6 +799,13 @@ async function flowChatSettings(browser, baseUrl) {
     await button("Подтвердить отвязку").click();
     await page.getByText(/Чат отвязан/).waitFor();
     assert.equal(state.chats.length, 1);
+    state.failSelectionResponse = true;
+    state.chats = [];
+    await page.locator("#console-org-select").selectOption("45");
+    await button("Повторить").click();
+    await page.getByText("Организация: Из Telegram #45", { exact: true }).waitFor();
+    assert.equal(await page.locator("#console-org-select").inputValue(), "45");
+    assert.equal(await page.locator(".chat-grid").count(), 0);
     assert.deepEqual(pageErrors, []);
     console.log(
       "PASS flow 5: organization sync, Telegram/VK/Max, selected chat rules, sanctions and unlink",
@@ -911,6 +974,50 @@ async function flowTelegram(browser, baseUrl, mode) {
   }
 }
 
+async function flowMagicProfile(browser, baseUrl) {
+  const { context, page, state, pageErrors } = await openPage(browser, baseUrl, {
+    orgs: [orgItem(52, "Владелец", "approved", true)],
+    activeOrgId: 52,
+    chats: [],
+  });
+  page.setDefaultTimeout(5000);
+  try {
+    const url = `${baseUrl}/login?token=mock-once`;
+    await page.goto(url);
+    await page.waitForURL("**/app/settings");
+    await page.getByRole("heading", { name: "Аккаунт", exact: true }).waitFor();
+    await page.locator(".profile-card dd").getByText(state.user.email).waitFor();
+    assert.equal(state.calls.filter((c) => c.path === "/api/panel/auth/magic").length, 1);
+    const group = page.locator(".profile-card").getByText("Группа владельца · telegram");
+    const chat = { id: 64, platform: "telegram", title: "Группа владельца" };
+    state.chats = [chat];
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await group.waitFor();
+    state.chats = [];
+    await page.getByRole("link", { name: "Открыть все чаты" }).click();
+    await page.getByRole("heading", { name: "Чаты и правила" }).waitFor();
+    const refreshed = page.waitForResponse((response) => response.url().endsWith("/api/panel/me"));
+    await page.getByRole("link", { name: "Настройки аккаунта" }).click();
+    await refreshed;
+    await page.getByRole("heading", { name: "Аккаунт", exact: true }).waitFor();
+    await group.waitFor({ state: "detached" });
+    state.magicUsed = true;
+    state.calls.length = 0;
+    await page.goto(url);
+    await page.getByText("Ссылка недействительна или истекла").waitFor();
+    assert.equal(
+      state.calls.some((c) => c.path === "/api/panel/me"),
+      false,
+    );
+    assert.deepEqual(pageErrors, []);
+    console.log(
+      "PASS Telegram magic link opens profile and rejects reuse without session fallback",
+    );
+  } finally {
+    await context.close();
+  }
+}
+
 async function flowDirectRoutes(browser, baseUrl) {
   const { context, page, state, pageErrors } = await openPage(browser, baseUrl, {
     isSuperadmin: true,
@@ -950,13 +1057,14 @@ async function main() {
     await flowRecovery(browser, url);
     await flowTelegram(browser, url, "login");
     await flowTelegram(browser, url, "link");
+    await flowMagicProfile(browser, url);
     await flowDirectRoutes(browser, url);
     await flowPendingUserTelegramBinding(browser, url);
     await flowSwitchBackToApprovedOrg(browser, url);
     await flowSuperadminWithoutApprovedOrgs(browser, url);
     await flowApprovedUserCreatesNewOrg(browser, url);
     await flowChatSettings(browser, url);
-    console.log("PASS onboarding browser smoke (10 flows)");
+    console.log("PASS onboarding browser smoke (11 flows)");
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));

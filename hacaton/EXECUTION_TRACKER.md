@@ -2,6 +2,14 @@
 
 ## CURRENT_STATE
 
+### Owner profile and Telegram group migration
+
+Local `verify.ps1` passed 8/8: engine 651 passed, 1 skipped; bots 239 passed; acceptance reruns 34 and 26; basedpyright 0 errors. Holdout FP 0/100, recall 94.33%. The PostgreSQL tests cover owner registration via the Configurator, linking, magic login, agreement between bot and panel, organization switching, and migration into a supergroup. Playwright covered profile refresh on focus and navigation with API doubles and desktop/mobile flows with the local stack. No new database revisions or environment variables. Live Telegram and VPS checks are separate.
+
+### Telegram login identity (local)
+
+Configurator: 63 tests passed. Engine Telegram authentication: 9 tests passed on disposable PostgreSQL, including cookie replacement, organization isolation, single use and denial of legacy bot sessions. Chromium onboarding smoke: 11 flows passed with API doubles. No live Telegram or production data used.
+
 ### Wave 3: local verification
 
 Source migration chain: `0019_byok` → `0020_advanced` → `0021_antivirus` → `0022_protection` → `0023_trust`. [Panel and adapter contracts](docs/API_GUIDE.md#панель-wave-3).

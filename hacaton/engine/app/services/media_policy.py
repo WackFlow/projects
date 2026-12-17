@@ -96,6 +96,8 @@ async def media_plan(
         return None
     if "document" in kinds and "animation" not in kinds:
         return "hash"
+    if org.llm_enabled is False or not org.byok_key_enc:
+        return None
     if message.sticker_pack and policy.get("stickers_enabled"):
         cached = await cache.get(pack_key(message.sticker_pack))
         if cached is not None:
@@ -109,7 +111,6 @@ async def media_plan(
         return None
     if (
         not policy.get(f"{kind}_enabled")
-        or not org.byok_key_enc
         or not (org.byok_stt_model if kind == "stt" else org.byok_vision_model)
         or deletion_rule(message, policy)
     ):

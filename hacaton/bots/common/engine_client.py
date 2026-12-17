@@ -155,6 +155,14 @@ class EngineClient:
             payload,
         )
 
+    async def migrate_chat(
+        self, *, external_chat_id: str, migrate_to_chat_id: str
+    ) -> dict[str, Any]:
+        return await self._post(
+            "/internal/migrate-chat",
+            {"external_chat_id": external_chat_id, "migrate_to_chat_id": migrate_to_chat_id},
+        )
+
     async def unlink_chat(self, *, external_chat_id: str, actor_telegram_id: int) -> dict[str, Any]:
         return await self._post(
             "/internal/unlink-chat",

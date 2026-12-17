@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.core.security import decrypt_secret, encrypt_secret
 from app.models.entities import Organization, PlatformSetting
-from app.services.byok import BASE_URLS, saved_key
+from app.services.byok import connection, saved_key
 
 
 @dataclass(slots=True)
@@ -159,14 +159,11 @@ async def get_llm_config(
     daily_usd_limit_micros = int(platform_cfg.get("daily_usd_limit_micros", 0) or 0)
 
     if org_id is not None:
+        # Platform limits and the master switch apply, platform credentials never do.
+        api_key = strong_api_key = strong_provider = strong_model = strong_base_url = ""
         org = await session.get(Organization, org_id)
         if org is not None:
             provider = org.llm_provider or provider
-            # Never forward managed credentials to an organization-specified destination.
-            if org.llm_base_url and org.llm_base_url != base_url:
-                api_key = ""
-                if not strong_base_url:
-                    strong_api_key = ""
             base_url = org.llm_base_url or base_url
             model = org.llm_model or model
             org_key = decrypt_secret(org.llm_api_key_enc or "")
@@ -178,8 +175,6 @@ async def get_llm_config(
             if org.llm_strong_provider:
                 strong_provider = org.llm_strong_provider
             if org.llm_strong_base_url:
-                if org.llm_strong_base_url != (strong_base_url or base_url):
-                    strong_api_key = ""
                 strong_base_url = org.llm_strong_base_url
             if org.llm_strong_model:
                 strong_model = org.llm_strong_model
@@ -200,16 +195,12 @@ async def get_llm_config(
                 max_tokens = int(org.llm_max_tokens)
             if org.llm_timeout_seconds is not None:
                 timeout_seconds = float(org.llm_timeout_seconds)
-            if not org.llm_enabled:
-                enabled = False
-            if org.is_demo:
-                enabled = False
+            enabled = enabled and org.llm_enabled and not org.is_demo and org.status == "approved"
             if org.byok_key_enc is not None or org.byok_provider is not None:
                 # Replace the entire route atomically, including the ambiguous/strong tier.
                 # A broken credential must not silently bill another provider or tenant.
-                enabled = enabled and org.status == "approved" and provider.lower() != "disabled"
-                provider = org.byok_provider or ""
-                base_url = BASE_URLS.get(provider, "")
+                enabled = enabled and provider.lower() != "disabled"
+                provider, base_url = connection(org)
                 model = org.byok_text_model or ""
                 api_key = saved_key(org.byok_key_enc)
                 strong_provider = strong_base_url = strong_model = strong_api_key = ""
@@ -217,7 +208,7 @@ async def get_llm_config(
                 stt_model = org.byok_stt_model
                 byok_org_id = org.id
                 is_byok = True
-                enabled = enabled and bool(base_url and model and api_key)
+        enabled = enabled and bool(base_url and model and api_key)
     if provider.strip().lower() == "disabled":
         enabled = False
     return LLMConfig(

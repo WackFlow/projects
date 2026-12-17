@@ -505,6 +505,11 @@ async function flowOnboarding(browser, webUrl, engineBase, mailbox) {
     await page.waitForURL("**/app/settings");
     await page.getByRole("heading", { name: "Настройки", exact: true }).waitFor();
     await page.getByText(/ещё не одобрена/).first().waitFor();
+    const orgId = await page.locator("#console-org-select").inputValue();
+    assert.match(orgId, /^\d+$/);
+    await page.locator("main").getByText(`${orgName} #${orgId}`).first().waitFor();
+    assert.match(await page.locator("main").innerText(), /Telegram подтверждён · ID •••002/);
+    assert.doesNotMatch(await page.locator("main").innerText(), /910000002/);
 
     // Рабочие разделы для pending-организации остаются закрыты онбордингом.
     await page.goto(`${webUrl}/app/chats`, { waitUntil: "domcontentloaded" });
@@ -716,6 +721,9 @@ async function exerciseRules(page, webUrl) {
   await text.fill("QA saved rules");
   await button("Сохранить настройки").click();
   await page.getByText(/Настройки сохранены · policy_version/).waitFor();
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#rules-text")?.value === "QA saved rules");
+  assert.equal(Number(await selector.inputValue()), chat);
   await button("Экспорт JSON").click();
   await page.getByText(/Политика экспортирована/).waitFor();
   const json = page.locator("#policy-json");
@@ -761,6 +769,47 @@ async function exerciseRules(page, webUrl) {
   assert.ok(appeal.id && appeal.sla_due_at);
   await page.reload();
   await incidents.filter({ hasText: `#${id} ·` }).getByText("status: appealed").waitFor();
+}
+
+async function exerciseByok(page, webUrl) {
+  // Only discovery is synthetic. The local panel handles persistence, masking and CSRF.
+  const sample = require("node:crypto").randomUUID();
+  const base = "https://example.invalid/v1";
+  const catalogCalls = [];
+  await page.route("**/api/panel/byok/models", (route) => {
+    const request = route.request();
+    const { api_key, ...fields } = request.postDataJSON();
+    catalogCalls.push({ method: request.method(), fields, hasKey: api_key !== undefined });
+    return route.fulfill({ json: { models: ["qa-text", "qa-vision", "qa-speech"] } });
+  });
+  await page.goto(`${webUrl}/app/llm`);
+  await page.getByText("Ключ не подключён", { exact: true }).waitFor();
+  await page.locator("#byok-base-url").fill(base);
+  const key = page.locator("#byok-key");
+  await key.fill(sample);
+  const text = page.locator("#byok-text_model:enabled");
+  await text.selectOption("qa-text");
+  assert.deepEqual(catalogCalls, [{ method: "POST", fields: { protocol: "openai", base_url: base }, hasKey: true }]);
+  await page.locator("#byok-vision_model").selectOption("qa-vision");
+  await page.locator("#byok-stt_model").selectOption("qa-speech");
+  const saved = page.waitForResponse((r) => r.url().endsWith("/api/panel/byok") && r.request().method() === "PUT");
+  await page.getByRole("button", { name: "Сохранить и включить ИИ" }).click();
+  const result = await saved;
+  assert.ok(result.ok());
+  assert.ok(!(await result.text()).includes(sample));
+  await page.getByText("Настройки BYOK сохранены.").waitFor();
+  await page.reload();
+  assert.equal(await text.inputValue(), "qa-text");
+  assert.equal(await page.locator("#byok-vision_model").inputValue(), "qa-vision");
+  assert.equal(await page.locator("#byok-stt_model").inputValue(), "qa-speech");
+  assert.ok(!(await key.inputValue()));
+  assert.equal(catalogCalls.at(-1).hasKey, false);
+  await fits(page);
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Удалить ключ BYOK" }).click();
+  await page.getByText("Ключ BYOK удалён.").waitFor();
+  await page.reload();
+  await page.getByText("Ключ не подключён", { exact: true }).waitFor();
 }
 
 async function flowConsole(browser, webUrl) {
@@ -829,6 +878,7 @@ async function flowConsole(browser, webUrl) {
     await page.getByRole("button", { name: "Создать ключ", exact: true }).click();
     await page.getByText(/Ключ «E2E Playwright key» создан/).waitFor({ timeout: 15000 });
     await exerciseRules(page, webUrl);
+    await exerciseByok(page, webUrl);
 
     assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(serverErrors, [], `5xx responses: ${serverErrors.join("; ")}`);

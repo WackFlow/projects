@@ -41,6 +41,7 @@ from app.services.auth_service import (
     create_organization,
     decide_organization,
     ensure_telegram_user,
+    is_platform_bot,
     is_superadmin_telegram,
     issue_token,
     list_pending_notifications,
@@ -171,11 +172,9 @@ async def config_me(
 async def config_magic_link(
     payload: TgUserRequest, session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
-    user = (
-        await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
-    ).scalar_one_or_none()
-    if user is None:
-        raise HTTPException(status_code=404, detail="Пользователь не зарегистрирован")
+    if payload.telegram_id <= 0 or is_platform_bot(payload.telegram_id):
+        raise HTTPException(403, "Недопустимый аккаунт Telegram")
+    user = await _find_tg_user(session, payload.telegram_id)
     org, _ = await user_primary_org(session, user)
     token = await issue_token(
         session,

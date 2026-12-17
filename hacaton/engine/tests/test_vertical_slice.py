@@ -1172,7 +1172,7 @@ async def test_stage3_llm_settings_persist_encrypt_mask_and_reset(client: AsyncC
     assert reset_effective["model"] == settings.llm_model
     assert reset_effective["max_tokens"] == settings.llm_max_tokens
     assert reset_effective["timeout_seconds"] == settings.llm_timeout_seconds
-    assert reset_effective["enabled"] is (settings.llm_provider != "disabled")
+    assert reset_effective["enabled"] is False
     assert reset_effective["daily_limit"] == settings.daily_llm_limit_per_org
     assert reset_effective["daily_token_limit"] == 0
     assert reset_effective["api_key_configured"] is False
@@ -1190,7 +1190,7 @@ async def test_stage3_llm_settings_persist_encrypt_mask_and_reset(client: AsyncC
         assert org.llm_daily_token_limit == 0
         assert org.llm_max_tokens is None
         assert org.llm_timeout_seconds is None
-        assert org.llm_enabled is True
+        assert org.llm_enabled is False
 
 
 async def test_stage3_llm_daily_limit_quota_and_cache(

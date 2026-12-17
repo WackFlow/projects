@@ -203,6 +203,14 @@ async def test_llm_budget_platform_byok_dedup_ledger_and_hard_stop(
     )
     assert patch.status_code == 200, patch.text
     await _put_llm(client, token, api_key="", daily_limit=100, daily_usd_limit_micros=0)
+    disabled = await client.post(
+        "/api/panel/playground/check",
+        headers=_auth(token),
+        json={"text": "Привет, как дела?", "chat_id": chat_id, "dedup_id": "dedup-1"},
+    )
+    assert disabled.status_code == 200 and not disabled.json()["llm_called"]
+    assert disabled.json()["trace"]["L2"]["status"] == "disabled" and not state.calls
+    await _put_llm(client, token, daily_limit=100)
 
     first = await client.post(
         "/api/panel/playground/check",
@@ -228,8 +236,8 @@ async def test_llm_budget_platform_byok_dedup_ledger_and_hard_stop(
         org_spend = await get_spend(session, scope_type="org", scope_id=org_id)
         global_spend = await get_spend(session, scope_type="global", scope_id=0)
         assert org_spend is not None and global_spend is not None
-        assert org_spend.platform_cost_micros == 2000
-        assert org_spend.byok_cost_micros == 0
+        assert org_spend.platform_cost_micros == 0
+        assert org_spend.byok_cost_micros == 2000
         assert org_spend.requests == 1
         assert org_spend.day == today
         assert org_spend.total_cost_micros == global_spend.total_cost_micros == 2000
@@ -257,11 +265,11 @@ async def test_llm_budget_platform_byok_dedup_ledger_and_hard_stop(
     spend_resp = await client.get("/api/panel/llm/spend", headers=_auth(token))
     assert spend_resp.status_code == 200, spend_resp.text
     spend_data = spend_resp.json()
-    assert spend_data["org"]["platform_cost_micros"] == 2000
-    assert spend_data["org"]["byok_cost_micros"] == 2000
+    assert spend_data["org"]["platform_cost_micros"] == 0
+    assert spend_data["org"]["byok_cost_micros"] == 4000
     assert spend_data["org"]["total_cost_micros"] == 4000
-    assert spend_data["global"]["platform_cost_micros"] == 2000
-    assert spend_data["global"]["byok_cost_micros"] == 2000
+    assert spend_data["global"]["platform_cost_micros"] == 0
+    assert spend_data["global"]["byok_cost_micros"] == 4000
 
     # UTC daily reset: old day row must not affect today's tracking/hard stop.
     async with get_session_factory()() as session:

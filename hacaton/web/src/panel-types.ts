@@ -28,6 +28,7 @@ export interface MeData {
   role: string;
   brand: string;
   chats_count: number;
+  recent_chats?: { id: number; platform: string; title: string | null }[];
   public_url: string;
 }
 
@@ -169,6 +170,7 @@ export interface TelegramLinkCodeResponse {
 export interface TelegramLinkStatusResponse {
   used: boolean;
   expired: boolean;
+  conflict?: boolean;
   chats_count: number;
 }
 

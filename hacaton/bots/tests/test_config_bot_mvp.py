@@ -38,7 +38,7 @@ class FakeMessage:
         chat_type: str = "private",
     ) -> None:
         self.text = text
-        self.chat = SimpleNamespace(type=chat_type)
+        self.chat = SimpleNamespace(type=chat_type, id=user_id)
         self.from_user = SimpleNamespace(
             id=user_id,
             username=username,
@@ -483,7 +483,9 @@ async def test_start_registers_user_shows_org_and_menu() -> None:
     ]
     text = message.last_answer_text
     assert "EasyContur" in text
-    assert "ООО Ромашка" in text
+    assert "ООО Ромашка #1" in text
+    assert "Telegram ID: ***" in text and "1001" not in text
+    assert "/myorgs" in text and "/chats" in text
     assert "Суперадмин платформы" not in text
     markup = message.answers[-1]["reply_markup"]
     datas = _callback_datas(markup)
@@ -663,10 +665,12 @@ async def test_code_command_and_callback_one_time_reissue() -> None:
     assert first_code is not None
 
     callback_message = FakeMessage()
+    callback_message.from_user = SimpleNamespace(id=222222222, is_bot=True, username="config_bot")
     callback = FakeCallback("cfg:code", message=callback_message)
     await config_main.handle_callback(callback, client, _settings())  # type: ignore[arg-type]
     assert callback.answers
     assert len(client.code_calls) == 2
+    assert client.code_calls[1] == client.code_calls[0]
     second_match = re.search(r"\b(\d{6})\b", callback_message.last_answer_text)
     assert second_match is not None
     second_code = second_match.group(1)
@@ -698,6 +702,7 @@ async def test_link_command_and_callback_with_deep_link_and_hint() -> None:
     assert client.link_calls == [{"telegram_id": 1001}]
     text = message.last_answer_text
     assert "/link LINK123" in text
+    assert "/chats" in text and "в этой группе" in text
     assert "https://t.me/EasyConturMod_bot?start=chat_LINK123" in text
     assert "@EasyConturMod_bot" in text
     assert "администратором в супергруппу" in text
@@ -768,10 +773,13 @@ async def test_panel_command_and_callback_magic_link() -> None:
     assert buttons[0].url == "https://panel.easycontur.ru/magic/one-time-token"
 
     callback_message = FakeMessage()
+    callback_message.from_user = SimpleNamespace(id=222222222, is_bot=True)
     callback = FakeCallback("cfg:panel", message=callback_message)
     await config_main.handle_callback(callback, client, _settings())  # type: ignore[arg-type]
     assert callback.answers
     assert len(client.panel_calls) == 2
+    assert client.panel_calls[1] == {"telegram_id": 1001}
+    assert callback_message.answers[-1]["disable_web_page_preview"] is True
     assert "https://panel.easycontur.ru/magic/one-time-token" in callback_message.last_answer_text
 
     client.errors["config_magic_link"] = EngineError("Доступ запрещён", 403)
@@ -815,7 +823,7 @@ async def test_org_select_callback_updates_message_and_handles_error() -> None:
     assert callback.answers
     assert client.select_org_calls == [{"telegram_id": 1001, "org_id": 2}]
     assert len(client.org_calls) == 1
-    assert "ИП Лютик — активная" in callback_message.last_edit_text
+    assert "ИП Лютик #2 — активная" in callback_message.last_edit_text
     assert callback_message.edits[-1]["reply_markup"] is not None
 
     client.errors["config_select_organization"] = EngineError(
@@ -902,7 +910,7 @@ async def test_setup_commands_registers_required_commands() -> None:
     bot = FakeBot()
     await config_main.setup_commands(bot)  # type: ignore[arg-type]
     names = [command.command for command in bot.commands]
-    assert names == ["neworg", "start", "code", "link", "panel", "org", "status"]
+    assert names == ["neworg", "start", "code", "link", "panel", "org", "myorgs", "chats", "status"]
     assert names.index("neworg") < names.index("start")
     assert all(command.description for command in bot.commands)
 
@@ -1084,8 +1092,8 @@ async def test_org_listing_shows_statuses_for_all_organizations() -> None:
     await config_main.handle_org(message, client, _settings())  # type: ignore[arg-type]
 
     text = message.last_answer_text
-    assert "ООО Ромашка — активная (подтверждена)" in text
-    assert "ИП Лютик (ожидает одобрения суперадмина)" in text
+    assert "ООО Ромашка #1 — активная (подтверждена)" in text
+    assert "ИП Лютик #2 (ожидает одобрения суперадмина)" in text
     markup = message.answers[-1]["reply_markup"]
     datas = _callback_datas(markup)
     assert "org:select:1" in datas
@@ -1094,6 +1102,84 @@ async def test_org_listing_shows_statuses_for_all_organizations() -> None:
         button for button in _buttons(markup) if button.callback_data == "org:select:2"
     )
     assert "ожидает одобрения" in pending_button.text
+    assert "#2" in pending_button.text
+
+
+@pytest.mark.asyncio
+async def test_stale_selection_never_uses_first_or_flagged_membership() -> None:
+    client = FakeEngineClient()
+    client.active_org_id = None
+    client.start_response = _start_response(org=None, active_org_id=None)
+    for handler in (config_main.handle_start, config_main.handle_status, config_main.handle_org):
+        message = FakeMessage(user_id=987654321, username=None)
+        await handler(message, client, _settings())  # type: ignore[arg-type]
+        text = message.last_answer_text
+        assert "не выбрана" in text and "Выберите организацию" in text
+        assert "активная" not in text and "Роль:" not in text
+        assert "***4321" in text and "987654321" not in text
+        assert "cfg:connect" not in _callback_datas(message.answers[-1]["reply_markup"])
+    assert "org:select:1" in _callback_datas(message.answers[-1]["reply_markup"])
+    assert not client.select_org_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["cfg:panel", "cfg:code"])
+async def test_login_buttons_reject_wrong_recipient_or_bot(action: str) -> None:
+    client = FakeEngineClient()
+    message = FakeMessage(user_id=1001)
+    message.from_user = SimpleNamespace(id=222222222, is_bot=True)
+    for actor_id, is_bot in [(1002, False), (1001, True)]:
+        callback = FakeCallback(action, message=message, user_id=actor_id)
+        callback.from_user.is_bot = is_bot
+        await config_main.handle_callback(callback, client, _settings())  # type: ignore[arg-type]
+    assert not client.panel_calls and not client.code_calls and not message.answers
+
+
+@pytest.mark.asyncio
+async def test_status_and_link_buttons_use_callback_sender_not_bot() -> None:
+    client = FakeEngineClient()
+    message = FakeMessage(user_id=222222222)
+    for action in ("cfg:connect", "cfg:status"):
+        callback = FakeCallback(action, message=message, user_id=987654321)
+        await config_main.handle_callback(callback, client, _settings())  # type: ignore[arg-type]
+    assert client.org_calls == client.link_calls == [{"telegram_id": 987654321}]
+    assert "***4321" in message.last_answer_text and "987654321" not in message.last_answer_text
+    assert "ООО Ромашка #1" in message.last_answer_text
+
+
+@pytest.mark.asyncio
+async def test_chats_private_sender_scoped_listing_and_denials() -> None:
+    calls = []
+    org = {"name": "Тест", "id": 8, "status": "approved"}
+    chat = {"title": "Новости", "platform": "telegram", "mode": "shadow", "stop_words": ["hidden"]}
+    responses = [
+        httpx.Response(200, json={"org": org, "chats": [chat]}),
+        httpx.Response(200, json={"org": org, "chats": []}),
+        httpx.Response(404, json={"detail": "Нет организации"}),
+        httpx.Response(403, json={"detail": "hidden"}),
+    ]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST" and request.url.path == "/internal/config/chats"
+        calls.append(json.loads(request.content))
+        return responses.pop(0)
+
+    client = EngineClient("http://engine.test", "test", transport=httpx.MockTransport(respond))
+    try:
+        group = FakeMessage("/chats", chat_type="supergroup")
+        await config_main.handle_chats(group, client, _settings())
+        assert not calls and not group.answers
+        message = FakeMessage("/chats", user_id=987654321)
+        for expected in ("Новости (telegram) — shadow", "чатов пока нет", "/myorgs", "/status"):
+            await config_main.handle_chats(message, client, _settings())
+            assert expected in message.last_answer_text
+            assert "987654321" not in message.last_answer_text
+            assert "hidden" not in message.last_answer_text
+        assert "Тест #8" in message.answers[0]["text"]
+        assert "/link" in message.answers[1]["text"]
+        assert calls == [{"telegram_id": 987654321}] * 4
+    finally:
+        await client.close()
 
 
 @pytest.mark.asyncio

@@ -6,6 +6,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -197,14 +198,20 @@ async def test_llm_timeout_is_contained_and_falls_back_to_manual_review(
         return JudgeAttempt(status="timeout", called=True, error="timeout")
 
     monkeypatch.setattr(analysis_service, "judge_message_detailed", timeout_judge)
+    monkeypatch.setattr(analysis_service, "get_llm_config", AsyncMock(return_value=config))
     factory = get_session_factory()
     async with factory() as session:
+        org = Organization(
+            name="Chaos timeout", slug="chaos-timeout", status="approved", llm_enabled=True
+        )
+        session.add(org)
+        await session.flush()
         outcome = await analysis_service.analyze_text(
             session,
             text="Привет, проверка таймаута LLM",
             rules_text="правило",
             use_llm=True,
-            org_id=None,
+            org_id=org.id,
         )
     assert outcome.llm_status == "timeout"
     assert outcome.llm_failed is True

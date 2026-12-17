@@ -23,6 +23,7 @@ async def media_chat(client: AsyncClient) -> int:
             name="Media",
             slug="media",
             status="approved",
+            llm_enabled=True,
             byok_key_enc="sentinel",
             byok_vision_model="test-vision",
             byok_stt_model="test-stt",

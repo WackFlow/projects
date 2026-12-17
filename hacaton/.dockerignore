@@ -26,7 +26,8 @@
 **/tests
 **/test_*.py
 engine/corpus
-engine/scripts
+engine/scripts/*
+!engine/scripts/run_migrations.py
 **/node_modules
 **/dist
 **/.vite

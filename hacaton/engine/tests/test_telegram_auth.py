@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.core.security import hash_token
 from app.db import get_session_factory
 from app.models.entities import AuthToken, Chat, Organization
-from tests.conftest import INTERNAL_HEADERS, complete_onboarding
+from tests.conftest import INTERNAL_HEADERS, approve_test_org, complete_onboarding
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -62,6 +62,83 @@ async def _expire_token(raw_token: str, kind: str) -> None:
         ).scalar_one()
         row.expires_at = datetime.now(UTC) - timedelta(seconds=10)
         await session.commit()
+
+
+async def test_panel_link_switches_to_sender_only_once(client: AsyncClient) -> None:
+    client.base_url = "https://test"
+    for tg_id in (910501, 910502):
+        tg = {"telegram_id": tg_id}
+        start = await _internal(client, "/internal/config/start", tg)
+        org = await _internal(
+            client, "/internal/config/organizations/create", {**tg, "name": f"Org {tg_id}"}
+        )
+        await approve_test_org(org.json()["org"]["id"])
+        code = await _internal(client, "/internal/config/chat-link-code", tg)
+        group = await _internal(
+            client,
+            "/internal/link-chat",
+            {
+                "code": code.json()["code"],
+                "external_chat_id": f"-100{tg_id}",
+                "title": f"Group {tg_id}",
+                "actor_telegram_id": tg_id,
+            },
+        )
+        assert group.status_code == 200
+        link = await _internal(client, "/internal/config/magic-link", tg)
+        payload = {"token": link.json()["panel_link"].split("token=", 1)[1]}
+        login = await client.post("/api/panel/auth/magic", json=payload)
+        assert login.status_code == 200
+        assert login.json()["user"]["id"] == start.json()["user_id"]
+        me = await client.get("/api/panel/me")
+        assert me.status_code == 200
+        assert me.json()["user"]["telegram_id"] == tg_id
+        assert me.json()["chats_count"] == 1
+        assert me.json()["recent_chats"] == [
+            {"id": group.json()["chat_id"], "title": f"Group {tg_id}", "platform": "telegram"}
+        ]
+        chats = await client.get("/api/panel/chats")
+        assert [chat["id"] for chat in chats.json()["items"]] == [group.json()["chat_id"]]
+        orgs = await client.get("/api/panel/organizations")
+        assert [o["id"] for o in orgs.json()["organizations"]] == [org.json()["org"]["id"]]
+        replay = await client.post("/api/panel/auth/magic", json=payload)
+        assert replay.status_code == 401
+
+
+async def test_config_bot_cannot_use_legacy_session_links_or_codes(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange a historical account before the engine knows the bot's ID.
+    tg = {"telegram_id": 910503}
+    start = await _internal(client, "/internal/config/start", tg)
+    link = await _internal(client, "/internal/config/magic-link", tg)
+    issued = await _internal(client, "/internal/auth/code/issue", tg)
+    login = await client.post(
+        "/api/panel/auth/magic", json={"token": start.json()["panel_link"].split("token=", 1)[1]}
+    )
+    assert login.status_code == 200
+    headers = _auth(login.json()["token"])
+    monkeypatch.setattr(get_settings(), "telegram_config_bot_token", "910503:fixture")
+    assert (await client.get("/api/panel/organizations", headers=headers)).status_code == 401
+    client.cookies.clear()
+    for path in (
+        "/internal/config/start",
+        "/internal/config/magic-link",
+        "/internal/auth/code/issue",
+    ):
+        assert (await _internal(client, path, tg)).status_code == 403
+    old_link = await client.post(
+        "/api/panel/auth/magic", json={"token": link.json()["panel_link"].split("token=", 1)[1]}
+    )
+    assert old_link.status_code == 401
+    code = {"code": issued.json()["code"]}
+    assert (await client.post("/api/panel/auth/telegram/code", json=code)).status_code == 403
+    account, _ = await _register(client)
+    bind = await client.post("/api/panel/auth/telegram/code", headers=_auth(account), json=code)
+    assert bind.status_code == 403
+    monkeypatch.setattr(get_settings(), "telegram_config_bot_token", "")
+    client.cookies.clear()
+    assert (await client.get("/api/panel/me", headers=headers)).status_code == 401
 
 
 @pytest.mark.parametrize("method", ["code", "deeplink"])

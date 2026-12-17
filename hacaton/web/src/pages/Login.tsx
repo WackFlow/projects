@@ -1,5 +1,5 @@
 import type { FormEvent } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ApiError,
@@ -42,6 +42,9 @@ export function Login() {
 
   const [magicError, setMagicError] = useState("");
   const [magicLoading, setMagicLoading] = useState(false);
+  const magicRequest = useRef<{ token: string; result: ReturnType<typeof loginMagic> } | null>(
+    null,
+  );
 
   const deeplink = useTelegramDeeplink({
     purpose: "login",
@@ -63,11 +66,16 @@ export function Login() {
     let cancelled = false;
     setMagicLoading(true);
     setMagicError("");
-    loginMagic(magicToken)
+    // StrictMode can re-run the effect, but the server consumes the link exactly once.
+    if (magicRequest.current?.token !== magicToken) {
+      magicRequest.current = { token: magicToken, result: loginMagic(magicToken) };
+    }
+    magicRequest.current.result
       .then((data) => {
         if (cancelled) return;
+        if (!data.token) throw new Error("Не удалось подтвердить вход по ссылке");
         setToken(data.token);
-        navigate("/app/overview", { replace: true });
+        navigate("/app/settings", { replace: true });
       })
       .catch((err: unknown) => {
         if (cancelled) return;

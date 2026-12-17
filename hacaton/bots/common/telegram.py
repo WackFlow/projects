@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import secrets
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import timedelta
@@ -471,6 +472,22 @@ class TelegramExecutor:
         self._last_call = 0.0
         self._command_windows: OrderedDict[int, tuple[float, int]] = OrderedDict()
         self._senders: OrderedDict[tuple[int, str], tuple[float, int]] = OrderedDict()
+        self._unlink: OrderedDict[int, tuple[int, str, float]] = OrderedDict()
+
+    def request_unlink(self, group: int, owner: int) -> str:
+        code = secrets.token_hex(4)
+        self._unlink[group] = (owner, code, monotonic() + 120)
+        self._unlink.move_to_end(group)
+        if len(self._unlink) > 1024:
+            self._unlink.popitem(last=False)
+        return code
+
+    def confirm_unlink(self, group: int, owner: int, code: str) -> bool:
+        pending = self._unlink.get(group)
+        if not pending or pending[:2] != (owner, code):
+            return False
+        del self._unlink[group]
+        return monotonic() < pending[2]
 
     def allow_command(self, user_id: int) -> bool:
         now = monotonic()
@@ -712,6 +729,7 @@ class TelegramExecutor:
                     chat_id=_tg_id(t),
                     user_id=_tg_id(user_id),
                     permissions=permissions,
+                    use_independent_chat_permissions=True,
                     until_date=until,
                 )
             )

@@ -537,7 +537,8 @@ export function Superadmin() {
                   <span className={ticketStatusClass(ticket.status)}>{ticket.status}</span>
                 </div>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  {ticket.org_name || (ticket.org_id ? `орг #${ticket.org_id}` : "без орг.")} ·{" "}
+                  {ticket.org_name || (ticket.org_id ? "орг" : "без орг.")}
+                  {ticket.org_id ? ` #${ticket.org_id}` : ""} ·{" "}
                   {ticket.username ? `@${ticket.username}` : ticket.platform_user_id} ·{" "}
                   {new Date(ticket.created_at).toLocaleString("ru-RU")}
                 </span>

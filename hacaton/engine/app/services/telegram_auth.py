@@ -17,6 +17,7 @@ from app.models.entities import AuthSession, AuthToken, Membership, Organization
 from app.services.auth_service import (
     create_session,
     ensure_telegram_user,
+    is_platform_bot,
     is_superadmin_telegram,
     profile_payload,
     user_primary_org,
@@ -67,7 +68,11 @@ async def _link_telegram(
     target = await session.get(User, target_id, with_for_update=True, populate_existing=True)
     if target is None:
         raise HTTPException(status_code=401, detail="Сессия недействительна")
-    if telegram_id <= 0 or (not target.email and target.telegram_id is None):
+    if (
+        telegram_id <= 0
+        or is_platform_bot(telegram_id)
+        or (not target.email and target.telegram_id is None)
+    ):
         raise HTTPException(403, "Невозможно привязать Telegram")
     if target.email and target.email_verified_at is None:
         raise HTTPException(403, "Сначала подтвердите email")

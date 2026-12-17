@@ -2,6 +2,7 @@ import type { FormEvent } from "react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, requestOrganization } from "../../api";
+import { maskedTelegram } from "../../format";
 import type { MeData } from "../../panel-types";
 import { useBrandLinks } from "../../useBrand";
 import { BrandMark } from "../BrandMark";
@@ -160,7 +161,7 @@ export function Onboarding({
                 >
                   {switchingId === approvedOrg.id
                     ? "Переключаем..."
-                    : `Перейти в «${approvedOrg.name}»`}
+                    : `Перейти в «${approvedOrg.name} #${approvedOrg.id}»`}
                 </button>
               ))}
             </div>
@@ -184,9 +185,9 @@ export function Onboarding({
         {kind === "pending" && org && (
           <>
             <div className="banner banner-warn">
-              <span className="badge badge-warn">На одобрении</span> Организация «{org.name}»
-              ожидает решения администратора. Рабочие разделы станут доступны автоматически после
-              одобрения.
+              <span className="badge badge-warn">На одобрении</span> Организация «{org.name} #
+              {org.id}» ожидает решения администратора. Рабочие разделы станут доступны
+              автоматически после одобрения.
             </div>
             <p className="muted">
               Мы не отправляем запросы к чатам, инцидентам и настройкам, пока организация не
@@ -217,7 +218,7 @@ export function Onboarding({
           <>
             <div className="banner banner-danger">
               <span className="badge badge-danger">Отклонено</span> Заявка на организацию «
-              {org.name}» отклонена администратором. Рабочие разделы недоступны.
+              {org.name} #{org.id}» отклонена администратором. Рабочие разделы недоступны.
             </div>
             <p className="muted">
               Если это ошибка или обстоятельства изменились, напишите в{" "}
@@ -275,7 +276,8 @@ export function Onboarding({
         {kind === "blocked" && org && (
           <>
             <div className="banner banner-warn">
-              Организация «{org.name}» сейчас недоступна (статус: {org.status || "неизвестен"}).
+              Организация «{org.name} #{org.id}» сейчас недоступна (статус:{" "}
+              {org.status || "неизвестен"}).
             </div>
             <p className="muted">
               Обратитесь в поддержку{" "}
@@ -319,6 +321,7 @@ export function Onboarding({
         >
           <span className="muted">
             Вы вошли как {userName}
+            {telegramVerified && ` · Telegram${maskedTelegram(me.user.telegram_id)}`}
             {me.user.email ? ` (${me.user.email})` : ""}
           </span>
           <div className="inline-actions" style={{ marginTop: 0 }}>

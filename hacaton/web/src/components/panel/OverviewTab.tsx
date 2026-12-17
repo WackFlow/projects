@@ -46,7 +46,7 @@ export function OverviewTab({ me }: OverviewTabProps) {
     void load();
   }, [load]);
 
-  const orgName = me.org?.name ?? "Без организации";
+  const orgName = me.org ? `${me.org.name} #${me.org.id}` : "Без организации";
 
   return (
     <>

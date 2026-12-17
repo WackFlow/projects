@@ -132,7 +132,7 @@ class Organization(Base):
     llm_daily_limit: Mapped[int | None] = mapped_column(Integer)
     llm_max_tokens: Mapped[int | None] = mapped_column(Integer)
     llm_timeout_seconds: Mapped[float | None] = mapped_column(Float)
-    llm_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    llm_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     incident_retention_days: Mapped[int] = mapped_column(
         Integer, default=30, server_default=text("30")

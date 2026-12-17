@@ -234,6 +234,7 @@ class VkAdapter:
                 follow_redirects=False,
             ) as client:
                 response = await client.post(url, data=payload)
+                response.raise_for_status()
                 data = response.json()
         except httpx.TimeoutException:
             logger.info("VK API %s: таймаут", method)
@@ -261,6 +262,11 @@ class VkAdapter:
                 "error_type": "vk_api_error",
                 "error_code": error_code,
             }
+        result = data.get("response")
+        if method == "messages.delete" and isinstance(result, dict):
+            result = result.get(str(params["message_ids"]))
+        if type(result) is not int or result <= 0:
+            return {"ok": False, "detail": "VK не подтвердил действие", "error_type": "unconfirmed"}
         return {"ok": True}
 
     async def reply(

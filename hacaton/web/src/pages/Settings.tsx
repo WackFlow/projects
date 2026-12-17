@@ -15,6 +15,7 @@ import {
 import { AccessTab } from "../components/panel/AccessTab";
 import { IntegrationsPanel } from "../components/panel/IntegrationsPanel";
 import { MembersPanel } from "../components/panel/MembersPanel";
+import { maskedTelegram } from "../format";
 import { formatSeconds, useTelegramDeeplink } from "../hooks/useTelegramDeeplink";
 import { useConsole } from "../layouts/ConsoleLayout";
 import { fullAccess, scopedModerator } from "../panel-access";
@@ -154,7 +155,6 @@ export function Settings() {
     }
   }
 
-  const telegramUsername = me.user.telegram_username || me.user.username || "";
   const telegramVerified = Boolean(me.user.telegram_id || me.user.telegram_verified);
   const currentOrg = organizations.find((org) => org.id === activeOrgId) ?? me.org;
   const orgActive = currentOrg?.status === "approved" || currentOrg?.status === "demo";
@@ -188,8 +188,8 @@ export function Settings() {
         <div className="banner banner-warn">
           {currentOrg
             ? currentOrg.status === "rejected"
-              ? `Организация «${currentOrg.name}» отклонена. Привязка Telegram к аккаунту доступна, но рабочие разделы и API-ключи недоступны.`
-              : `Организация «${currentOrg.name}» ещё не одобрена. Привязка Telegram к аккаунту доступна, чтобы получить решение по заявке; рабочие разделы и API-ключи откроются после одобрения.`
+              ? `Организация «${currentOrg.name} #${currentOrg.id}» отклонена. Рабочие разделы и API-ключи недоступны.`
+              : `Организация «${currentOrg.name} #${currentOrg.id}» ещё не одобрена. Рабочие разделы и API-ключи откроются после одобрения.`
             : "Организация ещё не создана. Привязка Telegram к аккаунту доступна; рабочие разделы и API-ключи появятся после создания и одобрения организации."}
         </div>
       )}
@@ -209,7 +209,8 @@ export function Settings() {
             <dd>
               {currentOrg ? (
                 <>
-                  {currentOrg.name} <span className="muted">({currentOrg.slug})</span>
+                  {currentOrg.name} #{currentOrg.id}{" "}
+                  <span className="muted">({currentOrg.slug})</span>
                 </>
               ) : (
                 "нет организации"
@@ -220,13 +221,26 @@ export function Settings() {
             <dt>Статус организации</dt>
             <dd>{currentOrg?.status || "—"}</dd>
             <dt>Чатов</dt>
-            <dd>{me.chats_count}</dd>
+            <dd>
+              {me.chats_count}
+              {orgActive && (
+                <>
+                  {me.recent_chats?.map((chat) => (
+                    <div key={chat.id}>
+                      {chat.title || `Чат #${chat.id}`} · {chat.platform}
+                    </div>
+                  ))}
+                  <div>
+                    <Link to="/app/chats">Открыть все чаты</Link>
+                  </div>
+                </>
+              )}
+            </dd>
             <dt>Telegram</dt>
             <dd>
               {telegramVerified ? (
                 <span className="badge badge-ok">
-                  подтверждён{telegramUsername ? `: @${telegramUsername}` : ""}
-                  {me.user.telegram_id ? ` (ID ${me.user.telegram_id})` : ""}
+                  подтверждён{maskedTelegram(me.user.telegram_id)}
                 </span>
               ) : (
                 <span className="badge">Telegram не привязан</span>
@@ -239,9 +253,7 @@ export function Settings() {
           <h2>Telegram-верификация</h2>
           {telegramVerified ? (
             <div className="banner banner-success">
-              Telegram подтверждён
-              {telegramUsername ? `: @${telegramUsername}` : ""}
-              {me.user.telegram_id ? ` (ID ${me.user.telegram_id})` : ""}
+              Telegram подтверждён{maskedTelegram(me.user.telegram_id)}
             </div>
           ) : (
             <>

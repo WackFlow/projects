@@ -839,6 +839,17 @@ async def test_stage6_chat_member_and_join_request_events() -> None:
     assert event["user"]["id"] == "11"
     assert event["user"]["is_premium"] is True
     assert event["member_status"] == "member"
+    for previous, current in [
+        ("administrator", SimpleNamespace(status="member", user=_user(12))),
+        ("left", SimpleNamespace(status="restricted", is_member=False, user=_user(12))),
+    ]:
+        transition = SimpleNamespace(
+            chat=_chat(-1001),
+            old_chat_member=SimpleNamespace(status=previous),
+            new_chat_member=current,
+        )
+        await moderator.on_chat_member(transition, client, executor, checker)  # type: ignore[arg-type]
+        assert client.events[-1] is event
     assert event["invite_link"] == "https://t.me/+invite"
     assert event["via_chat_folder_invite_link"] is True
 
@@ -1184,6 +1195,10 @@ async def test_stage6_captcha_review_and_chatless_callbacks() -> None:
     event = client.events[-1]
     assert event["type"] == "callback"
     assert event["callback"] == {"id": "cb-captcha", "data": "captcha:abc"}
+    assert any(
+        name == "send_message" and kwargs.get("allow_sending_without_reply")
+        for name, kwargs in bot.calls
+    )
     assert event["user"]["id"] == "10"
     assert event["message"]["id"] == "55"
     delete_calls = [kw for name, kw in bot.calls if name == "delete_message"]

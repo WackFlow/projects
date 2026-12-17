@@ -62,19 +62,24 @@ async def _lookup(provider: str, digest: str, key: str) -> bool | None:
         httpx.AsyncClient(timeout=2, trust_env=False, follow_redirects=False) as client,
         client.stream(method, url, headers=headers, data=form) as response,
     ):
-        if response.status_code == 404 and provider == _VT:
-            return False
-        if (
-            response.status_code != 200
-            or response.headers.get("content-encoding", "identity") != "identity"
-        ):
+        not_found = response.status_code == 404 and provider == _VT
+        if (response.status_code != 200 and not not_found) or response.headers.get(
+            "content-encoding", "identity"
+        ) != "identity":
             return None
         raw = bytearray()
         async for chunk in response.aiter_bytes():
             if len(raw) + len(chunk) > _MAX_RESPONSE:
                 return None
             raw.extend(chunk)
-        return _parse(provider, digest, json.loads(raw))
+        body = json.loads(raw)
+        if not_found:
+            # Only a provider-confirmed miss is cacheable, not a gateway's 404.
+            error = body.get("error") if isinstance(body, dict) else None
+            if isinstance(error, dict) and error.get("code") == "NotFoundError":
+                return False
+            return None
+        return _parse(provider, digest, body)
 
 
 async def _check(

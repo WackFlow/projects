@@ -18,7 +18,9 @@ const dist = path.resolve(__dirname, "../dist");
 const names = ["helper", "moderator", "senior", "admin", "director"];
 const empty = {
   configured: false,
-  provider: null,
+  enabled: false,
+  protocol: null,
+  base_url: null,
   key_masked: null,
   text_model: null,
   vision_model: null,
@@ -153,12 +155,22 @@ async function scenario(browser, rank, owner = false) {
       resolved = true;
       return ok({ ok: true });
     }
-    if (rank === 5 && endpoint === "/llm" && method === "GET")
-      return ok({ effective: { enabled: true } });
-    if (rank === 5 && ["/byok", "/byok/test"].includes(endpoint)) {
+    if (rank === 5 && ["/byok", "/byok/models"].includes(endpoint)) {
       if (api_key !== undefined && api_key !== sample) errors.push("Unexpected key");
+      if (
+        ["POST", "PUT"].includes(method) &&
+        !api_key &&
+        (!byok.configured || fields.protocol !== byok.protocol || fields.base_url !== byok.base_url)
+      )
+        errors.push("Key reuse outside saved destination");
       if (fail) return route.fulfill({ status: 422, json: { detail: sample } });
-      if (endpoint === "/byok/test" && method === "POST") return ok({ ok: true });
+      if (endpoint === "/byok/models" && method === "POST")
+        return ok({
+          models:
+            fields.protocol === "anthropic"
+              ? ["claude"]
+              : ["org/model-v1", "vision", "whisper", "changed"],
+        });
       if (method === "PUT") byok = { ...fields, configured: true, key_masked: "********1234" };
       if (method === "DELETE") byok = empty;
       return ok(byok);
@@ -188,6 +200,7 @@ async function scenario(browser, rank, owner = false) {
   try {
     await go(rank < 5 ? "llm" : "chats");
     await wait("Assigned");
+    if (!owner) assert.equal(await page.getByRole("button", { name: "Отвязать чат" }).count(), 0);
     if (rank < 5) {
       assert.equal(new URL(page.url()).pathname, "/app/chats");
       assert.deepEqual(
@@ -373,50 +386,97 @@ async function scenario(browser, rank, owner = false) {
       await wait("Ключ не подключён");
       const key = loc("#byok-key");
       assert.equal(await key.getAttribute("type"), "password");
-      await loc("#byok-provider").selectOption("openrouter");
-      await loc("#byok-text_model").fill("org/model-v1");
-      await button("Подключить BYOK").click();
-      assert.equal(last("/byok").method, "GET");
+      const base = loc("#byok-base-url");
+      const base_url = "https://models.example.com/api/v1";
+      const text = loc("#byok-text_model");
+      const save = button("Сохранить и включить ИИ");
+      const pending = page.waitForRequest("**/api/panel/byok/models");
+      let release;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      await page.route(
+        "**/api/panel/byok/models",
+        async (route) => {
+          await gate;
+          await route.fulfill({ json: { models: ["stale"] } });
+        },
+        { times: 1 },
+      );
+      await base.fill(base_url);
       await key.fill(sample);
-      await loc("#byok-vision_model").fill("vision");
-      await loc("#byok-stt_model").fill("whisper");
+      await pending;
+      await base.fill("https://127.0.0.1/v1");
+      release();
+      assert.ok(await text.isDisabled());
+      await key.fill(sample);
+      assert.ok(await button("Обновить модели").isDisabled());
+      await base.fill(base_url);
+      assert.equal(await key.inputValue(), "");
+      assert.ok(await save.isDisabled());
       fail = true;
-      await button("Проверить ключ").click();
+      await key.fill(sample);
       await wait("Проверьте формат ключа и идентификаторы моделей.");
       await noLeak();
       fail = false;
-      await button("Проверить ключ").click();
-      await page.getByText(/Ключ принят/).waitFor();
-      assert.ok(last("/byok/test").hasKey);
-      await button("Подключить BYOK").click();
+      await button("Повторить загрузку моделей").click();
+      await loc("#byok-text_model:enabled").waitFor();
+      assert.ok(last("/byok/models").hasKey);
+      assert.deepEqual(last("/byok/models").fields, { protocol: "openai", base_url });
+      await save.click();
+      assert.equal(last("/byok").method, "GET");
+      await text.selectOption("org/model-v1");
+      await loc("#byok-vision_model").selectOption("vision");
+      await loc("#byok-stt_model").selectOption("whisper");
+      await save.click();
       await wait("Настройки BYOK сохранены.");
       assert.deepEqual(calls.find((c) => c.endpoint === "/byok" && c.method === "PUT").fields, {
-        provider: "openrouter",
+        protocol: "openai",
+        base_url,
+        enabled: true,
         text_model: "org/model-v1",
         vision_model: "vision",
         stt_model: "whisper",
       });
-      await wait("Подключён openrouter · ••••1234");
+      await wait("ИИ включён · ••••1234");
       assert.ok(!(await key.inputValue()));
       await noLeak();
-      await button("Проверить ключ").click();
-      await page.getByText(/Ключ принят/).waitFor();
-      assert.ok(!last("/byok/test").hasKey);
-      await loc("#byok-text_model").fill("changed");
-      await loc("#byok-stt_model").fill("");
-      await button("Обновить BYOK").click();
+      await loc("#byok-text_model:enabled").waitFor();
+      assert.ok(!last("/byok/models").hasKey);
+      assert.equal(await text.inputValue(), "org/model-v1");
+      await text.selectOption("changed");
+      await loc("#byok-stt_model").selectOption("");
+      await save.click();
       await wait("Настройки BYOK сохранены.");
       assert.equal(byok.text_model, "changed");
       assert.equal(byok.stt_model, null);
       assert.ok(!calls.findLast((c) => c.method === "PUT").hasKey);
-      await loc("#byok-provider").selectOption("nanogpt");
+      await base.fill("https://other.example.com/v1");
+      assert.ok(await button("Обновить модели").isDisabled());
+      await button("Приостановить ИИ").click();
+      await wait("ИИ приостановлен.");
+      assert.equal(byok.enabled, false);
+      assert.equal(byok.base_url, base_url);
+      await loc("#byok-protocol").selectOption("anthropic");
+      await base.fill(base_url);
       assert.ok(await key.evaluate((el) => el.required));
+      assert.equal(await loc("#byok-stt_model").count(), 0);
       await key.fill(sample);
-      await button("Обновить BYOK").click();
-      await wait("Подключён nanogpt · ••••1234");
+      await text.selectOption("claude");
+      await save.click();
+      await wait("ИИ включён · ••••1234");
+      assert.equal(byok.protocol, "anthropic");
+      assert.equal(byok.stt_model, null);
       page.once("dialog", (d) => d.dismiss());
       await button("Удалить ключ BYOK").click();
       assert.ok(byok.configured);
+      page.once("dialog", (d) => d.accept());
+      await button("Удалить ключ BYOK").click();
+      await wait("Ключ BYOK удалён.");
+      assert.ok(!byok.configured);
+      byok = { ...empty, configured: true, key_masked: "********1234" };
+      await page.reload();
+      await page.getByText(/Старая конфигурация/).waitFor();
       page.once("dialog", (d) => d.accept());
       await button("Удалить ключ BYOK").click();
       await wait("Ключ BYOK удалён.");

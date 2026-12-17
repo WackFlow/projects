@@ -19,7 +19,7 @@ HELP_TEXT = (
     "Команда чата: /staff · /rank helper (ответом) · /warns\n"
     "Модерация: /warn · /mute 15m (ответом, 1s–365d) · /ban · /unmute · /unban · /del\n"
     "Настройки: /mode · /threshold · /dryrun · /raid\n"
-    "Привязка: /link КОД (админ) · /unlink (владелец)\n\n"
+    "Привязка: /link КОД (админ) · /unlink (владелец, удалит историю и настройки)\n\n"
     "Отправляйте команды в группе. Служебные ответы приходят сюда."
 )
 
@@ -80,17 +80,19 @@ async def _expire(bot: Any, chat_id: int, message_id: int) -> None:
 
 
 async def _invite_to_dm(message: Message, bot: Any) -> None:
+    markup = None
     with contextlib.suppress(Exception):
         username = (await bot.me()).username
-        if not username:
-            return
-        button = InlineKeyboardButton(
-            text="Открыть личный чат", url=f"https://t.me/{username}?start=ec_help"
-        )
+        if username:
+            button = InlineKeyboardButton(
+                text="Открыть личный чат", url=f"https://t.me/{username}?start=ec_help"
+            )
+            markup = InlineKeyboardMarkup(inline_keyboard=[[button]])
+    with contextlib.suppress(Exception):
         notice = await bot.send_message(
             chat_id=message.chat.id,
             text="Нажмите «Старт» в личном чате и повторите команду в группе.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
+            reply_markup=markup,
         )
         task = asyncio.create_task(_expire(bot, message.chat.id, notice.message_id))
         _expiry_tasks.add(task)

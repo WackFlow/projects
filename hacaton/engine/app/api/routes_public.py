@@ -37,7 +37,7 @@ from app.pipeline.base import as_dict
 from app.services.analysis_service import AnalysisOutcome, analyze_text, check_request
 from app.services.audience_service import enqueue_action
 from app.services.capabilities_service import capabilities_payload
-from app.services.chat_binding import telegram_group, unlink_group
+from app.services.chat_binding import migrate_group, telegram_group, unlink_group
 from app.services.commands import handle_command
 from app.services.event_service import (
     ChatOwnershipError,
@@ -455,6 +455,20 @@ async def internal_ensure_chat(
     }
 
 
+class MigrateChatRequest(BaseModel):
+    external_chat_id: str = Field(pattern=r"^-[1-9][0-9]{0,18}$")
+    migrate_to_chat_id: str = Field(pattern=r"^-[1-9][0-9]{0,18}$")
+
+
+@router.post("/internal/migrate-chat", dependencies=[Depends(require_internal)])
+async def internal_migrate_chat(
+    payload: MigrateChatRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, bool]:
+    migrated = await migrate_group(session, payload.external_chat_id, payload.migrate_to_chat_id)
+    await session.commit()
+    return {"migrated": migrated}
+
+
 class UnlinkChatRequest(BaseModel):
     external_chat_id: str = Field(pattern=r"^-[1-9][0-9]{0,18}$")
     actor_telegram_id: int = Field(gt=0)
@@ -513,6 +527,9 @@ async def internal_link_chat(
     await lock_binding(session, payload.platform, payload.external_chat_id)
     existing = await load_chat(session, payload.platform, payload.external_chat_id)
     if existing is not None and existing.org_id != org_id:
+        # Report the attempt to the issuing org without identifying the other tenant.
+        token.payload = {**(token.payload or {}), "conflict": True}
+        await session.commit()
         raise HTTPException(status_code=409, detail="Чат уже подключён к другой организации")
     if existing is None:
         chat = await get_or_create_chat(

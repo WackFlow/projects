@@ -716,4 +716,7 @@ def test_db_maintenance_script_dry_run_and_migration_lock(
     dockerfile = (ENGINE_ROOT.parent / "Dockerfile").read_text(encoding="utf-8")
     assert "  migrate:" in compose
     assert "scripts/run_migrations.py" in compose
+    ignore = (ENGINE_ROOT.parent / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert ignore.index("engine/scripts/*") < ignore.index("!engine/scripts/run_migrations.py")
+    assert "RUN python scripts/run_migrations.py --help" in dockerfile
     assert "alembic" not in dockerfile.split("CMD", 1)[-1]

@@ -832,17 +832,28 @@ async def test_unlink_requires_live_creator() -> None:
     bot = FakeBot()
     client = FakeEngineClient()
     checker = CachedAdminChecker(bot)
-    for status in ("administrator", "member", "creator", "administrator"):
+    executor = TelegramExecutor(bot)
+    command = "/unlink"
+    for index, status in enumerate(
+        ("administrator", "member", "creator", "administrator", "creator", "creator")
+    ):
         bot.member_overrides[10] = SimpleNamespace(status=status)
         await moderator.on_message(
-            _message(chat=_chat(), from_user=_user(), text="/unlink", message_id=305),
+            _message(chat=_chat(), from_user=_user(), text=command, message_id=305 + index),
             cast(Bot, bot),
             cast(EngineClient, client),
             _settings(),
-            TelegramExecutor(bot),
+            executor,
             checker,
         )
-    assert len([name for name, _ in bot.calls if name == "get_chat_member"]) == 4
+        if index < 4:
+            assert not client.unlink_calls
+        if index == 2:
+            warning = bot.calls[-1][1]
+            assert warning["chat_id"] == 10
+            assert "историю" in warning["text"] and "настройки" in warning["text"]
+            command = warning["text"].splitlines()[-1]
+    assert len([name for name, _ in bot.calls if name == "get_chat_member"]) == 6
     assert client.unlink_calls == [{"external_chat_id": "-1001", "actor_telegram_id": 10}]
 
 

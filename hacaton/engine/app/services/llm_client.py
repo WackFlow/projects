@@ -20,6 +20,7 @@ from app.core.llm_security import validate_llm_base_url
 from app.pipeline.base import Category
 from app.pipeline.links import UnsafeUrlError
 from app.pipeline.normalize import mask_pii, strip_invisible
+from app.services import byok
 from app.services.settings import LLMConfig
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,7 @@ COUNTER_TTL_SECONDS = 90000
 USER_CALLS_PER_MINUTE = 6
 USER_CALLS_PER_DAY = 100
 MAX_DECISION_CHARS = 8192
+MAX_RESPONSE_BYTES = 128 * 1024
 LLM_BREAKER_FAILURE_THRESHOLD = 5
 LLM_BREAKER_RECOVERY_SECONDS = 30.0
 
@@ -173,11 +175,86 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _parse_usage(data: Any, prompt_fallback_source: str, content: str) -> tuple[int, int]:
+async def bounded_response(response: httpx.Response) -> str:
+    if response.headers.get("content-encoding", "identity").lower() != "identity":
+        raise ValueError("unexpected encoding")
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
+            raise ValueError("oversize provider response")
+        body.extend(chunk)
+    return body.decode("utf-8")
+
+
+def chat_request(
+    provider: str, model: str, system: str, blocks: list[dict[str, Any]], max_tokens: int
+) -> tuple[str, dict[str, Any]]:
+    payload: dict[str, Any] = {"model": model, "temperature": 0, "max_tokens": max_tokens}
+    if provider == "anthropic":
+        payload["system"] = system
+        payload["messages"] = [{"role": "user", "content": blocks}]
+        return "/messages", payload
+    payload["messages"] = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": blocks[0]["text"] if len(blocks) == 1 else blocks},
+    ]
+    payload["response_format"] = {"type": "json_object"}
+    return "/chat/completions", payload
+
+
+def final_content(data: Any, provider: str, *, legacy_finish: bool = False) -> str:
+    if not isinstance(data, dict) or data.get("error") is not None:
+        raise ValueError("provider error")
+    if provider == "anthropic":
+        blocks = data.get("content")
+        if (
+            data.get("type", "message") != "message"
+            or data.get("role", "assistant") != "assistant"
+            or data.get("stop_reason") != "end_turn"
+            or not isinstance(blocks, list)
+            or not blocks
+        ):
+            raise ValueError("incomplete message")
+        parts = []
+        for block in blocks:
+            if (
+                not isinstance(block, dict)
+                or block.get("type") != "text"
+                or not isinstance(block.get("text"), str)
+            ):
+                raise ValueError("invalid content block")
+            parts.append(block["text"])
+        return "".join(parts)
+    choices = data.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1:
+        raise ValueError("expected one choice")
+    choice = choices[0]
+    if (
+        not isinstance(choice, dict)
+        or choice.get("finish_reason", "stop" if legacy_finish else None) != "stop"
+    ):
+        raise ValueError("incomplete decision")
+    message = choice.get("message")
+    if (
+        not isinstance(message, dict)
+        or message.get("role", "assistant") != "assistant"
+        or message.get("refusal")
+        or message.get("tool_calls")
+        or message.get("function_call")
+        or not isinstance(message.get("content"), str)
+    ):
+        raise ValueError("no final decision")
+    return message["content"]
+
+
+def _parse_usage(
+    data: Any, prompt_fallback_source: str, content: str, provider: str
+) -> tuple[int, int]:
     usage = data.get("usage") if isinstance(data, dict) else None
     if isinstance(usage, dict):
-        prompt_tokens = usage.get("prompt_tokens")
-        completion_tokens = usage.get("completion_tokens")
+        anthropic = provider == "anthropic"
+        prompt_tokens = usage.get("input_tokens" if anthropic else "prompt_tokens")
+        completion_tokens = usage.get("output_tokens" if anthropic else "completion_tokens")
         if (
             type(prompt_tokens) is int
             and 0 < prompt_tokens <= 1_000_000
@@ -216,9 +293,19 @@ async def judge_message_detailed(
     def elapsed() -> int:
         return int((time.perf_counter() - started) * 1000)
 
+    org_byok = config.byok_org_id is not None
     if (
         not config.enabled
-        or (config.byok_org_id is not None and config.byok_org_id != org_id)
+        or (
+            org_byok
+            and (
+                not config.is_byok
+                or not org_id
+                or config.byok_org_id != org_id
+                or config.provider not in {"openai", "anthropic"}
+                or not byok.KEY_PATTERN.fullmatch(config.api_key or "")
+            )
+        )
         or str(config.provider).strip().lower() == "disabled"
         or not config.api_key
         or not config.base_url
@@ -290,12 +377,34 @@ async def judge_message_detailed(
     except Exception:
         return JudgeAttempt(status="limit_user", error="budget unavailable", latency_ms=elapsed())
 
-    url = config.base_url.rstrip("/") + "/chat/completions"
+    user_content = _build_user_content(text, rules_text, context or [])
+    path, payload = chat_request(
+        config.provider,
+        config.model,
+        SYSTEM_PROMPT,
+        [{"type": "text", "text": user_content}],
+        min(config.max_tokens, 1024),
+    )
+    url = config.base_url.rstrip("/") + path
+    extensions: dict[str, str] = {}
+    deadline = asyncio.get_running_loop().time() + config.timeout_seconds
     try:
-        validate_llm_base_url(config.base_url, resolve_dns=True)
-        validate_llm_base_url(url, resolve_dns=True)
-    except UnsafeUrlError as exc:
-        return JudgeAttempt(status="unsafe_url", error=str(exc), latency_ms=elapsed())
+        async with asyncio.timeout_at(deadline):
+            if org_byok:
+                url, extra, extensions = await byok.request_target(config.base_url, path)
+                headers = byok.headers(config.provider, config.api_key) | extra
+            else:
+                await asyncio.to_thread(validate_llm_base_url, config.base_url, resolve_dns=True)
+                await asyncio.to_thread(validate_llm_base_url, url, resolve_dns=True)
+                headers = (
+                    {"x-api-key": config.api_key, "anthropic-version": "2023-06-01"}
+                    if config.provider == "anthropic"
+                    else {"Authorization": f"Bearer {config.api_key}"}
+                )
+    except (TimeoutError, httpx.TimeoutException):
+        return JudgeAttempt(status="timeout", error="timeout", latency_ms=elapsed())
+    except (UnsafeUrlError, ValueError, OSError):
+        return JudgeAttempt(status="unsafe_url", error="invalid provider URL", latency_ms=elapsed())
 
     breaker = get_circuit_breaker(
         llm_breaker_key(config),
@@ -310,35 +419,34 @@ async def judge_message_detailed(
             latency_ms=elapsed(),
         )
 
-    user_content = _build_user_content(text, rules_text, context or [])
-    payload = {
-        "model": config.model,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_content},
-        ],
-        "temperature": 0,
-        "max_tokens": min(config.max_tokens, 1024),
-        "response_format": {"type": "json_object"},
-    }
     try:
-        async with httpx.AsyncClient(
-            timeout=config.timeout_seconds, follow_redirects=False
-        ) as client:
-            response = await client.post(
-                url,
-                headers={"Authorization": f"Bearer {config.api_key}"},
-                json=payload,
-            )
-            if int(getattr(response, "status_code", 200) or 0) >= 300:
-                raise httpx.HTTPStatusError(
-                    f"redirect/status {response.status_code}",
-                    request=httpx.Request("POST", url),
-                    response=response,
-                )
-            response.raise_for_status()
-            data = response.json()
-    except httpx.TimeoutException:
+        async with (
+            asyncio.timeout_at(deadline),
+            httpx.AsyncClient(
+                timeout=config.timeout_seconds, follow_redirects=False, trust_env=False
+            ) as client,
+        ):
+            if org_byok:
+                async with client.stream(
+                    "POST", url, headers=headers, extensions=extensions, json=payload
+                ) as response:
+                    response.raise_for_status()
+                    if response.status_code != 200:
+                        raise ValueError("unexpected status")
+                    data = json.loads(
+                        await bounded_response(response), object_pairs_hook=_unique_object
+                    )
+            else:
+                response = await client.post(url, headers=headers, json=payload)
+                if int(getattr(response, "status_code", 200) or 0) >= 300:
+                    raise httpx.HTTPStatusError(
+                        f"redirect/status {response.status_code}",
+                        request=httpx.Request("POST", url),
+                        response=response,
+                    )
+                response.raise_for_status()
+                data = response.json()
+    except (TimeoutError, httpx.TimeoutException):
         breaker.record_failure()
         return JudgeAttempt(status="timeout", called=True, error="timeout", latency_ms=elapsed())
     except httpx.HTTPStatusError as exc:
@@ -379,14 +487,8 @@ async def judge_message_detailed(
         )
 
     try:
-        choices = data["choices"]
-        if not isinstance(choices, list) or len(choices) != 1:
-            raise ValueError("expected one choice")
-        choice = choices[0]
-        if not isinstance(choice, dict) or choice.get("finish_reason") not in (None, "stop"):
-            raise ValueError("incomplete decision")
-        content_str = choice["message"]["content"]
-        if not isinstance(content_str, str) or len(content_str) > MAX_DECISION_CHARS:
+        content_str = final_content(data, config.provider, legacy_finish=not org_byok)
+        if len(content_str) > MAX_DECISION_CHARS:
             raise ValueError("invalid content")
     except (KeyError, ValueError, TypeError):
         breaker.record_failure()
@@ -422,7 +524,9 @@ async def judge_message_detailed(
     decision.explanation = mask_pii(_neutralize_delimiters(explanation))[:1000]
     breaker.record_success()
 
-    prompt_tokens, completion_tokens = _parse_usage(data, SYSTEM_PROMPT + user_content, content_str)
+    prompt_tokens, completion_tokens = _parse_usage(
+        data, SYSTEM_PROMPT + user_content, content_str, config.provider
+    )
     cost_micros = round(
         prompt_tokens * config.input_cost_per_million_micros / 1_000_000
         + completion_tokens * config.output_cost_per_million_micros / 1_000_000

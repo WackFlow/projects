@@ -1,3 +1,9 @@
+export function maskedTelegram(id?: number | null): string {
+  if (!id) return "";
+  const digits = String(id);
+  return ` · ID •••${digits.length > 3 ? digits.slice(-3) : ""}`;
+}
+
 export function formatNumber(value: number | null | undefined): string {
   return (value ?? 0).toLocaleString("ru-RU");
 }

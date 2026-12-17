@@ -40,14 +40,18 @@ class PanelAccess:
         return {"role": self.role, "panel_rank": self.panel_rank, "full_access": self.full_access}
 
 
-async def panel_organizations(db: AsyncSession, user: User) -> dict[int, PanelAccess]:
+async def membership_organizations(db: AsyncSession, user: User) -> dict[int, PanelAccess]:
     rows = await db.execute(
         select(Organization, Membership.role)
         .join(Membership, Membership.org_id == Organization.id)
         .where(Membership.user_id == user.id, Organization.deleted_at.is_(None))
         .order_by(Membership.id)
     )
-    result = {org.id: PanelAccess(user, org, role) for org, role in rows}
+    return {org.id: PanelAccess(user, org, role) for org, role in rows}
+
+
+async def panel_organizations(db: AsyncSession, user: User) -> dict[int, PanelAccess]:
+    result = await membership_organizations(db, user)
     if (
         not user.telegram_id
         or user.telegram_id <= 0

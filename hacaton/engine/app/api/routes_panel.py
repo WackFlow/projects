@@ -2017,7 +2017,12 @@ async def panel_telegram_link_status(
             )
         ).scalar_one()
     )
-    return {"used": used, "expired": expired and not used, "chats_count": chats_count}
+    return {
+        "used": used,
+        "expired": expired and not used,
+        "conflict": not used and not expired and bool((token.payload or {}).get("conflict")),
+        "chats_count": chats_count,
+    }
 
 
 @router.get("/me")
@@ -2025,9 +2030,20 @@ async def me(
     ctx: AuthContext = Depends(get_onboarding_context), session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
     chats_count = 0
+    recent_chats: list[dict[str, Any]] = []
     complete = onboarding_complete(ctx)
     if complete and ctx.scoped:
         chats_count = len(ctx.ranks)
+    elif complete and ctx.org is not None and ctx.owner and ctx.org.status == "approved":
+        rows = await session.execute(
+            select(Chat.id, Chat.platform, Chat.title, func.count().over())
+            .where(Chat.org_id == ctx.org.id)
+            .order_by(Chat.id.desc())
+            .limit(5)
+        )
+        for chat_id, platform, title, total in rows:
+            chats_count = int(total)
+            recent_chats.append({"id": chat_id, "platform": platform, "title": title})
     elif complete and ctx.org is not None:
         chats_count = int(
             (
@@ -2063,6 +2079,7 @@ async def me(
         **ctx.capabilities(),
         "brand": await get_brand_name(session),
         "chats_count": chats_count,
+        "recent_chats": recent_chats,
         "public_url": get_settings().public_link_base,
     }
 
@@ -3887,7 +3904,7 @@ async def get_llm_panel(
             or (org.llm_daily_token_limit or 0) > 0
             or org.llm_max_tokens is not None
             or org.llm_timeout_seconds is not None
-            or not org.llm_enabled
+            or org.byok_key_enc
         ),
     }
 
@@ -3900,8 +3917,11 @@ async def put_llm_panel(
 ) -> dict[str, Any]:
     if ctx.org is None:
         raise HTTPException(status_code=403, detail="Нет организации")
-    org = await session.get(Organization, ctx.org.id)
+    org = await session.get(Organization, ctx.org.id, with_for_update=True, populate_existing=True)
     assert org is not None
+    require_approved(org)
+    if org.byok_provider or org.byok_key_enc:
+        raise HTTPException(409, "Измените или удалите подключение в разделе «Свой ключ ИИ»")
     if org.is_demo:
         raise HTTPException(
             status_code=403, detail="Демо-организация не может изменять настройки LLM"
@@ -3942,7 +3962,7 @@ async def put_llm_panel(
         org.llm_daily_usd_limit_micros = 0
         org.llm_max_tokens = None
         org.llm_timeout_seconds = None
-        org.llm_enabled = True
+        org.llm_enabled = False
     else:
         if payload.provider is not None:
             org.llm_provider = payload.provider.strip() or None
@@ -5770,7 +5790,7 @@ async def superadmin_orgs(
                 "owner_user_id": org.owner_user_id,
                 "chats_count": chats_count,
                 "members_count": members_count,
-                "llm_enabled": bool(org.llm_enabled),
+                "llm_enabled": bool(org.llm_enabled and (org.byok_key_enc or org.llm_api_key_enc)),
                 "llm_daily_token_limit": int(org.llm_daily_token_limit or 0),
                 "incident_retention_days": int(org.incident_retention_days or 30),
                 "llm_key_configured": bool(org.byok_key_enc or org.llm_api_key_enc),
@@ -5903,7 +5923,9 @@ async def superadmin_overview(
                     "name": org.name,
                     "slug": org.slug,
                     "status": org.status,
-                    "llm_enabled": bool(org.llm_enabled),
+                    "llm_enabled": bool(
+                        org.llm_enabled and (org.byok_key_enc or org.llm_api_key_enc)
+                    ),
                     "incident_retention_days": int(org.incident_retention_days or 1),
                     "llm_daily_token_limit": int(org.llm_daily_token_limit or 0),
                     "created_at": org.created_at.isoformat(),

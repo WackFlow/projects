@@ -405,6 +405,22 @@ def test_vk_update_mapping_and_long_poll_allowlist() -> None:
 
 
 @pytest.mark.asyncio
+async def test_vk_delete_checks_requested_message_result() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"response": {"12": 1, "13": 0}})
+
+    adapter = VkAdapter("", transport=httpx.MockTransport(handler))
+    assert (await adapter.delete_message(1, 12))["ok"]
+    assert not (await adapter.delete_message(1, 13))["ok"]
+    assert not (await adapter.delete_message(1, 14))["ok"]
+
+
+@pytest.mark.parametrize("value", ["²", "0", "##1", "9999999999999999999"])
+def test_support_rejects_invalid_numbers(value: str) -> None:
+    assert support_main._number(value) is None
+
+
+@pytest.mark.asyncio
 async def test_vk_adapter_actions_honest_results_and_no_token_leak() -> None:
     captured: list[tuple[str, dict[str, list[str]]]] = []
 

@@ -21,6 +21,9 @@ ENV PYTHONPATH=/app:/app/engine
 WORKDIR /app/engine
 USER app
 
+# Check the Compose entrypoint as the production user without connecting to a DB.
+RUN python scripts/run_migrations.py --help > /dev/null
+
 EXPOSE 8000
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]

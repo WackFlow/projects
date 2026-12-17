@@ -95,6 +95,12 @@ jobs:
           python -m ruff check bots --config bots/pyproject.toml
           python -m ruff format --check bots
 
+      - name: Smoke test standalone migration image without mounts
+        working-directory: hacaton
+        run: |
+          docker build --quiet -t easycontur-backend:ci .
+          docker run --rm --network none easycontur-backend:ci python scripts/run_migrations.py --help
+
       - name: Migration upgrade/downgrade cycle on disposable DBs
         working-directory: hacaton/engine
         run: |

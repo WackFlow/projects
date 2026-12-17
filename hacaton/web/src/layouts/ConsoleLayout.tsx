@@ -14,6 +14,7 @@ import {
 import { BrandMark } from "../components/BrandMark";
 import { IdentityGate, identityReady } from "../components/IdentityGate";
 import { Onboarding } from "../components/panel/Onboarding";
+import { maskedTelegram } from "../format";
 import { getLang, type Lang, setLang, translate } from "../i18n";
 import { scopedModerator, sectionAllowed } from "../panel-access";
 import type { MeData, OrganizationItem } from "../panel-types";
@@ -79,7 +80,9 @@ export function ConsoleLayout() {
   const hasToken = hasAuthSession();
 
   const sessionRequest = useRef(0);
-  const fetchSession = useCallback(async () => {
+  const switching = useRef(false);
+  const fetchSession = useCallback(async (expectedId?: number | null) => {
+    if (switching.current && expectedId === undefined) return;
     const request = ++sessionRequest.current;
     const meData = await api<MeData>("/api/panel/me");
     if (request !== sessionRequest.current) return;
@@ -93,13 +96,17 @@ export function ConsoleLayout() {
     if (request !== sessionRequest.current) return;
     setMe(meData);
     setOrganizations(orgsData.organizations);
-    setActiveOrgId(orgsData.active_org_id ?? meData.org?.id ?? null);
+    setActiveOrgId(orgsData.active_org_id);
+    if (expectedId != null && orgsData.active_org_id !== expectedId) {
+      throw new Error("Выбранная организация не подтверждена. Обновите консоль.");
+    }
   }, []);
 
   const loadAll = useCallback(async () => {
     if (!hasAuthSession()) return;
     setLoading(true);
     setError("");
+    setOrgError("");
     try {
       await fetchSession();
     } catch (err) {
@@ -136,38 +143,29 @@ export function ConsoleLayout() {
 
   const reloadMe = useCallback(async () => {
     try {
-      const data = await api<MeData>("/api/panel/me");
-      setMe(data);
+      await fetchSession();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         clearToken();
         navigate("/login", { replace: true });
       }
     }
-  }, [navigate]);
-
-  const reloadOrganizations = useCallback(async () => {
-    try {
-      const data = await fetchOrganizations();
-      setOrganizations(data.organizations);
-      setActiveOrgId(data.active_org_id ?? null);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        clearToken();
-        navigate("/login", { replace: true });
-      }
-    }
-  }, [navigate]);
+  }, [fetchSession, navigate]);
 
   const switchOrganization = useCallback(
     async (nextId: number) => {
+      if (switching.current) return;
       const target = organizations.find((org) => org.id === nextId);
       if (!target || (target.status !== "approved" && target.status !== "demo")) {
         throw new Error("Организация ещё не одобрена — переключение недоступно");
       }
+      switching.current = true;
+      ++sessionRequest.current;
+      setOrgSwitching(true);
+      setMenuOpen(false);
       try {
         await selectOrganization(nextId);
-        await fetchSession();
+        await fetchSession(nextId);
         navigate("/app/overview");
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
@@ -175,7 +173,13 @@ export function ConsoleLayout() {
           navigate("/login", { replace: true });
           return;
         }
+        // A failed response does not imply the server kept the previous selection.
+        setMe(null);
+        setError(err instanceof Error ? err.message : "Не удалось подтвердить организацию");
         throw err;
+      } finally {
+        switching.current = false;
+        setOrgSwitching(false);
       }
     },
     [fetchSession, organizations, navigate],
@@ -196,10 +200,12 @@ export function ConsoleLayout() {
     return () => window.removeEventListener("focus", sync);
   }, [hasToken, me, refreshOnboarding]);
 
+  const previousPath = useRef(pathname);
   useEffect(() => {
-    void pathname;
+    if (previousPath.current !== pathname && pathname === "/app/settings") void reloadMe();
+    previousPath.current = pathname;
     setMenuOpen(false);
-  }, [pathname]);
+  }, [pathname, reloadMe]);
 
   if (!hasToken) {
     return <Navigate to="/login" replace />;
@@ -255,11 +261,13 @@ export function ConsoleLayout() {
   const activeOrg = organizations.find((org) => org.id === activeOrgId) ?? null;
   const currentOrg = activeOrg ?? me.org;
   if (
-    activeOrg &&
-    (activeOrg.id !== me.org?.id ||
-      activeOrg.role !== me.role ||
-      (activeOrg.panel_rank !== undefined && activeOrg.panel_rank !== me.panel_rank) ||
-      (activeOrg.full_access !== undefined && activeOrg.full_access !== me.full_access))
+    activeOrgId !== (me.org?.id ?? null) ||
+    (activeOrgId !== null && !activeOrg) ||
+    (activeOrg &&
+      (activeOrg.status !== me.org?.status ||
+        activeOrg.role !== me.role ||
+        (activeOrg.panel_rank !== undefined && activeOrg.panel_rank !== me.panel_rank) ||
+        (activeOrg.full_access !== undefined && activeOrg.full_access !== me.full_access)))
   ) {
     return (
       <div className="console-loading">
@@ -311,18 +319,14 @@ export function ConsoleLayout() {
   }
   const isActiveDemo = Boolean(activeOrg?.is_demo ?? me.org?.is_demo);
   const telegramVerified = Boolean(me.user.telegram_id || me.user.telegram_verified);
-  const telegramUsername = me.user.telegram_username || me.user.username || "";
 
   async function onOrgChange(nextId: number) {
     if (nextId === activeOrgId) return;
     setOrgError("");
-    setOrgSwitching(true);
     try {
       await switchOrganization(nextId);
     } catch (err) {
       setOrgError(err instanceof Error ? err.message : "Не удалось переключить организацию");
-    } finally {
-      setOrgSwitching(false);
     }
   }
 
@@ -339,11 +343,19 @@ export function ConsoleLayout() {
     }
     setNewOrgError("");
     setNewOrgSubmitting(true);
+    switching.current = true;
+    ++sessionRequest.current;
     try {
       await requestOrganization(trimmed);
       setNewOrgName("");
       setNewOrgOpen(false);
-      await fetchSession();
+      try {
+        await fetchSession(null);
+      } catch (err) {
+        setMe(null);
+        setError("Заявка отправлена. Обновите консоль для проверки активной организации.");
+        throw err;
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         clearToken();
@@ -356,6 +368,7 @@ export function ConsoleLayout() {
       }
       setNewOrgError(err instanceof Error ? err.message : "Не удалось отправить заявку");
     } finally {
+      switching.current = false;
       setNewOrgSubmitting(false);
     }
   }
@@ -365,7 +378,7 @@ export function ConsoleLayout() {
     organizations,
     activeOrgId,
     reloadMe,
-    reloadOrganizations,
+    reloadOrganizations: reloadMe,
   };
 
   return (
@@ -429,10 +442,12 @@ export function ConsoleLayout() {
               id="console-org-select"
               value={activeOrgId ?? ""}
               onChange={(event) => void onOrgChange(Number(event.target.value))}
-              disabled={orgSwitching || organizations.length === 0}
+              disabled={orgSwitching || newOrgSubmitting || organizations.length === 0}
             >
-              {organizations.length === 0 && (
-                <option value="">{me.org?.name ?? "Без организации"}</option>
+              {activeOrgId === null && (
+                <option value="" disabled>
+                  Без организации
+                </option>
               )}
               {organizations.map((org) => {
                 const selectable = org.status === "approved" || org.status === "demo";
@@ -444,13 +459,14 @@ export function ConsoleLayout() {
                       : "";
                 return (
                   <option key={org.id} value={org.id} disabled={!selectable}>
-                    {org.name}
+                    {org.name} #{org.id}
                     {suffix}
                   </option>
                 );
               })}
             </select>
             <div className="console-org-meta">
+              {activeOrg && <span className="badge">#{activeOrg.id}</span>}
               {isActiveDemo && <span className="badge badge-clay org-demo-badge">DEMO</span>}
               {gatedMode && (
                 <span
@@ -490,7 +506,7 @@ export function ConsoleLayout() {
                 {newOrgOpen ? "Отмена" : "Новая организация"}
               </button>
             )}
-            {!scoped && newOrgOpen && (
+            {!scoped && newOrgOpen && !orgSwitching && (
               <form id="console-new-org-form" className="console-new-org" onSubmit={onCreateOrg}>
                 <label className="field-label" htmlFor="console-new-org-name">
                   Название новой организации
@@ -567,7 +583,7 @@ export function ConsoleLayout() {
             <div className="console-tg">
               {telegramVerified ? (
                 <span className="badge badge-ok">
-                  Telegram подтверждён{telegramUsername ? `: @${telegramUsername}` : ""}
+                  Telegram подтверждён{maskedTelegram(me.user.telegram_id)}
                 </span>
               ) : (
                 <Link to="/app/settings" className="badge badge-warn">
@@ -595,7 +611,7 @@ export function ConsoleLayout() {
         </aside>
 
         <main id="app-main" className="console-main" tabIndex={-1}>
-          {!orgSwitching && (
+          {!orgSwitching && !newOrgSubmitting && (
             <Outlet
               key={`${me.user.id}:${activeOrgId}:${me.role}:${me.panel_rank}:${me.full_access}`}
             />

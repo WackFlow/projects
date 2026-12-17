@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError, api, clearToken, fetchIntegrations, saveIntegrations } from "../../api";
 import { useConsole } from "../../layouts/ConsoleLayout";
@@ -110,6 +110,7 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
   const [toast, setToast] = useState("");
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [actionError, setActionError] = useState("");
+  const request = useRef(0);
   const busy = loading || saving || staffSaving;
   const selected = chats.find((chat) => chat.id === selectedId);
   const admin = fullAccess(me) || me.role === "admin";
@@ -144,10 +145,12 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
   );
 
   const loadChats = useCallback(async () => {
+    const currentRequest = ++request.current;
     setLoading(true);
     setError("");
     try {
       const data = await api<{ items: PanelChat[] }>("/api/panel/chats");
+      if (currentRequest !== request.current) return;
       const items = scopedModerator(me)
         ? data.items.filter((chat) => chatRank(me, chat) > 0)
         : data.items;
@@ -156,9 +159,10 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
         items.some((item) => item.id === current) ? current : (items[0]?.id ?? null),
       );
     } catch (err) {
-      setError(handleError(err, "Не удалось загрузить чаты"));
+      if (currentRequest === request.current)
+        setError(handleError(err, "Не удалось загрузить чаты"));
     } finally {
-      setLoading(false);
+      if (currentRequest === request.current) setLoading(false);
     }
   }, [handleError, me]);
 
@@ -200,7 +204,9 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
       <div className="panel-header">
         <div>
           <h1>Чаты и правила</h1>
-          <p>Подключайте платформы и управляйте модерацией чатов.</p>
+          <p>
+            Организация: {org.name} #{org.id}
+          </p>
         </div>
         <button
           type="button"
@@ -409,22 +415,40 @@ function OrganizationChats({ me, org }: { me: MeData; org: OrganizationItem }) {
               }}
             >
               <p>
-                {selected.title} ({selected.external_id}) будет отключён от «{org.name}». Для
-                повторного подключения понадобится новая команда /link.
+                {selected.title} ({selected.external_id}) будет отключён от «{org.name} #{org.id}».
+                Для повторного подключения понадобится новый код /link.
+              </p>
+              <p className="banner banner-danger">
+                Настройки чата, назначения модераторов и ожидающие действия будут удалены. При
+                повторной привязке история может быть недоступна: инциденты и обращения останутся в
+                исходной организации.
               </p>
               {actionError && (
                 <p role="alert" className="error-text">
                   {actionError}
                 </p>
               )}
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={busy}
-                onClick={() => void change("unlink")}
-              >
-                Подтвердить отвязку
-              </button>
+              <div className="inline-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={saving}
+                  onClick={() => {
+                    setConfirmId(null);
+                    setActionError("");
+                  }}
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() => void change("unlink")}
+                >
+                  Подтвердить отвязку
+                </button>
+              </div>
             </ConfirmModal>
           </div>
         </div>

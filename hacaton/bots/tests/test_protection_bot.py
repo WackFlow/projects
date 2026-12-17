@@ -63,3 +63,18 @@ async def test_night_snapshot_before_write_and_restore():
     )
     assert bot.set_chat_permissions.await_args.args[1].model_dump(exclude_none=True) == original
     assert client.update_night.await_args.args[0]["complete"] is True
+
+
+@pytest.mark.asyncio
+async def test_restart_restores_sending_but_keeps_live_invite_policy():
+    bot, client = AsyncMock(), AsyncMock()
+    client.update_night.return_value = {"ok": True}
+    original = {"can_send_messages": True, "can_invite_users": True}
+    job = {"binding": 1, "group": -2, "op": "restore", "snapshot": {"permissions": original}}
+    bot.get_chat.return_value = Obj(permissions=ChatPermissions(can_invite_users=False))
+    await p.apply_night(client, bot, job)
+    restored = bot.set_chat_permissions.await_args.args[1]
+    assert restored.can_send_messages and not restored.can_invite_users
+    bot.get_chat.return_value = Obj(permissions=restored)
+    await p.apply_night(client, bot, job)
+    bot.set_chat_permissions.assert_awaited_once()

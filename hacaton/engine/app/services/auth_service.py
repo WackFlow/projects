@@ -49,10 +49,25 @@ async def _unique_slug(session: AsyncSession, base: str) -> str:
     return candidate
 
 
+def is_platform_bot(telegram_id: int | None) -> bool:
+    if telegram_id is None:
+        return False
+    settings = get_settings()
+    # Telegram bot tokens start with the bot's numeric ID. Never match by username.
+    return any(
+        token.strip().startswith(f"{telegram_id}:")
+        for token in (
+            settings.telegram_config_bot_token,
+            settings.telegram_moderator_bot_token,
+            settings.telegram_support_bot_token,
+        )
+    )
+
+
 def is_superadmin_telegram(telegram_id: int | None) -> bool:
     if telegram_id is None:
         return False
-    return int(telegram_id) in get_settings().superadmin_ids
+    return int(telegram_id) in get_settings().superadmin_ids and not is_platform_bot(telegram_id)
 
 
 def user_is_superadmin(user: User | None) -> bool:
@@ -92,6 +107,9 @@ async def create_session(
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> str:
+    user = await session.get(User, user_id)
+    if user is None or is_platform_bot(user.telegram_id):
+        raise HTTPException(401, "Вход недоступен")
     ttl_days = int(days if days is not None else get_settings().session_ttl_days)
     token = new_token("sess_")
     now = datetime.now(UTC)
@@ -121,6 +139,11 @@ async def get_user_by_session(session: AsyncSession, token: str) -> User | None:
     now = datetime.now(UTC)
     if auth.expires_at <= now:
         return None
+    user = await session.get(User, auth.user_id)
+    if user is None or is_platform_bot(user.telegram_id):
+        auth.revoked_at = now
+        await session.commit()
+        return None
     ttl = timedelta(days=max(1, int(get_settings().session_ttl_days)))
     # Sliding expiry: продлеваем сессию при активности, но не чаще раза в минуту.
     if (
@@ -132,7 +155,7 @@ async def get_user_by_session(session: AsyncSession, token: str) -> User | None:
         auth.expires_at = now + ttl
         await session.flush()
         await session.commit()
-    return await session.get(User, auth.user_id)
+    return user
 
 
 async def revoke_session_row(session: AsyncSession, row: AuthSession) -> None:
@@ -377,6 +400,8 @@ async def ensure_telegram_user(
     org_name: str | None = None,
 ) -> tuple[User, Organization | None, Membership | None]:
     """Найти/создать пользователя Telegram. Организация автоматически не создаётся."""
+    if telegram_id <= 0 or is_platform_bot(telegram_id):
+        raise HTTPException(403, "Недопустимый аккаунт Telegram")
     _ = org_name
     user = (
         await session.execute(select(User).where(User.telegram_id == telegram_id))
@@ -410,19 +435,10 @@ async def ensure_telegram_user(
 
 
 async def user_organizations(session: AsyncSession, user: User) -> dict[str, Any]:
-    from app.services.panel_access import PanelAccess
+    from app.services.panel_access import membership_organizations, selected
 
-    rows = (
-        await session.execute(
-            select(Membership, Organization)
-            .join(Organization, Organization.id == Membership.org_id)
-            .where(Membership.user_id == user.id, Organization.deleted_at.is_(None))
-            .order_by(Membership.id.asc())
-        )
-    ).all()
-    primary = next((org for _, org in rows if org.id == user.active_org_id), None)
-    if primary is None and rows:
-        primary = rows[0][1]
+    choices = await membership_organizations(session, user)
+    primary = selected(user, choices).org
     return {
         "active_org_id": primary.id if primary else None,
         "org": organization_public_payload(primary) if primary else None,
@@ -432,48 +448,23 @@ async def user_organizations(session: AsyncSession, user: User) -> dict[str, Any
                 "name": org.name,
                 "slug": org.slug,
                 "status": org.status,
-                **PanelAccess(user, org, membership.role).capabilities(),
+                **access.capabilities(),
                 "is_demo": bool(org.is_demo),
                 "plan": org.plan,
                 "shadow_mode": bool(org.shadow_mode),
                 "is_active": org is primary,
             }
-            for membership, org in rows
+            for access in choices.values()
+            if (org := access.org) is not None
         ],
     }
 
 
 async def user_primary_org(session: AsyncSession, user: User) -> tuple[Organization | None, str]:
-    if user.active_org_id is not None:
-        active = (
-            await session.execute(
-                select(Membership).where(
-                    Membership.user_id == user.id,
-                    Membership.org_id == user.active_org_id,
-                )
-            )
-        ).scalar_one_or_none()
-        if active is not None:
-            org = await session.get(Organization, active.org_id)
-            if org is not None and org.deleted_at is None:
-                return org, active.role
-    rows = list(
-        (
-            await session.execute(
-                select(Membership)
-                .join(Organization, Organization.id == Membership.org_id)
-                .where(Membership.user_id == user.id, Organization.deleted_at.is_(None))
-                .order_by(Membership.id.asc())
-            )
-        )
-        .scalars()
-        .all()
-    )
-    for membership in rows:
-        org = await session.get(Organization, membership.org_id)
-        if org is not None:
-            return org, membership.role
-    return None, "viewer"
+    from app.services.panel_access import membership_organizations, selected
+
+    active = selected(user, await membership_organizations(session, user))
+    return active.org, active.role
 
 
 def _owner_label(user: User | None) -> str:
