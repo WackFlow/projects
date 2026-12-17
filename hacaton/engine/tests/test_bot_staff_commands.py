@@ -46,10 +46,11 @@ async def test_bot_ranks_are_local_and_revocable(client: AsyncClient) -> None:
     assert not (await _command(client, "-82002", "staff"))["ok"]
     assert (await _command(client, chat, "!диаг"))["actions"][0]["type"] == "bot_diag"
     assert (await _command(client, chat, "warn"))["actions"][0]["type"] == "warn"
-    assert not (await _command(client, chat, "mute"))["ok"]
+    assert not (await _command(client, chat, "mute", "10m"))["ok"]
     assert (await _command(client, chat, "rank", "20", "moderator", admin=True))["ok"]
     for command in ["mute", "unmute"]:
-        assert (await _command(client, chat, command))["actions"][0]["type"] == command
+        args = ["10m"] if command == "mute" else []
+        assert (await _command(client, chat, command, *args))["actions"][0]["type"] == command
     delete = await _command(client, chat, "del")
     assert [(a["type"], a["message_id"]) for a in delete["actions"]] == [("delete_message", "45")]
     for command in ["ban", "dryrun", "dm"]:

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ALL_CATEGORIES, ApiError, api, categoryLabel, clearToken } from "../api";
+import { AdvancedRules, advancedError, defaults } from "../components/panel/AdvancedRules";
 import { PolicyTools } from "../components/panel/UsagePanel";
 import { useConsole } from "../layouts/ConsoleLayout";
-import { chatRank, scopedModerator } from "../panel-access";
+import { chatRank, fullAccess, scopedModerator } from "../panel-access";
 import type { PanelChat, PunishmentStage } from "../panel-types";
 
 function parseStopWords(raw: string): string[] {
@@ -32,6 +33,9 @@ export function Rules() {
   const [params, setParams] = useSearchParams();
   const requestedId = Number(params.get("chat"));
   const [chats, setChats] = useState<PanelChat[]>([]);
+  const [advanced, setAdvanced] = useState(defaults);
+  const [dirty, setDirty] = useState(false);
+  const [copying, setCopying] = useState(false);
   const [mode, setMode] = useState("review");
   const [shadow, setShadow] = useState(false);
   const [review, setReview] = useState("");
@@ -117,6 +121,38 @@ export function Rules() {
     selectedChat?.status === "active" &&
     (me.role === "admin" || chatRank(me, selectedChat) >= 3);
 
+  const canCopy =
+    canEdit &&
+    me.role === "owner" &&
+    fullAccess(me) &&
+    chats.some((chat) => chat.id !== selectedChat.id && chat.status === "active");
+
+  async function copyRules() {
+    if (!selectedChat || !canCopy || saving || copying || loading || dirty) return;
+    if (
+      !window.confirm(
+        `Заменить правила и режим модерации во всех остальных активных чатах организации «${org.name}» сохранёнными настройками чата «${selectedChat.title || selectedChat.external_id}»? Ключи и права доступа не копируются.`,
+      )
+    )
+      return;
+    setCopying(true);
+    setSaveError("");
+    setSaveSuccess("");
+    try {
+      const { copied } = await api<{ copied: number }>(
+        `/api/panel/chats/${selectedChat.id}/copy-to-org`,
+        { method: "POST" },
+      );
+      setSaveSuccess(`Правила скопированы. Обновлено чатов: ${copied}.`);
+      setChats([]);
+      await loadChats();
+    } catch {
+      setSaveError("Не удалось скопировать правила. Проверьте права и обновите список чатов.");
+    } finally {
+      setCopying(false);
+    }
+  }
+
   function onChatChange(nextId: number) {
     setParams({ chat: String(nextId) }, { replace: true });
     setSaveError("");
@@ -126,6 +162,8 @@ export function Rules() {
   useEffect(() => {
     if (!selectedChat) return;
     const st = selectedChat.settings;
+    setDirty(false);
+    setAdvanced({ ...defaults, ...st.advanced });
     setMode(selectedChat.mode);
     setShadow(!!selectedChat.shadow_mode);
     setReview(String(st.review_threshold));
@@ -193,7 +231,7 @@ export function Rules() {
   }
 
   async function save() {
-    if (!selectedChat || !canEdit || saving) return;
+    if (!selectedChat || !canEdit || saving || copying) return;
     setSaveError("");
     setSaveSuccess("");
 
@@ -224,6 +262,11 @@ export function Rules() {
       return;
     }
 
+    const invalid = advancedError(advanced);
+    if (invalid) {
+      setSaveError(invalid);
+      return;
+    }
     const timeout = Number(fcCaptchaTimeout);
     if (!Number.isInteger(timeout) || timeout < 15 || timeout > 900) {
       setSaveError("captcha_timeout_seconds должен быть целым числом от 15 до 900");
@@ -293,6 +336,7 @@ export function Rules() {
     }
 
     const settingsPayload: Record<string, unknown> = {
+      advanced,
       enabled_categories: categories,
       review_threshold: Number(review),
       block_threshold: Number(block),
@@ -366,7 +410,7 @@ export function Rules() {
         </div>
         <button
           type="button"
-          disabled={saving || loading}
+          disabled={saving || loading || copying}
           className="btn btn-ghost btn-small"
           onClick={() => void loadChats()}
         >
@@ -400,7 +444,7 @@ export function Rules() {
             <select
               id="rules-chat-select"
               value={selectedChat?.id ?? ""}
-              disabled={saving || loading}
+              disabled={saving || loading || copying}
               onChange={(event) => onChatChange(Number(event.target.value))}
             >
               {!selectedChat && (
@@ -424,7 +468,11 @@ export function Rules() {
           )}
           <fieldset
             style={{ border: 0, padding: 0, minWidth: 0 }}
-            disabled={!canEdit || saving || loading}
+            disabled={!canEdit || saving || loading || copying}
+            onChange={() => {
+              setDirty(true);
+              setSaveSuccess("");
+            }}
           >
             <div className="form-grid">
               {selectedChat && (
@@ -535,7 +583,10 @@ export function Rules() {
                             <button
                               type="button"
                               className="btn btn-ghost btn-small"
-                              onClick={() => setStages(stages.filter((_, i) => i !== index))}
+                              onClick={() => {
+                                setDirty(true);
+                                setStages(stages.filter((_, i) => i !== index));
+                              }}
                             >
                               Убрать ступень
                             </button>
@@ -546,12 +597,13 @@ export function Rules() {
                     <button
                       type="button"
                       className="btn btn-ghost btn-small mt-12"
-                      onClick={() =>
+                      onClick={() => {
+                        setDirty(true);
                         setStages([
                           ...stages,
                           { strike: stages[stages.length - 1].strike + 1, action: "warn" },
-                        ])
-                      }
+                        ]);
+                      }}
                     >
                       Добавить ступень
                     </button>
@@ -662,6 +714,7 @@ export function Rules() {
 
             {selectedChat && (
               <>
+                <AdvancedRules value={advanced} onChange={setAdvanced} />
                 <div className="form-section">
                   <h3>Фейс-контроль и умная капча</h3>
                   <p className="inline-note">
@@ -873,7 +926,7 @@ export function Rules() {
                 </div>
 
                 <div className="form-section">
-                  <h3>Ночной режим / Анти-рейд</h3>
+                  <h3>Анти-рейд и ночные ограничения для новичков</h3>
                   <div className="checkbox-row">
                     <label>
                       <input
@@ -989,11 +1042,25 @@ export function Rules() {
                 type="button"
                 className="btn btn-primary"
                 onClick={() => void save()}
-                disabled={saving || loading || !canEdit}
+                disabled={saving || loading || copying || !canEdit}
               >
                 {saving && <span className="spinner" />}
                 {saving ? "Сохраняем..." : "Сохранить настройки"}
               </button>
+              {canCopy && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    id="copy-to-org"
+                    disabled={dirty || saving || loading || copying}
+                    onClick={() => void copyRules()}
+                  >
+                    {copying ? "Копируем…" : "Скопировать правила во все остальные чаты"}
+                  </button>
+                  {dirty && <span className="muted">Перед копированием сохраните изменения.</span>}
+                </>
+              )}
               <span className="muted" style={{ fontSize: 12 }}>
                 policy_version: {selectedChat.policy_version}
               </span>

@@ -394,7 +394,9 @@ async def test_moderator_to_engine_link_defaults_messages_edit_commands_incident
             checker,
         )
         warn_replies = [kw for name, kw in bot.calls if name == "send_message"]
-        assert any("Предупреждение выдано" in kw["text"] for kw in warn_replies)
+        assert len(warn_replies) == len(check_replies) + 1
+        assert warn_replies[-1]["chat_id"] == chat.id
+        assert "предупреждение №1. спам" in warn_replies[-1]["text"]
         async with factory() as session:
             warn_rows = list(
                 (

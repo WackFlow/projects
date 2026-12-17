@@ -56,6 +56,7 @@ from app.services.face_control import (
     check_external_reputation,
 )
 from app.services.identity_service import resolve_identity_aliases
+from app.services.media_policy import AdapterEvent, deletion_rule, inspect_media
 from app.services.metrics_service import record_cache_hit
 from app.services.policy_service import create_initial_policy_version
 from app.services.quota_service import (
@@ -419,6 +420,8 @@ async def _create_incident_once(
 async def _l0_message_filter(
     session: AsyncSession,
     *,
+    media_result: dict[str, str] | None,
+    shadow_mode: bool,
     chat: Chat,
     settings: ChatSettings,
     event: Event,
@@ -448,6 +451,17 @@ async def _l0_message_filter(
             actions.append(Action(type="delete_message", message_id=message_id))
         if short_text:
             actions.append(Action(type="reply", text=short_text))
+        if filter_name == "malware":
+            actions.append(
+                Action(
+                    type="notify",
+                    text="Обнаружен вредоносный файл. Проверьте журнал инцидентов.",
+                    params={"log_chat_id": chat.log_chat_id},
+                )
+            )
+        if shadow_mode:
+            actions.clear()
+            action_taken = ""
         trace = {"L0": trace_l0}
         incident, duplicate = await _create_incident_once(
             session,
@@ -466,12 +480,15 @@ async def _l0_message_filter(
             categories=[Category.SPAM.value],
             score=score,
             findings=[{"filter": filter_name}],
+            dry_run=shadow_mode,
             trace=trace,
             actions=[a.model_dump() for a in actions],
             source=source,
             status="auto",
         )
-        if not duplicate:
+        if duplicate:
+            return _duplicate_from_incident(incident, started)
+        if not shadow_mode:
             await bump_daily_stat(
                 session,
                 chat=chat,
@@ -496,6 +513,7 @@ async def _l0_message_filter(
             )
         response = EventResponse(
             actions=actions,
+            dry_run=shadow_mode,
             verdict="block",
             action="block",
             incident_id=incident.id,
@@ -508,6 +526,26 @@ async def _l0_message_filter(
             latency_ms=int((time.perf_counter() - started) * 1000),
         )
         return response
+
+    if media_result:
+        return await block(
+            filter_name=media_result["filter"],
+            explanation="Нарушение при проверке вложения",
+            source="content_filter",
+            score=100,
+            trace_l0=media_result,
+            short_text="",
+        )
+    rule = deletion_rule(message, settings.advanced or {})
+    if rule:
+        return await block(
+            filter_name=rule,
+            explanation="Тип сообщения запрещён правилами чата",
+            source="content_filter",
+            score=100,
+            trace_l0={"filter": rule},
+            short_text="",
+        )
 
     # Автооткрепление комментариев канала.
     if message.is_automatic_forward and filters.get("auto_unpin_channel_comments"):
@@ -682,6 +720,20 @@ async def _process_event(
     await session.flush()
     await create_initial_policy_version(session, chat, settings)
 
+    if event.type in {"join", "chat_member", "chat_join_request"} or (
+        event.type == "callback" and event.callback and event.callback.data.startswith("captcha:")
+    ):
+        owner = await session.get(Organization, chat.org_id)
+        if (
+            not owner
+            or owner.status != "approved"
+            or owner.deleted_at
+            or owner.is_demo
+            or chat.status != "active"
+            or chat.mode == "off"
+            or (shadow_mode and event.type in {"callback", "chat_join_request"})
+        ):
+            return EventResponse(layer="L0", dry_run=shadow_mode)
     if event.type in {"join", "chat_member"}:
         if event.type == "chat_member" and event.member_status not in {
             None,
@@ -805,6 +857,34 @@ async def _process_event(
         )
 
     scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
+    if (
+        not shadow_mode
+        and chat.platform == "telegram"
+        and (settings.advanced or {}).get("sandbox_minutes")
+        and message.id
+        and (
+            message.attachments
+            or message.urls
+            or message.has_link
+            or message.is_forwarded
+            or message.sticker_pack
+            or message.inline_bot
+        )
+        and await scoped.get(f"sandbox:{user.id}")
+    ):
+        return EventResponse(
+            layer="L0",
+            verdict="block",
+            action="block",
+            trace={"L0": {"sandbox": True}},
+            explanation="Для новичков временно доступен только текст без ссылок",
+            actions=[Action(type="delete_message", message_id=str(message.id))],
+        )
+    media_result = None
+    if isinstance(event, AdapterEvent) and (event.media or message.sticker_pack):
+        owner = await session.get(Organization, chat.org_id)
+        if owner and not owner.deleted_at:
+            media_result = await inspect_media(session, chat, owner, event, cache)
     revision = hashlib.sha256(normalize_text(message.text).encode("utf-8")).hexdigest()[:32]
     message_id = (
         str(message.id)
@@ -813,6 +893,8 @@ async def _process_event(
     )
     filtered = await _l0_message_filter(
         session,
+        media_result=media_result,
+        shadow_mode=shadow_mode,
         chat=chat,
         settings=settings,
         event=event,
@@ -823,9 +905,18 @@ async def _process_event(
         started=started,
     )
     if filtered is not None:
+        if shadow_mode:
+            filtered.actions.clear()
+            filtered.dry_run = True
         return filtered
+    if not message.text.strip() and message.attachments:
+        if event.type == "message":
+            await _update_activity(session, chat, user.id, user.username, is_message=True)
+            await bump_daily_stat(session, chat=chat, messages=1)
+        return EventResponse(layer="L0", dry_run=shadow_mode)
 
     rate_count: int | None = None
+    accepted_activity = None
     if event.type == "message":
         antiraid = settings.antiraid or {}
         antiraid_enabled = bool(antiraid.get("enabled", False))
@@ -982,7 +1073,9 @@ async def _process_event(
             )
             return response
 
-        await _update_activity(session, chat, user.id, user.username, is_message=True)
+        accepted_activity = await _update_activity(
+            session, chat, user.id, user.username, is_message=True
+        )
 
     context_scoped = get_context_cache().scope(org_id=chat.org_id, chat_id=chat.id)
     context_list = await context_scoped.get_list("chatbuf")
@@ -1053,6 +1146,7 @@ async def _process_event(
     )
     outcome = await analyze_text(
         session,
+        user_id=user.id,
         text=message.text,
         urls=tuple(message.urls),
         review_threshold=settings.review_threshold,
@@ -1277,6 +1371,8 @@ async def _process_event(
         return response
 
     if outcome.action == "allow":
+        if accepted_activity is not None and message.text.strip():
+            accepted_activity.clean_messages += 1
         if event.type == "message":
             await bump_daily_stat(
                 session,
@@ -1801,11 +1897,23 @@ async def _handle_join(
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
 
-    if fc.get("enabled", False):
+    advanced = settings.advanced or {}
+    newbie = (
+        chat.platform == "telegram"
+        and not event.user.is_bot
+        and not _is_privileged(
+            chat, settings, event.user.id, event.user.username, event.user.is_admin
+        )
+    )
+    minutes = advanced.get("sandbox_minutes", 0)
+    if newbie and not shadow_mode and type(minutes) is int and 0 < minutes <= 10080:
+        await scoped.set(f"sandbox:{event.user.id}", True, minutes * 60)
+    button = newbie and advanced.get("captcha_enabled") is True
+    if fc.get("enabled", False) or button:
         folder_blocked = bool(event.via_chat_folder_invite_link) and bool(
             fc.get("block_folder_invites", False)
         )
-        if risk.band == "high" or folder_blocked:
+        if fc.get("enabled", False) and (risk.band == "high" or folder_blocked):
             actions = [
                 Action(
                     type="kick",
@@ -1876,7 +1984,7 @@ async def _handle_join(
                 trace=trace,
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
-        if risk.band == "medium" and fc.get("captcha_enabled", False):
+        if button or (risk.band == "medium" and fc.get("captcha_enabled", False)):
             if shadow_mode:
                 return EventResponse(
                     layer="L0",

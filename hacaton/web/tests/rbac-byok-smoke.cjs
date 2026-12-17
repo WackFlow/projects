@@ -65,6 +65,8 @@ async function scenario(browser, rank, owner = false) {
   let byok = empty;
   let fail = false;
   const sample = `fixture-only-${crypto.randomUUID()}`;
+  const vtSample = require("node:crypto").randomBytes(32).toString("hex");
+  let vtConfigured = false;
   await page.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -78,7 +80,8 @@ async function scenario(browser, rank, owner = false) {
     const endpoint = url.pathname.replace(/^\/api\/panel/, "");
     const body = request.postDataJSON() || {};
     if (method !== "GET" && request.headers()["x-csrf-token"] !== "fixture") errors.push("csrf");
-    const { api_key, ...fields } = body;
+    const { api_key, virustotal_api_key, ...fields } = body;
+    if (virustotal_api_key !== undefined && endpoint !== "/integrations") errors.push("VT scope");
     calls.push({ method, endpoint, fields, hasKey: api_key !== undefined });
     const ok = (json) => route.fulfill({ json });
     if (endpoint === "/api/public/config") return ok({});
@@ -100,13 +103,33 @@ async function scenario(browser, rank, owner = false) {
                 { ...chat, id: 43, title: "Junior", panel_rank: 1 },
                 { ...chat, id: 44, title: "Unassigned", panel_rank: 0 },
               ]
-            : []),
+            : [
+                {
+                  ...chat,
+                  id: 45,
+                  title: "Second",
+                  settings: { ...chat.settings, advanced: { trust_threshold: 0 } },
+                },
+              ]),
         ],
       });
     if (endpoint === "/chats/42/staff" && rank >= 3) return ok({ items: staff });
     if (endpoint.startsWith("/chats/42/staff/") && rank >= 3) return ok({ ok: true });
     if (endpoint === "/chats/42" && method === "PATCH" && rank >= 3)
-      return ok({ ...chat, ...body });
+      return ok(Object.assign(chat, body));
+    if (owner && endpoint === "/chats/42/copy-to-org" && method === "POST") {
+      if (request.postData()) errors.push("copy body");
+      return fail ? route.fulfill({ status: 403, json: {} }) : ok({ copied: 1 });
+    }
+    if (rank === 5 && endpoint === "/integrations") {
+      if (method === "PUT") {
+        if (Object.keys(body).length !== 1 || ![vtSample, ""].includes(virustotal_api_key))
+          errors.push("VT payload");
+        if (fail) return route.fulfill({ status: 422, json: { detail: vtSample } });
+        vtConfigured = Boolean(virustotal_api_key);
+      }
+      return ok({ ok: true, virustotal: { key_configured: vtConfigured } });
+    }
     if (endpoint === "/incidents") return ok({ items: [incident], total: 1 });
     if (endpoint === "/incidents/8/executions") return ok({ items: [] });
     if (endpoint === "/appeals")
@@ -149,7 +172,7 @@ async function scenario(browser, rank, owner = false) {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const wait = (text) => page.getByText(text, { exact: true }).first().waitFor();
   const last = (endpoint) => calls.findLast((call) => call.endpoint === endpoint);
-  const noLeak = async () =>
+  const noLeak = async (value = sample) =>
     assert.ok(
       !(await page.evaluate(
         (s) =>
@@ -159,7 +182,7 @@ async function scenario(browser, rank, owner = false) {
             JSON.stringify(sessionStorage),
             location.href,
           ].some((value) => value.includes(s)),
-        sample,
+        value,
       )),
     );
   try {
@@ -177,6 +200,7 @@ async function scenario(browser, rank, owner = false) {
         await absent('#chat-shadow,#staff-add,a[href*="rules"]');
         await go("rules?chat=42");
         await wait("Assigned");
+        await absent("#advanced-vision_enabled,#copy-to-org,#vt-key");
         assert.equal(new URL(page.url()).pathname, "/app/chats");
       }
       await go("settings");
@@ -245,15 +269,107 @@ async function scenario(browser, rank, owner = false) {
         await absent('#rules-chat-select option[value="43"],#rules-lols-key');
         await go("rules?chat=42");
         await loc("#rules-text").fill("New rules");
+        await loc("#advanced-vision_enabled").check();
+        await absent("#copy-to-org,#vt-key");
         await button("Сохранить настройки").click();
         await loc(".success-text").waitFor();
         const patch = last("/chats/42").fields;
         assert.equal(patch.settings.rules_text, "New rules");
+        assert.equal(patch.settings.advanced.vision_enabled, true);
         assert.ok(!("lols_api_key" in patch.settings || "admins" in patch.settings));
       }
     }
     if (rank === 5) {
+      await go("rules?chat=42");
+      const field = (name) => loc(`#advanced-${name}`);
+      await field("trust_threshold").waitFor();
+      assert.equal(await field("trust_threshold").inputValue(), "50");
+      assert.equal(await field("sticker_ttl_days").inputValue(), "7");
+      assert.equal(await field("warn_threshold").inputValue(), "0");
+      if (!owner) await absent("#copy-to-org");
+      else {
+        const copy = loc("#copy-to-org");
+        await field("trust_threshold").fill("101");
+        assert.ok(await copy.isDisabled());
+        await button("Сохранить настройки").click();
+        await page.getByText(/Порог доверия: укажите/).waitFor();
+        assert.ok(!last("/chats/42"));
+        const advanced = {
+          vision_enabled: true,
+          stt_enabled: true,
+          stickers_enabled: true,
+          trust_threshold: 85,
+          sticker_ttl_days: 10,
+          warn_threshold: 3,
+          warn_action: "ban",
+          warn_minutes: 90,
+          night_enabled: true,
+          night_start: 22,
+          night_end: 6,
+          utc_offset: -3,
+          captcha_enabled: true,
+          sandbox_minutes: 30,
+          join_check_enabled: true,
+          delete_types: ["photo", "voice", "custom_emoji", "join"],
+        };
+        for (const [name, value] of Object.entries(advanced)) {
+          if (Array.isArray(value)) for (const type of value) await loc(`#delete-${type}`).check();
+          else if (value === true) await field(name).check();
+          else if (typeof value === "number") await field(name).fill(String(value));
+          else await field(name).selectOption(value);
+        }
+        await button("Сохранить настройки").click();
+        await loc(".success-text").waitFor();
+        assert.deepEqual(last("/chats/42").fields.settings.advanced, advanced);
+        await loc("#rules-chat-select").selectOption("45");
+        await loc("#delete-photo:not(:checked)").waitFor();
+        assert.equal(await field("trust_threshold").inputValue(), "0");
+        assert.ok(!(await loc("#delete-photo").isChecked()));
+        await loc("#rules-chat-select").selectOption("42");
+        await loc("#delete-photo:checked").waitFor();
+        assert.ok(await loc("#delete-photo").isChecked());
+        page.once("dialog", (d) => d.dismiss());
+        await copy.click();
+        assert.ok(!last("/chats/42/copy-to-org"));
+        fail = true;
+        page.once("dialog", (d) => d.accept());
+        await copy.click();
+        await page.getByText(/Не удалось скопировать правила/).waitFor();
+        fail = false;
+        page.once("dialog", (d) => d.accept());
+        await copy.click();
+        await wait("Правила скопированы. Обновлено чатов: 1.");
+      }
       await go("llm");
+      const vt = loc("#vt-key");
+      assert.equal(await vt.getAttribute("type"), "password");
+      await vt.fill("invalid");
+      await button("Подключить VirusTotal").click();
+      assert.equal(last("/integrations").method, "GET");
+      fail = true;
+      await vt.fill(vtSample);
+      await button("Подключить VirusTotal").click();
+      await wait("Проверьте формат ключа VirusTotal.");
+      assert.ok(!(await vt.inputValue()));
+      await noLeak(vtSample);
+      fail = false;
+      for (const label of ["Подключить VirusTotal", "Заменить ключ VirusTotal"]) {
+        await vt.fill(vtSample);
+        await Promise.all([
+          page.waitForResponse((r) => r.url().endsWith("/integrations")),
+          button(label).click(),
+        ]);
+        await wait("Ключ VirusTotal сохранён.");
+        assert.ok(!(await vt.inputValue()));
+        await noLeak(vtSample);
+      }
+      page.once("dialog", (d) => d.dismiss());
+      await button("Удалить ключ VirusTotal").click();
+      assert.ok(vtConfigured);
+      page.once("dialog", (d) => d.accept());
+      await button("Удалить ключ VirusTotal").click();
+      await wait("Ключ VirusTotal удалён.");
+      assert.ok(!vtConfigured);
       await wait("Ключ не подключён");
       const key = loc("#byok-key");
       assert.equal(await key.getAttribute("type"), "password");

@@ -49,6 +49,7 @@ from app.services.event_service import (
 )
 from app.services.ingress import lock_binding
 from app.services.max_service import get_max_service, max_update_to_event
+from app.services.media_policy import AdapterEvent, media_plan
 from app.services.metrics_service import render_prometheus
 from app.services.metrics_service import snapshot as metrics_snapshot
 from app.services.readiness_service import check_readiness
@@ -318,11 +319,40 @@ async def api_ingest(
     return response
 
 
+@router.post("/internal/media-plan", dependencies=[Depends(require_internal)])
+async def internal_media_plan(
+    event: Event, session: AsyncSession = Depends(get_db)
+) -> dict[str, str | None]:
+    if (
+        event.platform != "telegram"
+        or event.type not in {"message", "edit"}
+        or not event.user
+        or not event.message
+    ):
+        return {"plan": None}
+    chat = await load_chat(session, event.platform, event.chat.external_id)
+    if not chat:
+        return {"plan": None}
+    org = await session.get(Organization, chat.org_id)
+    if not org or org.deleted_at or org.is_demo or org.status != "approved":
+        return {"plan": None}
+    if event.message.text == "/" and not event.message.attachments:
+        enabled = (chat.settings.advanced or {}).get("delete_types", []) if chat.settings else []
+        return {
+            "plan": "command"
+            if chat.status == "active" and chat.mode != "off" and "command" in enabled
+            else None
+        }
+    scoped = get_cache().scope(org_id=org.id, chat_id=chat.id)
+    plan = await media_plan(session, chat, org, event.user, event.message, scoped)
+    return {"plan": None if plan == "blocked" else plan}
+
+
 @router.post(
     "/internal/events", response_model=EventResponse, dependencies=[Depends(require_internal)]
 )
 async def internal_events(
-    event: Event,
+    event: AdapterEvent,
     session: AsyncSession = Depends(get_db),
 ) -> EventResponse:
     existing_chat = await load_chat(session, event.platform, event.chat.external_id)

@@ -933,6 +933,7 @@ async def test_commands_catalog_aliases_ds_variants_and_wipe(client: AsyncClient
         client,
         "-61006",
         "dmute",
+        args=["1h"],
         target={"user_id": "501", "message_id": "m-501"},
     )
     assert dmute["actions"][0]["type"] == "delete_message"
@@ -940,7 +941,7 @@ async def test_commands_catalog_aliases_ds_variants_and_wipe(client: AsyncClient
     assert mute_action["duration_minutes"] == 60
     assert mute_action.get("params", {}).get("mode") != "all_day"
 
-    smute = await _cmd(client, "-61006", "smute", target={"user_id": "501"})
+    smute = await _cmd(client, "-61006", "smute", args=["1h"], target={"user_id": "501"})
     assert smute["silent"] is True
     assert [a["type"] for a in smute["actions"]] == ["mute"]
     assert smute["actions"][0]["duration_minutes"] == 60

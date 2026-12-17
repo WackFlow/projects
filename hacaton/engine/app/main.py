@@ -231,6 +231,8 @@ def create_app() -> FastAPI:
             return JSONResponse({"detail": "Некорректные данные авторизации"}, status_code=422)
         if path.endswith(("/byok", "/byok/test", "/llm")):
             return JSONResponse({"detail": "Некорректные настройки ИИ"}, status_code=422)
+        if path.endswith("/integrations"):
+            return JSONResponse({"detail": "Некорректные настройки интеграций"}, status_code=422)
         return await request_validation_exception_handler(request, exc)
 
     application.include_router(routes_panel.router)

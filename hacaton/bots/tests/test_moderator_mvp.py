@@ -233,6 +233,9 @@ type Handler = Callable[[dict[str, Any]], dict[str, Any] | Awaitable[dict[str, A
 
 
 class FakeEngineClient:
+    async def media_plan(self, event: dict[str, Any]) -> str | None:
+        return None
+
     def __init__(
         self,
         *,
@@ -464,7 +467,11 @@ def test_parse_moderator_command_catalog_and_rejections() -> None:
 
 
 @pytest.mark.asyncio
-async def test_all_commands_except_link_go_to_engine_commands() -> None:
+async def test_all_commands_except_link_go_to_engine_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 0
+    monkeypatch.setattr("bots.common.telegram.monotonic", lambda: now)
     bot = FakeBot()
     bot.admin_ids = {10}
     client = FakeEngineClient(
@@ -569,6 +576,7 @@ async def test_all_commands_except_link_go_to_engine_commands() -> None:
     ]
 
     for message, command_name, expected in cases:
+        now += 2
         await moderator.on_message(
             message,
             cast(Bot, bot),
@@ -867,8 +875,9 @@ async def test_bot_added_sends_admin_rights_and_join_events() -> None:
     assert len(replies) == 1
     assert "Проверка прав бота" in replies[0]["text"]
     assert "Всё готово к модерации" in replies[0]["text"]
-    assert len(client.events) == 1
-    join = client.events[0]
+    assert len(client.events) == 2
+    join, service = client.events
+    assert service["message"]["attachments"] == [{"kind": "join"}]
     assert join["type"] == "join"
     assert join["platform"] == "telegram"
     assert join["chat"]["external_id"] == "-1006"
@@ -912,8 +921,9 @@ async def test_only_message_edit_join_events_and_no_callbacks() -> None:
         checker=checker,
         executor=executor,
     )
-    assert client.events[-1]["type"] == "join"
-    assert client.events[-1]["user"]["id"] == "12"
+    assert client.events[-2]["type"] == "join"
+    assert client.events[-2]["user"]["id"] == "12"
+    assert client.events[-1]["message"]["attachments"] == [{"kind": "join"}]
 
     sent_before = len(client.events)
     await _dispatch_message(
@@ -965,7 +975,7 @@ def test_build_dispatcher_includes_router(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.mark.asyncio
-async def test_left_chat_member_is_not_sent_as_event() -> None:
+async def test_left_chat_member_only_sent_as_service_message() -> None:
     bot = FakeBot()
     client = FakeEngineClient()
     executor = TelegramExecutor(bot)
@@ -984,7 +994,9 @@ async def test_left_chat_member_is_not_sent_as_event() -> None:
         checker=CachedAdminChecker(bot),
         executor=executor,
     )
-    assert client.events == []
+    assert len(client.events) == 1
+    assert client.events[0]["type"] == "message"
+    assert client.events[0]["message"]["attachments"] == [{"kind": "leave"}]
 
 
 @pytest.mark.asyncio

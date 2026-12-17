@@ -171,12 +171,15 @@ from app.services.plan_service import (
     set_org_plan,
 )
 from app.services.policy_service import (
+    apply_policy_config,
     bump_policy_version,
     create_initial_policy_version,
     export_policy_document,
     import_policy_document,
     list_policy_versions,
+    portable_policy,
     rollback_policy_version,
+    validate_advanced,
 )
 from app.services.quota_service import enforce_webhook_quota
 from app.services.settings import (
@@ -1774,7 +1777,7 @@ async def panel_import_policy(
     ctx: AuthContext = Depends(require_policy_editor),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    chat = await _owned_chat(session, ctx, chat_id)
+    chat = await _owned_chat(session, ctx, chat_id, lock=True)
     config = document.get("config")
     if (
         ctx.scoped
@@ -1824,7 +1827,7 @@ async def panel_rollback_policy(
     ctx: AuthContext = Depends(require_policy_editor),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    chat = await _owned_chat(session, ctx, chat_id)
+    chat = await _owned_chat(session, ctx, chat_id, lock=True)
     st = ensure_settings(chat)
     try:
         new_version = await rollback_policy_version(
@@ -2064,10 +2067,18 @@ async def me(
     }
 
 
-async def _owned_chat(session: AsyncSession, ctx: AuthContext, chat_id: int) -> Chat:
+async def _owned_chat(
+    session: AsyncSession, ctx: AuthContext, chat_id: int, *, lock: bool = False
+) -> Chat:
     if ctx.org is None:
         raise HTTPException(status_code=403, detail="Нет организации")
-    stmt = select(Chat).options(selectinload(Chat.settings)).where(Chat.id == chat_id)
+    stmt = (
+        select(Chat)
+        .options(selectinload(Chat.settings))
+        .where(Chat.id == chat_id, Chat.org_id == ctx.org.id)
+    )
+    if lock:
+        stmt = stmt.with_for_update()
     chat = (await session.execute(stmt)).scalar_one_or_none()
     if chat is None or chat.org_id != ctx.org.id or (ctx.scoped and chat.id not in ctx.ranks):
         raise HTTPException(status_code=404, detail="Чат не найден")
@@ -2113,6 +2124,7 @@ def _chat_dict(chat: Chat, ctx: AuthContext) -> dict[str, Any]:
             "content_filters": st.content_filters,
             "face_control": st.face_control,
             "join_requests": st.join_requests,
+            "advanced": validate_advanced(st.advanced or {}),
             "lols_api_key_configured": bool(st.lols_api_key_enc),
             "ro_until": st.ro_until.isoformat() if st.ro_until else None,
         },
@@ -2352,6 +2364,48 @@ async def panel_remove_staff(
     return await _change_staff(session, ctx, chat, user_id, None)
 
 
+@router.post("/chats/{chat_id}/copy-to-org")
+async def copy_policy_to_org(
+    chat_id: int,
+    ctx: AuthContext = Depends(require_full_org),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, int]:
+    if not ctx.owner or ctx.org is None:
+        raise HTTPException(403, "Копировать политику может только владелец организации")
+    # Lock in a stable order even when two different sources are requested.
+    stmt = (
+        select(Chat)
+        .options(selectinload(Chat.settings))
+        .where(Chat.org_id == ctx.org.id, Chat.status == "active")
+        .order_by(Chat.id)
+        .with_for_update()
+    )
+    chats = (await session.scalars(stmt)).all()
+    source = next((chat for chat in chats if chat.id == chat_id), None)
+    if source is None:
+        raise HTTPException(404, "Активный чат не найден")
+    if source.settings is None:
+        raise HTTPException(409, "В исходном чате нет настроек")
+    values = portable_policy(source, source.settings)
+    copied = 0
+    for chat in chats:
+        if chat.id == source.id:
+            continue
+        settings = ensure_settings(chat)
+        apply_policy_config(chat, settings, values)
+        await bump_policy_version(session, chat, settings, created_by_user_id=ctx.user.id)
+        copied += 1
+    await audit(
+        session,
+        org_id=ctx.org.id,
+        actor_user_id=ctx.user.id,
+        action="chat.policy.copy_to_org",
+        details={"chat_id": source.id, "version": source.policy_version, "copied": copied},
+    )
+    await session.commit()
+    return {"copied": copied}
+
+
 class ChatPatch(BaseModel):
     title: str | None = None
     mode: str | None = None
@@ -2370,7 +2424,7 @@ async def patch_chat(
     ctx: AuthContext = Depends(require_policy_editor),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    chat = await _owned_chat(session, ctx, chat_id)
+    chat = await _owned_chat(session, ctx, chat_id, lock=True)
     if ctx.scoped and (
         payload.model_fields_set - {"mode", "shadow_mode", "settings"}
         or payload.settings.keys() & {"admins", "lols_api_key", "clear_lols_api_key"}
@@ -2425,6 +2479,7 @@ async def patch_chat(
         "content_filters",
         "face_control",
         "join_requests",
+        "advanced",
     }
     for key, value in payload.settings.items():
         if key == "lols_api_key":
@@ -2452,6 +2507,11 @@ async def patch_chat(
             value = _validate_face_control(value, dict(st.face_control or {}))
         elif key == "join_requests":
             value = _validate_join_requests(value, dict(st.join_requests or {}))
+        elif key == "advanced":
+            try:
+                value = validate_advanced(value, st.advanced)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         setattr(st, key, value)
         policy_changed = True
     if st.review_threshold > st.block_threshold:
@@ -5339,6 +5399,9 @@ class IntegrationsPayload(BaseModel):
     vk_confirmation_code: str | None = Field(default=None, max_length=200)
     clear_vk_confirmation_code: bool = False
     max_bot_token: str | None = Field(default=None, max_length=1000)
+    virustotal_api_key: str | None = Field(
+        default=None, pattern=r"^([a-fA-F0-9]{64})?$", repr=False
+    )
 
 
 async def _vk_integration_dict(session: AsyncSession, org: Organization) -> dict[str, Any]:
@@ -5369,6 +5432,7 @@ async def get_integrations(
     return {
         "vk": await _vk_integration_dict(session, org),
         "max": {"token_configured": bool(org.max_bot_token_enc)},
+        "virustotal": {"key_configured": ctx.full_access and bool(org.virustotal_api_key_enc)},
         "notes": {
             "vk": "Бот сообщества видит беседы, только если его добавили. Доступны удаление сообщений, ответы и исключение участников; мута и ограничений в VK нет.",
             "max": "Доступны ответы и удаление сообщений через Bot API; часть действий модерации может быть недоступна и отображается честно.",
@@ -5388,6 +5452,9 @@ async def put_integrations(
         raise HTTPException(status_code=403, detail="Демо-организация не может изменять интеграции")
     org = await session.get(Organization, ctx.org.id)
     assert org is not None
+    if payload.virustotal_api_key is not None:
+        await require_full_org(ctx)
+        org.virustotal_api_key_enc = encrypt_secret(payload.virustotal_api_key) or None
     if payload.vk_group_id is not None:
         group_id = payload.vk_group_id.strip()
         if group_id and (not group_id.isdigit() or len(group_id) > 30):
@@ -5438,6 +5505,7 @@ async def put_integrations(
             "vk_callback_secret_configured": bool(org.vk_callback_secret_enc),
             "vk_confirmation_code_configured": bool(org.vk_confirmation_code_enc),
             "max_token_configured": bool(org.max_bot_token_enc),
+            "virustotal_key_configured": bool(org.virustotal_api_key_enc),
         },
     )
     await session.commit()
@@ -5448,6 +5516,7 @@ async def put_integrations(
         "ok": True,
         "vk": vk_data,
         "max": {"token_configured": bool(org.max_bot_token_enc)},
+        "virustotal": {"key_configured": ctx.full_access and bool(org.virustotal_api_key_enc)},
     }
 
 

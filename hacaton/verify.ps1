@@ -27,6 +27,7 @@ $pgBaseArgs = @("-h", $pgHost, "-p", "$pgPort", "-U", $pgUser, "-d", "postgres")
 
 # Verification isolation: never inherit application env/credentials or read real .env files.
 $verificationEnvNames = @(
+    "MALWAREBAZAAR_AUTH_KEY", "VIRUSTOTAL_API_KEY",
     "BRAND_NAME", "ENGINE_HOST", "ENGINE_PORT", "ENGINE_BASE_URL",
     "INTERNAL_SERVICE_TOKEN", "DATABASE_URL", "TEST_DATABASE_URL", "REDIS_URL",
     "CORS_ORIGINS", "SPACE_ALLOWED_ORIGINS", "ALLOWED_WEBHOOK_HOSTS",
@@ -321,7 +322,7 @@ Invoke-Section "7/8 Smoke API, operational scripts и Playwright E2E (real API/P
             throw "Smoke: /live вернул неожиданный ответ"
         }
         $ready = Invoke-RestMethod -Uri "http://127.0.0.1:$port/ready" -TimeoutSec 10
-        if (-not $ready.ready -or -not $ready.checks.database.ok -or -not $ready.checks.migrations.ok -or $ready.checks.migrations.current -ne "0019_byok") {
+        if (-not $ready.ready -or -not $ready.checks.database.ok -or -not $ready.checks.migrations.ok -or $ready.checks.migrations.current -ne "0023_trust") {
             throw "Smoke: /ready не ready: $($ready | ConvertTo-Json -Compress -Depth 6)"
         }
         Write-Host "  /live -> ok, /ready -> ready (PG + migrations 0019)" -ForegroundColor Green

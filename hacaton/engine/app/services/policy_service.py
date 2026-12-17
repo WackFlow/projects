@@ -4,12 +4,74 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.entities import Chat, ChatSettings, PolicyVersion
+
+
+class AdvancedPolicy(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    vision_enabled: bool = False
+    stt_enabled: bool = False
+    stickers_enabled: bool = False
+    trust_threshold: int = Field(default=50, ge=0, le=100)
+    sticker_ttl_days: int = Field(default=7, ge=1, le=365)
+    delete_types: list[
+        Literal[
+            "photo",
+            "video",
+            "voice",
+            "video_note",
+            "audio",
+            "document",
+            "sticker",
+            "animation",
+            "link",
+            "forward",
+            "contact",
+            "location",
+            "poll",
+            "channel",
+            "inline_bot",
+            "command",
+            "custom_emoji",
+            "game",
+            "join",
+            "leave",
+        ]
+    ] = Field(default_factory=list, max_length=20)
+    warn_threshold: int = Field(default=0, ge=0, le=100)
+    warn_action: Literal["mute", "ban"] = "mute"
+    warn_minutes: int = Field(default=60, ge=1, le=525600)
+    night_enabled: bool = False
+    night_start: int = Field(default=23, ge=0, le=23)
+    night_end: int = Field(default=7, ge=0, le=23)
+    utc_offset: int = Field(default=0, ge=-12, le=14)
+    captcha_enabled: bool = False
+    sandbox_minutes: int = Field(default=0, ge=0, le=10080)
+    join_check_enabled: bool = False
+
+
+def validate_advanced(value: Any, current: dict[str, Any] | None = None) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError("advanced: нужен JSON-объект")
+    try:
+        policy = AdvancedPolicy.model_validate({**(current or {}), **value})
+    except ValidationError as exc:
+        field = exc.errors(include_input=False)[0]["loc"][0]
+        if field not in AdvancedPolicy.model_fields:
+            raise ValueError("advanced: неизвестное поле") from exc
+        raise ValueError(f"advanced.{field}: некорректное значение") from exc
+    if policy.night_enabled and policy.night_start == policy.night_end:
+        raise ValueError("advanced: начало и конец ночного режима должны отличаться")
+    if len(set(policy.delete_types)) != len(policy.delete_types):
+        raise ValueError("advanced.delete_types: повторяющиеся типы")
+    return policy.model_dump()
 
 
 def policy_snapshot(chat: Chat, settings: ChatSettings) -> dict[str, Any]:
@@ -32,6 +94,7 @@ def policy_snapshot(chat: Chat, settings: ChatSettings) -> dict[str, Any]:
         "content_filters": deepcopy(dict(settings.content_filters or {})),
         "face_control": deepcopy(dict(settings.face_control or {})),
         "join_requests": deepcopy(dict(settings.join_requests or {})),
+        "advanced": validate_advanced(settings.advanced or {}),
         "lols_api_key_configured": bool(settings.lols_api_key_enc),
         "ro_until": settings.ro_until.isoformat() if settings.ro_until else None,
     }
@@ -115,6 +178,7 @@ POLICY_MUTABLE_FIELDS = (
     "content_filters",
     "face_control",
     "join_requests",
+    "advanced",
 )
 POLICY_JSON_FIELDS = {
     "enabled_categories",
@@ -128,6 +192,32 @@ POLICY_JSON_FIELDS = {
     "face_control",
     "join_requests",
 }
+
+
+def portable_policy(chat: Chat, settings: ChatSettings) -> dict[str, Any]:
+    # Opt in fields explicitly: access lists, credentials, temporary restrictions,
+    # delivery configuration and shadow mode must remain local to each chat.
+    snapshot = policy_snapshot(chat, settings)
+    return {
+        key: snapshot[key]
+        for key in (
+            "mode",
+            "review_threshold",
+            "block_threshold",
+            "enabled_categories",
+            "custom_rules_text",
+            "rules_text",
+            "welcome_text",
+            "stop_words",
+            "punishment_matrix",
+            "link_policy",
+            "antiraid",
+            "content_filters",
+            "face_control",
+            "join_requests",
+            "advanced",
+        )
+    }
 
 
 def export_policy_document(chat: Chat, settings: ChatSettings) -> dict[str, Any]:
@@ -164,6 +254,8 @@ def validate_policy_document(document: Any) -> dict[str, Any]:
             if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 100:
                 raise ValueError(f"{field}: нужно число 0..100")
             result[field] = value
+        elif field == "advanced":
+            result[field] = validate_advanced(value)
         elif field in POLICY_JSON_FIELDS:
             if not isinstance(
                 value,
@@ -252,6 +344,8 @@ async def rollback_policy_version(
     if row is None:
         raise LookupError("Версия политики не найдена")
     config = dict(row.config or {})
+    # Versions saved before 0020 had no advanced features enabled.
+    config.setdefault("advanced", {})
     if preserve_admins:
         config.pop("admins", None)
     values = validate_policy_document({"schema_version": "1.0", "config": config})

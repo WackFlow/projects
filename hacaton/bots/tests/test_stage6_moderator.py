@@ -304,13 +304,14 @@ async def _dispatch_message(
     *,
     bot: FakeBot,
     client: FakeEngine,
+    executor: TelegramExecutor | None = None,
 ) -> None:
     await moderator.on_message(
         message,
         cast(Bot, bot),
         cast(EngineClient, client),
         _settings(),
-        TelegramExecutor(bot),
+        executor or TelegramExecutor(bot),
         CachedAdminChecker(bot),  # type: ignore[arg-type]
     )
 
@@ -494,7 +495,7 @@ async def test_stage6_commands_go_to_engine_with_targets_args_meta() -> None:
             "smute",
             {"user_id": "123456", "username": None, "message_id": None},
             "флуд",
-            ["флуд"],
+            [],
             {"text": "", "reply_message_id": None, "duration_minutes": 10},
         ),
         (
@@ -1036,6 +1037,66 @@ async def test_rank_requires_live_superiority(status: str) -> None:
     client.commands.clear()
     await _dispatch_message(message, bot=bot, client=client)
     assert not client.commands
+
+
+def test_command_window_and_sender_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 0
+    monkeypatch.setattr("bots.common.telegram.monotonic", lambda: now)
+    executor = TelegramExecutor(FakeBot())
+    executor.remember_sender(-1, "Example", 20)
+    assert executor.recent_sender(-1, "example") == 20
+    assert executor.recent_sender(-2, "example") is None
+    assert all(executor.allow_command(10) for _ in range(8))
+    assert not executor.allow_command(10) and executor.allow_command(11)
+    now = 10
+    assert executor.allow_command(10)
+    now = 3600
+    assert executor.recent_sender(-1, "example") is None
+
+
+@pytest.mark.asyncio
+async def test_rank_reply_and_verified_recent_sender() -> None:
+    bot = FakeBot()
+    bot.admin_ids.add(10)
+    client = FakeEngine()
+    executor = TelegramExecutor(bot)
+    message = _message(text="/rank helper", reply_to_message=_reply_message(50, 42))
+    await _dispatch_message(message, bot=bot, client=client, executor=executor)
+    assert client.commands[-1]["args"] == ["42", "helper"]
+    message.text = "/rank @Example moderator"
+    await _dispatch_message(message, bot=bot, client=client, executor=executor)
+    assert len(client.commands) == 1 and "числовой ID" in bot.calls[-1][1]["text"]
+    executor.remember_sender(message.chat.id, "example", 43)
+    bot.member_overrides[43] = SimpleNamespace(status="member", user=_user(43, username="other"))
+    await _dispatch_message(message, bot=bot, client=client, executor=executor)
+    assert len(client.commands) == 1
+    bot.member_overrides[43].user.username = "example"
+    await _dispatch_message(message, bot=bot, client=client, executor=executor)
+    assert client.commands[-1]["args"] == ["43", "moderator"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["warn", "mute"])
+async def test_single_public_notice(command: str) -> None:
+    bot = FakeBot()
+    bot.admin_ids.add(10)
+    actions = [
+        {
+            "type": "warn" if command == "warn" else "reply",
+            "text": "&lt;reason&gt;",
+            "params": {"escaped_html": True},
+        }
+    ]
+    if command == "mute":
+        actions.insert(0, {"type": "mute", "user_id": "42", "duration_minutes": 10})
+    client = FakeEngine(
+        command_handler=lambda _: {"ok": True, "actions": actions, "text": "<reason>"}
+    )
+    await _dispatch_message(_message(text=f"/{command} 42 10m"), bot=bot, client=client)
+    sent = [data for method, data in bot.calls if method == "send_message"]
+    assert (
+        len(sent) == 1 and sent[0]["text"] == "&lt;reason&gt;" and sent[0]["parse_mode"] == "HTML"
+    )
 
 
 @pytest.mark.asyncio

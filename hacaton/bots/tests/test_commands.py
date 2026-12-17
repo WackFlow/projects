@@ -12,7 +12,7 @@ from bots.common.commands import (
 
 def test_parse_prefixes_and_aliases() -> None:
     for prefix in ("/", "!", "."):
-        parsed = parse_command(f"{prefix}ban @spammer 2 дня флуд")
+        parsed = parse_command(f"{prefix}ban @spammer 2d флуд")
         assert parsed is not None
         assert parsed.command == "ban"
         assert parsed.target_username == "spammer"
@@ -124,7 +124,24 @@ def test_duration_parser() -> None:
     assert parse_duration_minutes("2h") == 120
     assert parse_duration_minutes("1d") == 1440
     assert parse_duration_minutes("3d") == 4320
-    assert parse_duration_minutes("1w") == 10080
+    assert parse_duration_minutes("1s") == 1
+    assert parse_duration_minutes("61s") == 2
+    assert parse_duration_minutes("365d") == 525600
+    for token in (
+        "1w",
+        "2 дня",
+        "0m",
+        "-1m",
+        "1/100m",
+        "0.001m",
+        "'1 / 100'm",
+        "2 h",
+        "2h!",
+        "366d",
+    ):
+        assert parse_duration_minutes(token) is None
+        parsed = parse_command(f"/mute @user {token} 10m")
+        assert parsed and parsed.duration_minutes is None and parsed.args == [*token.split(), "10m"]
     assert parse_duration_minutes("мусор") is None
 
 

@@ -2,13 +2,22 @@
 
 ## CURRENT_STATE
 
+### Wave 3: local verification
+
+Source migration chain: `0019_byok` → `0020_advanced` → `0021_antivirus` → `0022_protection` → `0023_trust`. [Panel and adapter contracts](docs/API_GUIDE.md#панель-wave-3).
+
+- Local verification: engine 600 passed, 1 skipped; bots 218 passed. Acceptance reruns: 34 engine, 26 bot. Holdout: 0/100 false positives, 94.33% recall.
+- Disposable Alembic cycle, both web builds and desktop/mobile browser checks passed with local PostgreSQL and Redis. Provider and Telegram calls used offline doubles; live checks and deployment remain separate operator gates.
+
+### Earlier waves and historical results
+
 - Wave 2: mandatory Telegram identity, SMTP email verification and recovery, organization BYOK and owner-granted panel ranks. Release gates include loopback SMTP delivery, Telegram binding, rank boundaries and the Alembic cycle. Live mail, bot and model provider checks require separate operator approval.
 
 - Wave 1: Telegram permissions and delivery, explicit group linking, private command replies, transliteration, panel integrations and rules. Organization sync covered by both code and deep-link tests on disposable PostgreSQL. Live provider checks and VPS rollout are separate operator gates.
 
 - Phase 8 local release baseline: `release-phase8-green` (parent `ab89074`). Benchmark: 1,000 requests at 12.0 req/s with LLM disabled (BENCH.md). Hosted CI and live rollout not verified.
 - Phase 7 full synchronous `verify.ps1` exit 0: engine 330 passed/1 skipped, vertical slice 34 passed, bots 143 passed, moderator 24 passed, basedpyright 0 errors/0 warnings, web + Space builds (4 Biome warnings), eval + mock L2, smoke, two real-stack browser flows, secret scan and Git checks passed. Alembic `base -> head -> base -> head` on disposable DB.
-- Current Alembic source head: `0015_integrations`; committed head `0015_integrations`.
+- Phase 8 Alembic baseline: `0015_integrations`.
 - Phase 8: synchronous full verification exit 0 with the same counts as Phase 7. Root `ws check`: 473 passed/1 skipped, zero basedpyright errors (including migrations, bots, scripts and tests), Ruff passed. Holdout binary P/R/F1 1.0000/0.9033/0.9492, 0/100 clean false positives.
 - On resumption: read this file and `git log -n 5 --oneline` first. Continue at the first unchecked item. Update after each sub-deliverable and before each commit. Do not advance without a synchronous, full `verify.ps1` exit 0 and the named phase commit. Exercise every migration both ways on a disposable DB. Never inspect `.env` or credentials, spend on live providers, or deploy remotely.
 - Preserve approval/onboarding, Playground, Demo, all three Telegram bots, VK, networks/gban, signed webhooks, BYOK analytics, and the Space build.

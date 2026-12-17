@@ -5,8 +5,9 @@ from __future__ import annotations
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
+from html import escape
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache.base import Cache, get_cache
@@ -48,7 +49,7 @@ PUBLIC_COMMANDS = {
 }
 
 HELP_TEXT = """Команды модерации (префиксы / ! .; работают русские синонимы):
-Наказания: warn/пред/варн, unwarn/анварн, warns, mute/мут, dmute, smute, unmute/размут, mute_media, mute_inline, mute_invite, mute_polls, ban/бан, pban, dban, sban, unban/разбан, kick/кик, dkick, skick, banlist, warnlist. Цель — ответом, @username или id. Время: 1m, 1h, 1d, «2 дня». Причина — следующей строкой. d* удаляет триггерное сообщение, s* работает тихо.
+Наказания: warn/пред/варн, unwarn/анварн, warns, mute/мут, dmute, smute, unmute/размут, mute_media, mute_inline, mute_invite, mute_polls, ban/бан, pban, dban, sban, unban/разбан, kick/кик, dkick, skick, banlist, warnlist. Цель — ответом, @username или id. Время: 60s, 1m, 1h, 1d. Причина — следующей строкой. d* удаляет триггерное сообщение, s* работает тихо.
 Анти-рейд: kickall, kickalloff, kickallnew, kick_active, ro [срок], rooff, raid, raidoff, unmuteall, unbanall, autokick.
 Чистка: dm, wipe, purge, purge_user, kick_deleted.
 Списки и права: wl/whitelist/белыйсписок, addwl, delwl, un, botaddadmin, botdeladmin, reload_admins, filter_stop_word, diag.
@@ -58,35 +59,20 @@ HELP_TEXT = """Команды модерации (префиксы / ! .; раб
 Служебные: ping, id, chat, help, check/проверка, mode, threshold, diag/диаг."""
 
 TELEGRAM_HELP = """
-Telegram: /staff, /rank <ID> helper|moderator|senior|remove, /dryrun on|off|status, /del ответом."""
+Telegram: /staff, /rank [ID или @username] helper|moderator|senior|remove (или ответом), /dryrun on|off|status, /del ответом."""
 
 STOP_WORDS_HELP = "Использование: filter_stop_word add <слово> | del <слово> | list"
 
-DURATION_RE = re.compile(
-    r"(\d+)\s*(секунд\w*|сек\w*|s|sec|минут\w*|мин\w*|m|min|час\w*|ч|h|hour|дн\w*|день|дня|д|d|day|недел\w*|w|week|месяц\w*)",
-    re.IGNORECASE,
-)
+MAX_MINUTES = 365 * 1440
+MUTES = {"mute", "smute", "dmute", "mute_media", "mute_inline", "mute_invite", "mute_polls"}
+COUNT_DEFAULTS = {"topmsg": 10, "lastlog": 5, "purge": 50, "purge_user": 50, "wipe": 20}
 
 
 def parse_duration_minutes(text: str) -> int | None:
-    match = DURATION_RE.search(text.lower())
-    if not match:
+    if not re.fullmatch(r"[1-9][0-9]{0,7}[smhd]", text):
         return None
-    amount = int(match.group(1))
-    unit = match.group(2).lower()
-    if unit.startswith(("сек", "s")) and not unit.startswith("сл"):
-        return max(1, amount // 60) if amount >= 60 else 1
-    if unit.startswith(("мин", "m")):
-        return amount
-    if unit.startswith(("час", "ч", "h")):
-        return amount * 60
-    if unit.startswith(("дн", "день", "дня", "д", "d")):
-        return amount * 1440
-    if unit.startswith(("недел", "w")):
-        return amount * 10080
-    if unit.startswith("месяц"):
-        return amount * 43200
-    return amount
+    seconds = int(text[:-1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[text[-1]]
+    return (seconds + 59) // 60 if seconds <= MAX_MINUTES * 60 else None
 
 
 async def _resolve_target(session: AsyncSession, chat: Chat, req: CommandRequest) -> str | None:
@@ -94,15 +80,16 @@ async def _resolve_target(session: AsyncSession, chat: Chat, req: CommandRequest
         return str(req.target.user_id)
     if req.target.username:
         username = req.target.username.lstrip("@").lower()
-        stmt = select(UserActivity).where(
-            UserActivity.chat_id == chat.id,
-            UserActivity.username.is_not(None),
+        stmt = (
+            select(UserActivity.platform_user_id)
+            .where(
+                UserActivity.chat_id == chat.id,
+                func.lower(UserActivity.username) == username,
+            )
+            .limit(2)
         )
-        rows = list((await session.execute(stmt)).scalars().all())
-        for row in rows:
-            if (row.username or "").lower() == username:
-                return row.platform_user_id
-        return None
+        ids = (await session.scalars(stmt)).all()
+        return ids[0] if len(ids) == 1 else None
     return None
 
 
@@ -147,15 +134,19 @@ def _reason(req: CommandRequest, default: str = "нарушение правил
     return default
 
 
-def _duration_from(req: CommandRequest, default_minutes: int) -> int:
-    if req.meta.get("duration_minutes"):
-        try:
-            return max(1, int(req.meta["duration_minutes"]))
-        except (TypeError, ValueError):
-            pass
-    joined = " ".join(req.args)
-    parsed = parse_duration_minutes(joined)
-    return parsed or default_minutes
+def _duration_from(req: CommandRequest) -> int | None:
+    if "duration_minutes" in req.meta:
+        value = req.meta["duration_minutes"]
+        if type(value) is int and 1 <= value <= MAX_MINUTES and not req.args:
+            return value
+        return None
+    return parse_duration_minutes(req.args[0]) if len(req.args) == 1 else None
+
+
+def _short(text: str) -> str:
+    # Telegram counts UTF-16 units, not Python code points.
+    encoded = text.encode("utf-16-le", "replace")
+    return text if len(encoded) <= 8190 else encoded[:8188].decode("utf-16-le", "ignore") + "…"
 
 
 def _error(text: str) -> CommandResult:
@@ -230,6 +221,8 @@ async def handle_command(
     cache: Cache | None = None,
 ) -> CommandResult:
     cache = cache or get_cache()
+    if await cache.incr(f"commands:{req.platform}:{req.actor.id}", 10) > 35:
+        return CommandResult(ok=False, silent=True, error="Слишком много команд.")
     brand = await get_brand_name(session)
     chat = await load_chat(session, req.platform, req.chat.external_id)
     if chat is None:
@@ -309,6 +302,11 @@ async def handle_command(
             return await denied("Недостаточно прав для этой команды.")
 
     result = await _execute_command(session, req, cache, chat, settings, org, cmd, brand)
+    if result.text:
+        result.text = _short(result.text)
+    for action in result.actions:
+        if action.text:
+            action.text = _short(action.text)
     if result.ok and delegated_rank and cmd not in {"staff", "diag", "dryrun"}:
         await audit(
             session,
@@ -337,6 +335,22 @@ async def _execute_command(
     cmd: str,
     brand: str,
 ) -> CommandResult:
+    count = COUNT_DEFAULTS.get(cmd, 0)
+    if count and req.args:
+        maximum = 50 if cmd in {"topmsg", "lastlog"} else 100
+        if len(req.args) != 1 or not re.fullmatch(r"[1-9][0-9]*", req.args[0]):
+            return _error(f"Укажите целое число от 1 до {maximum}.")
+        count = maximum if len(req.args[0]) > 3 else min(maximum, int(req.args[0]))
+    duration = None
+    required_duration = MUTES | {"gmute", "dm", "kickallnew", "kick_newbies"}
+    if cmd in required_duration | {"ro", "unmuteall", "unbanall"}:
+        duration = _duration_from(req)
+        if duration is None and (
+            cmd in required_duration or req.args or "duration_minutes" in req.meta
+        ):
+            return _error(
+                "Неверный формат времени: целое число и s, m, h или d без пробелов (1s–365d, округление вверх до минуты). Пример: 15m."
+            )
     if cmd == "staff":
         staff = await chat_staff.list_staff(session, chat)
         lines = [f"{row['user_id']}: {row['rank']}" for row in staff[:100]]
@@ -344,7 +358,7 @@ async def _execute_command(
             lines.append(f"Ещё: {len(staff) - 100}")
         return CommandResult(text="Команда чата:\n" + ("\n".join(lines) or "Ранги не назначены."))
     if cmd == "rank":
-        usage = "Использование: /rank <ID> helper|moderator|senior|remove"
+        usage = "Использование: /rank [ID или @username] helper|moderator|senior|remove или ответом на сообщение."
         if len(req.args) != 2:
             return _error(usage)
         user_id, value = req.args
@@ -491,6 +505,7 @@ async def _execute_command(
             return _error("Что проверить? Использование: check <текст>")
         outcome = await analyze_text(
             session,
+            user_id=req.actor.id,
             text=text,
             review_threshold=settings.review_threshold,
             block_threshold=settings.block_threshold,
@@ -578,7 +593,7 @@ async def _execute_command(
             select(Incident)
             .where(Incident.chat_id == chat.id)
             .order_by(Incident.id.desc())
-            .limit(5)
+            .limit(count)
         )
         rows = list((await session.execute(stmt)).scalars().all())
         if not rows:
@@ -638,7 +653,7 @@ async def _execute_command(
             select(UserActivity)
             .where(UserActivity.chat_id == chat.id)
             .order_by(UserActivity.messages_count.desc())
-            .limit(10)
+            .limit(count)
         )
         rows = list((await session.execute(stmt)).scalars().all())
         if not rows:
@@ -655,9 +670,6 @@ async def _execute_command(
             actions=[Action(type="bot_diag")],
         )
     if cmd == "ro":
-        duration = _duration_from(req, 0) or None
-        if duration is None and req.args and str(req.args[0]).isdigit():
-            duration = max(1, int(str(req.args[0])))
         settings.lockdown = True
         settings.ro_until = datetime.now(UTC) + timedelta(minutes=duration) if duration else None
         await session.flush()
@@ -842,6 +854,8 @@ async def _execute_command(
     ):
         return _error("Укажите цель: ответом на сообщение, @username или id.")
     if cmd == "warn":
+        # Serialize warnings and removals, including a user's first warning.
+        await session.scalar(select(Chat.id).where(Chat.id == chat.id).with_for_update())
         session.add(
             Strike(
                 chat_id=chat.id,
@@ -852,20 +866,56 @@ async def _execute_command(
             )
         )
         activity = await _ensure_activity(session, chat, str(target_id), req.target.username)
-        activity.warnings_count += 1
         activity.strikes_count += 1
         await session.flush()
-        actions = [Action(type="warn", user_id=str(target_id), text=reason)]
+        active = (
+            await session.scalar(
+                select(func.count(Strike.id)).where(
+                    Strike.chat_id == chat.id,
+                    Strike.platform_user_id == str(target_id),
+                    Strike.kind == "warn",
+                    Strike.active.is_(True),
+                )
+            )
+            or 0
+        )
+        activity.warnings_count = active
+        policy = settings.advanced or {}
+        threshold = policy.get("warn_threshold", 0)
+        kind = policy.get("warn_action", "mute")
+        minutes = policy.get("warn_minutes", 60)
+        actions = []
+        notice = f"⚠️ {escape(str(req.target.username or target_id)[:64])}: предупреждение №{active}. {escape(reason[:550])}"
+        if (
+            chat.platform == "telegram"
+            and not (chat.shadow_mode or org.shadow_mode)
+            and type(threshold) is int
+            and 1 <= threshold <= 100
+            and active == threshold
+            and (
+                kind == "ban"
+                or (kind == "mute" and type(minutes) is int and 1 <= minutes <= MAX_MINUTES)
+            )
+        ):
+            sanction = Action(
+                type=kind,
+                user_id=str(target_id),
+                duration_minutes=minutes if kind == "mute" else None,
+            )
+            await _plan_sanction(session, chat, req, sanction, f"Порог предупреждений: {active}")
+            actions.append(sanction)
+            notice += "\nПорог достигнут: " + (
+                "бан." if kind == "ban" else f"мут на {minutes} мин."
+            )
         if not req.quiet:
             actions.append(
-                Action(type="reply", text=f"⚠️ {req.target.username or target_id}: {reason}")
+                Action(
+                    type="warn", user_id=str(target_id), text=notice, params={"escaped_html": True}
+                )
             )
-        return CommandResult(
-            text=f"Предупреждение выдано {req.target.username or target_id}.",
-            actions=actions,
-            silent=req.quiet,
-        )
+        return CommandResult(actions=actions, silent=req.quiet)
     if cmd == "unwarn":
+        await session.scalar(select(Chat.id).where(Chat.id == chat.id).with_for_update())
         stmt = (
             select(Strike)
             .where(
@@ -881,6 +931,8 @@ async def _execute_command(
         if strike is None:
             return _error("У пользователя нет активных предупреждений.")
         strike.active = False
+        activity = await _ensure_activity(session, chat, str(target_id), req.target.username)
+        activity.warnings_count = max(0, activity.warnings_count - 1)
         await session.flush()
         return CommandResult(
             text=f"Предупреждение снято с {req.target.username or target_id}.",
@@ -910,22 +962,8 @@ async def _execute_command(
             return CommandResult(text="Предупреждений нет.")
         lines = [f"{r.platform_user_id}: {r.reason[:60]}" for r in rows]
         return CommandResult(text="Предупреждения:\n" + "\n".join(lines))
-    if cmd in {
-        "mute",
-        "dmute",
-        "smute",
-        "mute_media",
-        "mute_inline",
-        "mute_invite",
-        "mute_polls",
-    }:
-        default_minutes = {
-            "mute_media": 1440,
-            "mute_inline": 1440,
-            "mute_invite": 1440,
-            "mute_polls": 1440,
-        }.get(cmd, 60)
-        minutes = _duration_from(req, default_minutes)
+    if cmd in MUTES:
+        minutes = duration
         mode = {
             "mute_media": "media",
             "mute_inline": "inline",
@@ -946,12 +984,12 @@ async def _execute_command(
             actions.append(
                 Action(
                     type="reply",
-                    text=f"🔇 {req.target.username or target_id} ограничен на {minutes} мин.: {reason}",
+                    text=f"🔇 {escape(str(req.target.username or target_id)[:64])} ограничен на {minutes} мин.: {escape(reason[:550])}",
+                    params={"escaped_html": True},
                 )
             )
         await _plan_sanction(session, chat, req, action, reason)
         return CommandResult(
-            text=f"Мут {minutes} мин. выдан {req.target.username or target_id}.",
             actions=actions,
             silent=silent,
         )
@@ -1079,7 +1117,7 @@ async def _execute_command(
             return CommandResult(text=f"Стоп-слово удалено: {word}")
         return CommandResult(text=STOP_WORDS_HELP)
     if cmd == "dm":
-        minutes = _duration_from(req, 60)
+        minutes = duration
         actions = [
             Action(type="delete_user_messages", user_id=str(target_id), params={"minutes": minutes})
         ]
@@ -1089,16 +1127,11 @@ async def _execute_command(
             text=f"Удаление сообщений {req.target.username or target_id}.", actions=actions
         )
     if cmd == "purge":
-        count = int(req.args[0]) if req.args and req.args[0].isdigit() else 50
         return CommandResult(
             text=f"Удаление последних {count} сообщений.",
             actions=[Action(type="delete_range", params={"count": count})],
         )
     if cmd == "purge_user":
-        count = 50
-        for arg in req.args:
-            if arg.isdigit():
-                count = int(arg)
         return CommandResult(
             text=f"Удаление до {count} сообщений пользователя {req.target.username or target_id}.",
             actions=[
@@ -1106,11 +1139,6 @@ async def _execute_command(
             ],
         )
     if cmd == "wipe":
-        count = 20
-        joined_args = " ".join(req.args or [])
-        match = re.search(r"\d+", joined_args)
-        if match:
-            count = max(1, min(100, int(match.group(0))))
         token = secrets.token_urlsafe(18)
         scoped = cache.scope(org_id=chat.org_id, chat_id=chat.id)
         await scoped.set(
@@ -1155,7 +1183,7 @@ async def _execute_command(
             actions=[Action(type="unrestrict_chat", params={"lockdown": False})],
         )
     if cmd in {"kickallnew", "kick_newbies"}:
-        minutes = _duration_from(req, 60)
+        minutes = duration
         return CommandResult(
             text=f"Кик новичков за последние {minutes} мин.",
             actions=[Action(type="kick_new", params={"minutes": minutes})],
@@ -1178,8 +1206,7 @@ async def _execute_command(
         )
     if cmd in {"unmuteall", "unbanall"}:
         kind = "mute" if cmd == "unmuteall" else "ban"
-        period_text = " ".join(req.args)
-        minutes = parse_duration_minutes(period_text) if period_text else None
+        minutes = duration
         stmt = select(Strike).where(
             Strike.chat_id == chat.id, Strike.kind == kind, Strike.active.is_(True)
         )
@@ -1276,7 +1303,7 @@ async def _execute_command(
                 )
             )
         elif cmd == "gmute":
-            minutes = _duration_from(req, 60)
+            minutes = duration
             actions.append(
                 Action(
                     type="mute",

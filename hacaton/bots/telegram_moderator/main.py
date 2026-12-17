@@ -33,6 +33,8 @@ from bots.common.telegram import (
     message_to_event,
     user_to_dict,
 )
+from bots.telegram_moderator import protection
+from bots.telegram_moderator.media import prepare_media
 from bots.telegram_moderator.ux import (
     HELP_TEXT,
     PRIVATE_COMMANDS,
@@ -169,7 +171,7 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "un": "Снять наказания",
     "diag": "Проверить права бота в группе · в ЛС",
     "staff": "Список модераторов · в ЛС",
-    "rank": "Ранг: ID helper|moderator|senior|remove",
+    "rank": "Ранг: ответом, ID или @username + helper|moderator|senior|remove",
     "dryrun": "Тестовый режим: on|off|status",
     "del": "Удалить сообщение в ответе",
     "report": "Пожаловаться ответом на сообщение",
@@ -645,9 +647,11 @@ async def _execute_moderation(
     command: str,
     response: dict[str, Any],
     actions: list[dict[str, Any]],
-) -> None:
-    chat_id = message.chat.id
-    operations = [a for a in actions if a["type"] != "reply"]
+    *,
+    report_group: int | None = None,
+) -> bool:
+    chat_id = report_group or message.chat.id
+    operations = [a for a in actions if a["type"] not in {"reply", "warn"}]
     allowed = await executor.can_execute(chat_id, operations)
     if allowed:
         results = await execute_actions(operations, executor, chat_id=str(chat_id))
@@ -658,7 +662,7 @@ async def _execute_moderation(
     journal = _journal_items(
         chat_id=chat_id,
         incident_id=None,
-        message_id=message.message_id,
+        message_id=message.message_id if report_group is None else None,
         actions=operations,
         results=results,
         verdict=_command_verdict(command, {**response, "ok": not failed, "text": None}),
@@ -690,9 +694,10 @@ async def _execute_moderation(
             text = "Команда выполнена частично. " + text
         if unsynced:
             text += " Не удалось подтвердить запись результата в журнале. Проверьте состояние в Telegram."
-        await private_reply(message, executor, text, delete=False)
+        if report_group is None:
+            await private_reply(message, executor, text, delete=False)
     elif not response.get("silent"):
-        replies = [a for a in actions if a["type"] == "reply"][:1]
+        replies = [a for a in actions if a["type"] in {"reply", "warn"}][:1]
         if replies:
             sent = await execute_actions(replies, executor, chat_id=str(chat_id))
             inline.extend(
@@ -706,6 +711,7 @@ async def _execute_moderation(
                 )
             )
     await _report_action_results(client, inline)
+    return bool(operations) and not failed and not unsynced
 
 
 async def _handle_command(
@@ -831,7 +837,20 @@ async def _handle_command(
     raw_actions = response.get("actions") or []
     actions = _attach_reply_target(raw_actions, message.message_id)
     result_text = response.get("text")
-    if result_text and not response.get("silent"):
+    if parsed.command == "purge":
+        for action in actions:
+            if action["type"] == "delete_range":
+                params = action.setdefault("params", {})
+                count = params.get("count")
+                if type(count) is int and 1 <= count <= 100:
+                    params["message_ids"] = list(
+                        range(max(1, message.message_id - count), message.message_id)
+                    )
+    if (
+        result_text
+        and not response.get("silent")
+        and not any(a["type"] in {"warn", "reply"} for a in actions)
+    ):
         actions.append(_reply_action(str(result_text), message.message_id))
     if not actions:
         return
@@ -891,6 +910,36 @@ async def on_new_chat_members(
         await _handle_event(event, None, client, executor)
 
 
+async def _deliver_message(
+    event: dict[str, Any],
+    message: Message,
+    bot: Bot,
+    client: EngineClient,
+    executor: TelegramExecutor,
+) -> None:
+    payload = event["message"]
+    kinds = {item["kind"] for item in payload["attachments"]}
+    if not payload["text"] and not kinds:
+        return
+    plans = {
+        "hash": {"document"},
+        "vision": {"photo", "animation"},
+        "stt": {"voice", "video_note"},
+        "stickers": {"sticker"},
+    }
+    if any(kinds & supported for supported in plans.values()):
+        try:
+            async with asyncio.timeout(2):
+                plan = await client.media_plan(event)
+        except (EngineError, TimeoutError, ValueError):
+            plan = None
+        if plan in plans and kinds & plans[plan]:
+            data = await prepare_media(message, bot, plan)
+            if data:
+                event = {**event, "media": {"kind": plan, "data": data}}
+    await _handle_event(event, message, client, executor)
+
+
 async def on_message(
     message: Message,
     bot: Bot,
@@ -905,7 +954,12 @@ async def on_message(
         parsed_dm = parse_command(
             message.text or "", bot_username=settings.telegram_moderator_bot_username or None
         )
-        if parsed_dm and parsed_dm.command in {"help", "start"}:
+        if (
+            parsed_dm
+            and parsed_dm.command in {"help", "start"}
+            and message.from_user
+            and executor.allow_command(message.from_user.id)
+        ):
             await private_reply(message, executor, HELP_TEXT)
         return
     if message.new_chat_members:
@@ -918,17 +972,22 @@ async def on_message(
             checker,
             event_update=event_update,
         )
-        return
-    if getattr(message, "left_chat_member", None) is not None:
-        return
     chat = message.chat
     chat_id = chat.id
-    text = message.text or message.caption or ""
+    # Captions are untrusted moderation text, never commands (including aliases).
+    text = message.text or ""
+    sender = message.from_user
+    if sender and getattr(sender, "username", None) and not getattr(message, "sender_chat", None):
+        executor.remember_sender(chat_id, str(sender.username), sender.id)
     binding = LINK_RE.fullmatch((message.text or "").strip())
     if binding:
         command, target, argument = binding.groups()
         username = (settings.telegram_moderator_bot_username or "").lstrip("@")
-        if not target or target.lower() == username.lower():
+        if (
+            (not target or target.lower() == username.lower())
+            and sender
+            and executor.allow_command(sender.id)
+        ):
             await _handle_binding(message, command.lower(), argument or "", bot, client, executor)
         return
     is_admin = False
@@ -946,6 +1005,25 @@ async def on_message(
         )
         if parsed is None:
             if _is_slash_command(text):
+                if not sender or is_admin or not executor.allow_command(sender.id):
+                    return
+                if await checker.is_admin(chat_id, sender.id):
+                    return
+                bot_id, update_id = _delivery_ids(
+                    bot=bot, source=message, event_update=event_update
+                )
+                event = message_to_event(
+                    message, is_admin=False, bot_id=bot_id, update_id=update_id
+                )
+                if not event:
+                    return
+                # Never forward another bot's command arguments to the moderation engine.
+                event["message"] = {"id": str(message.message_id), "text": "/", "attachments": []}
+                try:
+                    if await client.media_plan(event) == "command":
+                        await _handle_event(event, message, client, executor)
+                except (EngineError, TimeoutError, ValueError):
+                    return
                 return
         else:
             if parsed.without_prefix and not is_admin:
@@ -957,8 +1035,13 @@ async def on_message(
                     message.from_user is None or getattr(message, "sender_chat", None) is not None
                 ):
                     return
+                if sender and not executor.allow_command(sender.id):
+                    return
                 if parsed.command == "help":
                     await private_reply(message, executor, HELP_TEXT)
+                    return
+                if parsed.command == "report":
+                    await protection.send_report(message, client, executor)
                     return
                 if parsed.command in PRIVATE_COMMANDS:
                     await delete_command(message, executor)
@@ -973,16 +1056,27 @@ async def on_message(
                     status = _normalize_member_status(member.status)
                     if status not in {"administrator", "creator"}:
                         return
+                    handle = None
+                    hint = "Не удалось найти участника в этом чате. Ответьте на его сообщение командой /rank helper или укажите числовой ID."
+                    if len(parsed.args) == 2 and parsed.args[0].startswith("@"):
+                        handle = parsed.args[0][1:].lower()
+                        cached = executor.recent_sender(chat_id, handle)
+                        if cached is None:
+                            await private_reply(message, executor, hint, delete=False)
+                            return
+                        parsed.args[0] = str(cached)
                     if len(parsed.args) == 2 and re.fullmatch(r"[1-9][0-9]{0,19}", parsed.args[0]):
                         target = int(parsed.args[0])
                         try:
                             peer = await bot.get_chat_member(chat_id=chat_id, user_id=target)
                         except Exception:
-                            await private_reply(
-                                message, executor, "Не удалось проверить участника.", delete=False
-                            )
+                            await private_reply(message, executor, hint, delete=False)
                             return
                         peer_status = _normalize_member_status(peer.status)
+                        live_name = getattr(getattr(peer, "user", None), "username", None)
+                        if handle and (live_name or "").lower() != handle:
+                            await private_reply(message, executor, hint, delete=False)
+                            return
                         if (
                             target == actor.id
                             or peer_status == "creator"
@@ -1002,9 +1096,9 @@ async def on_message(
                 is_admin = await _is_fresh_chat_admin(message, bot, chat_id)
                 await _handle_command(parsed, message, client, executor, is_admin)
                 return
-    if message.text is None and message.caption is None:
-        return
     bot_id, update_id = _delivery_ids(bot=bot, source=message, event_update=event_update)
+    if message.new_chat_members and update_id is not None:
+        update_id = f"{update_id}:service:join"
     event = message_to_event(
         message,
         is_admin=is_admin,
@@ -1013,7 +1107,7 @@ async def on_message(
     )
     if event is None:
         return
-    await _handle_event(event, message, client, executor)
+    await _deliver_message(event, message, bot, client, executor)
 
 
 async def on_edited_message(
@@ -1042,7 +1136,7 @@ async def on_edited_message(
     )
     if event is None:
         return
-    await _handle_event(event, message, client, executor)
+    await _deliver_message(event, message, bot, client, executor)
 
 
 _JOINED_MEMBER_STATUSES = {"member", "restricted"}
@@ -1158,6 +1252,9 @@ async def on_callback_query(
     from_user = getattr(callback, "from_user", None)
     is_admin = False
     data = getattr(callback, "data", None) or ""
+    if data.startswith("report:"):
+        await protection.decide(callback, client, executor, _execute_moderation)
+        return
     if data.startswith("appeal:"):
         match = re.fullmatch(r"appeal:([1-9][0-9]{0,18})", data)
         notice = "Апелляция недоступна."
@@ -1285,6 +1382,7 @@ async def run() -> None:
     executor = TelegramExecutor(bot, settings.brand_name)
     checker = CachedAdminChecker(bot)
     worker_task: asyncio.Task[None] | None = None
+    night_task = asyncio.create_task(protection.night_worker(client, bot))
     try:
         await setup_commands(bot)
         worker_task = asyncio.create_task(_action_queue_worker(client, executor))
@@ -1298,6 +1396,9 @@ async def run() -> None:
             checker=checker,
         )
     finally:
+        night_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await night_task
         if worker_task is not None:
             worker_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, api } from "../../api";
+import { ApiError, api, fetchIntegrations, saveIntegrations } from "../../api";
 
 const endpoint = "/api/panel/byok";
 const models = {
@@ -204,6 +204,123 @@ export function ByokPanel({ onChanged }: { onChanged: () => void }) {
         </form>
       )}
       <p role="status">{busy ? "Выполняем запрос…" : message}</p>
+      {error && (
+        <p role="alert" className="error-text">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+export function VirusTotalPanel() {
+  const [configured, setConfigured] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void retry;
+    fetchIntegrations()
+      .then((data) => {
+        if (!active) return;
+        if (typeof data.virustotal?.key_configured === "boolean")
+          setConfigured(data.virustotal.key_configured);
+        else setError("Настройки VirusTotal недоступны.");
+      })
+      .catch(() => {
+        if (active) setError("Не удалось загрузить настройки VirusTotal.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [retry]);
+
+  async function save(form: HTMLFormElement, remove: boolean) {
+    if (busy || configured === null) return;
+    if (remove && (!configured || !window.confirm("Удалить ключ VirusTotal организации?"))) return;
+    const key = remove ? "" : String(new FormData(form).get("vt"));
+    form.reset();
+    setBusy(true);
+    setMessage("");
+    setError("");
+    try {
+      const data = await saveIntegrations({ virustotal_api_key: key });
+      if (data.virustotal?.key_configured !== !remove) throw new Error();
+      setConfigured(!remove);
+      setMessage(remove ? "Ключ VirusTotal удалён." : "Ключ VirusTotal сохранён.");
+    } catch (err) {
+      setError(
+        err instanceof ApiError && err.status === 422
+          ? "Проверьте формат ключа VirusTotal."
+          : failure(err),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="panel-section" aria-labelledby="vt-title">
+      <h2 id="vt-title">Антивирус · VirusTotal</h2>
+      <p>
+        Для проверки в VirusTotal отправляется хеш файла, а не сам файл. Ключ действует для всей
+        организации.
+      </p>
+      {configured === null ? (
+        error ? (
+          <button
+            className="btn btn-ghost"
+            type="button"
+            onClick={() => {
+              setError("");
+              setRetry((v) => v + 1);
+            }}
+          >
+            Повторить загрузку VirusTotal
+          </button>
+        ) : (
+          <p>Загружаем настройки VirusTotal…</p>
+        )
+      ) : (
+        <form
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const button = (e.nativeEvent as SubmitEvent).submitter;
+            void save(
+              e.currentTarget,
+              button instanceof HTMLButtonElement && button.value === "remove",
+            );
+          }}
+        >
+          <fieldset disabled={busy} className="chat-staff-fields">
+            <legend>{configured ? "VirusTotal подключён" : "Ключ VirusTotal не задан"}</legend>
+            <label className="field-label" htmlFor="vt-key">
+              API-ключ VirusTotal · 64 символа (0–9, a–f)
+            </label>
+            <input
+              id="vt-key"
+              name="vt"
+              type="password"
+              autoComplete="new-password"
+              required
+              pattern="[0-9a-fA-F]{64}"
+            />
+            <div className="inline-actions">
+              <button className="btn btn-primary" type="submit">
+                {configured ? "Заменить ключ VirusTotal" : "Подключить VirusTotal"}
+              </button>
+              {configured && (
+                <button className="btn btn-danger" type="submit" formNoValidate value="remove">
+                  Удалить ключ VirusTotal
+                </button>
+              )}
+            </div>
+          </fieldset>
+        </form>
+      )}
+      <p role="status">{busy ? "Сохраняем…" : message}</p>
       {error && (
         <p role="alert" className="error-text">
           {error}

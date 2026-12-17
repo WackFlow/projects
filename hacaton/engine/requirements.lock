@@ -27,6 +27,7 @@ mako==1.4.3               # via alembic
 markupsafe==3.0.4         # via mako
 multidict==7.2.1          # via aiohttp, yarl
 opentelemetry-api==1.46.1  # via fastapi
+pillow==13.0.0            # via chat-shield-bots (bots/pyproject.toml)
 propcache==0.5.4          # via aiohttp, yarl
 psycopg==3.3.10           # via chat-shield-engine (engine/pyproject.toml)
 psycopg-binary==3.3.10    # via psycopg

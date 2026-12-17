@@ -84,7 +84,11 @@ async def execute_actions(
             kwargs["text"] = action.get("text") or ""
         elif action_type == "mute":
             kwargs["user_id"] = action.get("user_id")
-            kwargs["duration_minutes"] = action.get("duration_minutes") or 60
+            minutes = action.get("duration_minutes")
+            if type(minutes) is not int or not 1 <= minutes <= 365 * 1440:
+                results.append(ActionResult(action_type, False, "Неверная длительность мута"))
+                continue
+            kwargs["duration_minutes"] = minutes
         elif action_type in {"unmute", "unban"}:
             kwargs["user_id"] = action.get("user_id")
         elif action_type == "ban":

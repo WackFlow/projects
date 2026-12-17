@@ -23,7 +23,7 @@ from app.pipeline.base import (
     score_to_severity,
 )
 from app.pipeline.lists import LinkLists, load_link_lists
-from app.pipeline.normalize import normalize_text
+from app.pipeline.normalize import MAX_TEXT_CHARS, normalize_text
 from app.pipeline.tfidf_calibrated import score_text as tfidf_score_text
 from app.services.llm_budget import (
     get_budget_state,
@@ -119,6 +119,7 @@ async def analyze_text(
     enabled_categories: set[str] | None = None,
     link_policy: dict[str, Any] | None = None,
     org_id: int | None = None,
+    user_id: str | None = None,
     network_id: int | None = None,
     use_llm: bool = True,
     cache: Cache | None = None,
@@ -132,6 +133,9 @@ async def analyze_text(
     deadline_at: float | None = None,
 ) -> AnalysisOutcome:
     started = time.perf_counter()
+    text = text[:MAX_TEXT_CHARS]
+    custom_rules_text = custom_rules_text[:MAX_TEXT_CHARS]
+    rules_text = rules_text[:MAX_TEXT_CHARS]
     settings = get_settings()
     if deadline_at is None:
         deadline_at = started + max(0.05, float(settings.check_deadline_seconds))
@@ -407,6 +411,7 @@ async def analyze_text(
                     config=call_config,
                     cache=cache,
                     org_id=org_id,
+                    user_id=user_id,
                     chat_id=chat_id,
                     policy_version=policy_version,
                     used_calls=usage.used_calls if usage is not None else None,
@@ -554,7 +559,7 @@ async def analyze_text(
                 else:
                     llm_status = status
                     llm_failure_reason = attempt.error or status
-                    is_limit = status in {"limit_calls", "limit_tokens"}
+                    is_limit = status in {"limit_calls", "limit_tokens", "limit_user"}
                     if is_limit:
                         llm_skipped = True
                         llm_failed = False
@@ -637,6 +642,7 @@ async def check_request(
     req: CheckRequest,
     *,
     org_id: int | None = None,
+    user_id: str | None = None,
     review_threshold: int | None = None,
     block_threshold: int | None = None,
     custom_rules_text: str | None = None,
@@ -665,6 +671,7 @@ async def check_request(
         rules_text=rules_text or "",
         stop_words=stop_words if stop_words is not None else req.stop_words,
         org_id=org_id,
+        user_id=user_id,
         use_llm=req.use_llm,
         cache=cache,
         chat_id=chat_id,

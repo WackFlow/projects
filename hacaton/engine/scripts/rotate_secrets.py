@@ -33,6 +33,7 @@ ENCRYPTED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("organizations", "id", "vk_callback_secret_enc"),
     ("organizations", "id", "vk_confirmation_code_enc"),
     ("organizations", "id", "max_bot_token_enc"),
+    ("organizations", "id", "virustotal_api_key_enc"),
     ("organizations", "id", "tgstat_api_key_enc"),
     ("webhooks", "id", "secret_enc"),
     ("webhooks", "id", "secret_secondary_enc"),

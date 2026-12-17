@@ -93,8 +93,25 @@ class EngineClient:
     async def send_event(self, event: dict[str, Any]) -> dict[str, Any]:
         return await self._post("/internal/events", event)
 
+    async def media_plan(self, event: dict[str, Any]) -> str | None:
+        response = await self._post("/internal/media-plan", event)
+        plan = response.get("plan")
+        return plan if isinstance(plan, str) else None
+
     async def send_command(self, command: dict[str, Any]) -> dict[str, Any]:
         return await self._post("/internal/commands", command)
+
+    async def report_member(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._post("/internal/protection/report", payload)
+
+    async def decide_report(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._post("/internal/protection/decision", payload)
+
+    async def night_jobs(self) -> dict[str, Any]:
+        return await self._get("/internal/protection/night")
+
+    async def update_night(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._post("/internal/protection/night", payload)
 
     async def report_action_results(self, items: list[dict[str, Any]]) -> dict[str, Any]:
         return await self._post("/internal/action-results", {"items": items})

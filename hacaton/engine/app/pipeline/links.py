@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from app.pipeline.normalize import has_obfuscation, normalize_link_text
+from app.pipeline.normalize import EMAIL_RE, has_obfuscation, normalize_link_text
 
 _DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 BUILTIN_SHORTENER_DOMAINS = frozenset(
@@ -89,7 +89,6 @@ DOMAIN_RE = re.compile(
     rf"(?<![\w@./-])(?:{LABEL}\.)+{TLD}(?::\d{{1,5}})?(?:/[^\s<>\"'\[\]{{}}]*)?",
     re.IGNORECASE,
 )
-EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 TG_INVITE_RE = re.compile(
     r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/(?:\+|joinchat/)([A-Za-z0-9_-]+)",
     re.IGNORECASE,

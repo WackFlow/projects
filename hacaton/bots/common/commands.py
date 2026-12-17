@@ -171,71 +171,24 @@ PUNISH_COMMANDS = {
 }
 TARGET_COMMANDS = PUNISH_COMMANDS | {"warns", "purge_user"}
 QUIET_WORDS = {"тихо", "quiet", "-тихо", "тихонько"}
-DURATION_UNITS = {
-    "s": 0,
-    "sec": 0,
-    "сек": 0,
-    "секунда": 0,
-    "секунды": 0,
-    "секунд": 0,
-    "m": 1,
-    "min": 1,
-    "мин": 1,
-    "минута": 1,
-    "минуты": 1,
-    "минут": 1,
-    "м": 1,
-    "h": 60,
-    "hour": 60,
-    "hourly": 60,
-    "ч": 60,
-    "час": 60,
-    "часа": 60,
-    "часов": 60,
-    "d": 1440,
-    "day": 1440,
-    "д": 1440,
-    "день": 1440,
-    "дня": 1440,
-    "дней": 1440,
-    "дн": 1440,
-    "w": 10080,
-    "week": 10080,
-    "нед": 10080,
-    "неделя": 10080,
-    "недели": 10080,
-    "недель": 10080,
-    "месяц": 43200,
-    "месяца": 43200,
-    "месяцев": 43200,
+TIMED_TARGETS = {
+    "mute",
+    "smute",
+    "dmute",
+    "gmute",
+    "mute_media",
+    "mute_inline",
+    "mute_invite",
+    "mute_polls",
+    "dm",
 }
-DURATION_TOKEN_RE = re.compile(
-    r"^(\d+)\s*(s|sec|сек|секунд\w*|m|min|мин\w*|м|h|hour|ч|час\w*|d|day|д|дн\w*|день|дня|дней|w|week|нед\w*|недел\w*|месяц\w*)$",
-    re.IGNORECASE,
-)
 
 
 def parse_duration_minutes(text: str) -> int | None:
-    text = text.strip().lower()
-    match = DURATION_TOKEN_RE.match(text)
-    if match:
-        amount = int(match.group(1))
-        unit = match.group(2).lower()
-        factor = DURATION_UNITS.get(unit)
-        if factor is None:
-            for key, value in DURATION_UNITS.items():
-                if unit.startswith(key) and len(key) >= 2:
-                    factor = value
-                    break
-        if factor is None:
-            factor = 1
-        if factor == 0:
-            return max(1, amount // 60)
-        return amount * factor
-    number_match = re.match(r"^(\d+)$", text)
-    if number_match and text in DURATION_UNITS:
-        return int(text) * DURATION_UNITS[text]
-    return None
+    if not re.fullmatch(r"[1-9][0-9]{0,7}[smhd]", text):
+        return None
+    seconds = int(text[:-1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[text[-1]]
+    return (seconds + 59) // 60 if seconds <= 365 * 86400 else None
 
 
 @dataclass(slots=True)
@@ -293,9 +246,12 @@ def parse_command(
         # Preserve positional arguments verbatim for engine validation, even in replies.
         if without_prefix:
             return None
+        args = [*parts[1:], *rest_lines.split()]
+        if command == "rank" and reply_user_id and len(args) == 1:
+            args.insert(0, str(reply_user_id))
         return ParsedCommand(
             command=command,
-            args=[*parts[1:], *rest_lines.split()],
+            args=args,
             message_id=reply_message_id,
             target_user_id=reply_user_id if command == "del" else None,
             raw_text=raw_text,
@@ -363,9 +319,32 @@ def parse_command(
         parsed.reason = rest_lines or None
         return parsed
 
+    if command in {"topmsg", "lastlog", "purge", "ro", "unmuteall", "unbanall", "kickallnew"}:
+        parsed.args = [*filtered_tokens, *rest_lines.split()]
+        return parsed
+
+    if command in TIMED_TARGETS | {"purge_user", "wipe", "warn"}:
+        if not reply_user_id and filtered_tokens:
+            first = filtered_tokens[0]
+            if re.fullmatch(r"@[a-zA-Z0-9_]{1,32}", first):
+                parsed.target_username = filtered_tokens.pop(0)[1:]
+            elif re.fullmatch(r"[1-9][0-9]{0,19}", first):
+                parsed.target_user_id = filtered_tokens.pop(0)
+        if command in {"purge_user", "wipe"}:
+            parsed.args = [*filtered_tokens, *rest_lines.split()]
+            return parsed
+        if command in TIMED_TARGETS and filtered_tokens:
+            # Never search the reason for a valid suffix after a malformed duration.
+            parsed.duration_minutes = parse_duration_minutes(filtered_tokens[0])
+            if parsed.duration_minutes is None:
+                parsed.args = filtered_tokens
+                return parsed
+            filtered_tokens.pop(0)
+        parsed.reason = rest_lines or " ".join(filtered_tokens) or None
+        return parsed
+
     args: list[str] = []
     index = 0
-    duration_tokens_skipped = 0
     while index < len(filtered_tokens):
         token = filtered_tokens[index]
         lower = token.lower()
@@ -414,16 +393,7 @@ def parse_command(
             index += 1
             continue
         # Длительность
-        if token.isdigit() and index + 1 < len(filtered_tokens):
-            next_lower = filtered_tokens[index + 1].lower()
-            if next_lower in DURATION_UNITS:
-                factor = DURATION_UNITS[next_lower]
-                amount = int(token)
-                parsed.duration_minutes = max(1, amount // 60) if factor == 0 else amount * factor
-                index += 2
-                duration_tokens_skipped += 1
-                continue
-        duration = parse_duration_minutes(lower)
+        duration = parse_duration_minutes(token)
         if (
             duration is not None
             and not token.isdigit()
@@ -431,7 +401,6 @@ def parse_command(
         ):
             parsed.duration_minutes = duration
             index += 1
-            duration_tokens_skipped += 1
             continue
         args.append(token)
         index += 1
@@ -447,7 +416,6 @@ def parse_command(
     ):
         parsed.reason = " ".join(args)
     parsed.args = args
-    _ = duration_tokens_skipped
     return parsed
 
 

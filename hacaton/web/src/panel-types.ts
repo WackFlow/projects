@@ -72,7 +72,27 @@ export interface PunishmentStage {
   minutes?: number;
 }
 
+export interface AdvancedSettings {
+  vision_enabled: boolean;
+  stt_enabled: boolean;
+  stickers_enabled: boolean;
+  trust_threshold: number;
+  sticker_ttl_days: number;
+  delete_types: string[];
+  warn_threshold: number;
+  warn_action: "mute" | "ban";
+  warn_minutes: number;
+  night_enabled: boolean;
+  night_start: number;
+  night_end: number;
+  utc_offset: number;
+  captcha_enabled: boolean;
+  sandbox_minutes: number;
+  join_check_enabled: boolean;
+}
+
 export interface PanelChatSettings {
+  advanced?: Partial<AdvancedSettings> | null;
   review_threshold: number;
   block_threshold: number;
   enabled_categories: string[] | null;
@@ -444,12 +464,14 @@ export interface VkIntegrationInfo {
 }
 
 export interface IntegrationsResponse {
+  virustotal?: { key_configured: boolean };
   vk: VkIntegrationInfo;
   max: { token_configured: boolean };
   notes?: Record<string, string>;
 }
 
 export interface IntegrationsPayload {
+  virustotal_api_key?: string;
   vk_group_id?: string | null;
   vk_group_title?: string | null;
   vk_group_token?: string | null;

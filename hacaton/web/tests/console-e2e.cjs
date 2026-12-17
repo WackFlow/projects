@@ -968,7 +968,7 @@ async function main() {
     assert.equal(ready.ready, true, `ready payload: ${JSON.stringify(ready)}`);
     assert.equal(ready.checks.database.ok, true);
     assert.equal(ready.checks.migrations.ok, true);
-    assert.equal(ready.checks.migrations.current, "0019_byok");
+    assert.equal(ready.checks.migrations.current, "0023_trust");
     assert.equal(ready.checks.redis.configured, true);
     assert.equal(ready.checks.redis.mode, "redis");
     assert.equal(ready.checks.redis.ok, true);

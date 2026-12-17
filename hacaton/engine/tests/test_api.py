@@ -301,7 +301,7 @@ async def test_config_bot_link_and_moderator_commands(client: AsyncClient) -> No
     mute = await client.post(
         "/internal/commands",
         headers=INTERNAL_HEADERS,
-        json={**base, "command": "мут", "args": ["2", "дня"], "target": {"user_id": "501"}},
+        json={**base, "command": "мут", "args": ["2d"], "target": {"user_id": "501"}},
     )
     assert mute.status_code == 200
     assert mute.json()["actions"][0]["type"] == "mute"

@@ -6,8 +6,10 @@ import asyncio
 import contextlib
 import logging
 import re
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import timedelta
+from time import monotonic
 from typing import Any
 
 from bots.common.intake import attach_delivery_ids
@@ -90,7 +92,7 @@ def extract_urls(message: Any) -> list[str]:
 def extract_attachments(message: Any) -> list[dict[str, Any]]:
     attachments: list[dict[str, Any]] = []
     document = getattr(message, "document", None)
-    if document is not None:
+    if document is not None and not getattr(message, "animation", None):
         attachments.append(
             {
                 "file_name": getattr(document, "file_name", None) or "",
@@ -124,6 +126,13 @@ def extract_attachments(message: Any) -> list[dict[str, Any]]:
                 "kind": "photo",
             }
         )
+    for kind in ("sticker", "contact", "location", "poll", "game"):
+        if getattr(message, kind, None) is not None:
+            attachments.append({"kind": kind})
+    if getattr(message, "new_chat_members", None):
+        attachments.append({"kind": "join"})
+    if getattr(message, "left_chat_member", None):
+        attachments.append({"kind": "leave"})
     return attachments
 
 
@@ -169,7 +178,7 @@ def message_to_event(
     sender_chat = getattr(message, "sender_chat", None)
     if chat is None:
         return None
-    if from_user is None:
+    if from_user is None or (sender_chat is not None and getattr(from_user, "is_bot", False)):
         if sender_chat is None:
             return None
         user = {
@@ -232,6 +241,16 @@ def message_to_event(
                 "is_channel_post": bool(sender_chat_type == "channel" or is_automatic_forward),
                 "is_automatic_forward": is_automatic_forward,
                 "sticker_pack": sticker_pack,
+                "inline_bot": bool(getattr(message, "via_bot", None)),
+                "game": bool(getattr(message, "game", None)),
+                "custom_emoji": any(
+                    getattr(entity, "type", None) == "custom_emoji"
+                    for entity in (
+                        getattr(message, "entities", None)
+                        or getattr(message, "caption_entities", None)
+                        or []
+                    )
+                ),
                 "has_link": bool(urls) or bool(_TEXT_LINK_RE.search(text)),
                 "caption": getattr(message, "caption", None) or "",
                 "attachments": extract_attachments(message),
@@ -331,6 +350,11 @@ def callback_to_event(
     if message_id is not None:
         event["message"] = {"id": str(message_id)}
     return attach_delivery_ids(event, bot_id=bot_id, update_id=update_id)
+
+
+def _bounded_text(text: str) -> str:
+    encoded = text.encode("utf-16-le", "replace")
+    return text if len(encoded) <= 8190 else encoded[:8188].decode("utf-16-le", "ignore") + "…"
 
 
 def maybe_duration(minutes: int | None) -> timedelta | None:
@@ -445,6 +469,29 @@ class TelegramExecutor:
         self.brand = brand
         self._lock = asyncio.Lock()
         self._last_call = 0.0
+        self._command_windows: OrderedDict[int, tuple[float, int]] = OrderedDict()
+        self._senders: OrderedDict[tuple[int, str], tuple[float, int]] = OrderedDict()
+
+    def allow_command(self, user_id: int) -> bool:
+        now = monotonic()
+        start, count = self._command_windows.pop(user_id, (now, 0))
+        if now - start >= 10:
+            start, count = now, 0
+        self._command_windows[user_id] = (start, count + 1)
+        if len(self._command_windows) > 8192:
+            self._command_windows.popitem(last=False)
+        return count < 8
+
+    def remember_sender(self, chat_id: int, username: str, user_id: int) -> None:
+        key = (chat_id, username.lower())
+        self._senders[key] = (monotonic(), user_id)
+        self._senders.move_to_end(key)
+        if len(self._senders) > 8192:
+            self._senders.popitem(last=False)
+
+    def recent_sender(self, chat_id: int, username: str) -> int | None:
+        entry = self._senders.get((chat_id, username.lower()))
+        return entry[1] if entry and monotonic() - entry[0] < 3600 else None
 
     async def _throttle(self) -> None:
         async with self._lock:
@@ -603,7 +650,7 @@ class TelegramExecutor:
         return self._failure("Telegram Bot API не позволяет удалять историю без id сообщений")
 
     async def delete_range(self, chat_id: Any, params: dict[str, Any]) -> dict[str, Any]:
-        ids = params.get("message_ids") or []
+        ids = (params.get("message_ids") or [])[:100]
         failure: CallOutcome | None = None
         failure_detail = ""
         for msg_id in ids:
@@ -633,8 +680,10 @@ class TelegramExecutor:
         for target in self._chats(chat_id, params):
             kwargs: dict[str, Any] = {
                 "chat_id": _tg_id(target),
-                "text": warning_text[:4096],
+                "text": _bounded_text(warning_text),
             }
+            if params.get("escaped_html"):
+                kwargs["parse_mode"] = "HTML"
             if reply_id:
                 with contextlib.suppress(TypeError, ValueError):
                     kwargs["reply_to_message_id"] = int(reply_id)
@@ -776,7 +825,9 @@ class TelegramExecutor:
         reply_id = reply_to_message_id or params.get("reply_message_id")
         failure: CallOutcome | None = None
         for target in self._chats(chat_id, params):
-            kwargs: dict[str, Any] = {"chat_id": _tg_id(target), "text": text[:4096]}
+            kwargs: dict[str, Any] = {"chat_id": _tg_id(target), "text": _bounded_text(text)}
+            if params.get("escaped_html"):
+                kwargs["parse_mode"] = "HTML"
             if reply_id:
                 with contextlib.suppress(TypeError, ValueError):
                     kwargs["reply_to_message_id"] = int(reply_id)
@@ -799,7 +850,7 @@ class TelegramExecutor:
             return self._failure("нет чата для уведомления")
         failure: CallOutcome | None = None
         for chat in self._chats(target, params):
-            kwargs: dict[str, Any] = {"chat_id": _tg_id(chat), "text": (text or "")[:4096]}
+            kwargs: dict[str, Any] = {"chat_id": _tg_id(chat), "text": _bounded_text(text or "")}
             if params.get("reply_markup") is not None:
                 kwargs["reply_markup"] = params["reply_markup"]
             elif params.get("review") and params.get("incident_id"):

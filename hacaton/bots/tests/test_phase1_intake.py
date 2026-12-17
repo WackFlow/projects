@@ -238,10 +238,10 @@ async def test_telegram_multi_member_join_fanout_has_stable_subevent_ids(
         CachedAdminChecker(bot),  # type: ignore[arg-type]
         event_update=SimpleNamespace(update_id=6001),
     )
-    assert len(client.events) == 2
+    assert len(client.events) == 3
     ids = [event["update_id"] for event in client.events]
-    assert len(set(ids)) == 2
-    assert ids == ["6001:join:11", "6001:join:12"]
+    assert len(set(ids)) == 3
+    assert ids == ["6001:join:11", "6001:join:12", "6001:service:join"]
     assert all(event["bot_id"] == BOT_ID for event in client.events)
 
     await moderator.on_message(
@@ -253,7 +253,7 @@ async def test_telegram_multi_member_join_fanout_has_stable_subevent_ids(
         CachedAdminChecker(bot),  # type: ignore[arg-type]
         event_update=SimpleNamespace(update_id=6001),
     )
-    assert [event["update_id"] for event in client.events[2:]] == ids
+    assert [event["update_id"] for event in client.events[3:]] == ids
 
 
 @pytest.mark.asyncio

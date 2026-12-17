@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -522,7 +523,11 @@ async def test_fake_judge_recovers_without_caching_failures(
             return httpx.Response(200, request=request, content=b"{")
         if calls == 3:
             raise httpx.ReadTimeout("synthetic timeout")
-        content = "{" if calls == 2 else '{"verdict":"allow","risk_score":1}'
+        content = json.dumps(
+            {"verdict": "allow", "risk_score": 1, "category": "RULES", "explanation": "ok"}
+        )
+        if calls == 2:
+            content = "{"
         return httpx.Response(
             200, request=request, json={"choices": [{"message": {"content": content}}]}
         )

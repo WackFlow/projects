@@ -655,12 +655,12 @@ def has_obfuscation(text: str) -> bool:
     return False
 
 
+# Bound both sides so a long non-address cannot trigger repeated unbounded scans.
+EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}\b")
+
+
 def mask_pii(text: str) -> str:
-    value = re.sub(
-        r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
-        "[EMAIL]",
-        text,
-    )
+    value = EMAIL_RE.sub("[EMAIL]", text)
     value = re.sub(r"(?<!\d)(?:\d[ -]?){16}(?!\d)", "[CARD]", value)
     value = re.sub(
         r"(?<!\d)(?:\+?7|8)[\s(-]?\d{3}[\s)-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}(?!\d)",

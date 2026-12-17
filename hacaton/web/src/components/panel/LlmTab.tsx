@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError, api, clearToken } from "../../api";
 import type { EffectiveLLM, LLMResponse, MeData } from "../../panel-types";
-import { ByokPanel } from "./ByokPanel";
+import { ByokPanel, VirusTotalPanel } from "./ByokPanel";
 
 interface LlmTabProps {
   me: MeData;
@@ -156,6 +156,7 @@ export function LlmTab({ me }: LlmTabProps) {
       </div>
 
       {!me.org?.is_demo && <ByokPanel onChanged={() => void loadLlm(false)} />}
+      {!me.org?.is_demo && <VirusTotalPanel />}
       {me.org?.is_demo && (
         <div className="banner banner-warn">
           Демо-организация: изменение настроек LLM недоступно — сервер вернёт 403.

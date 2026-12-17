@@ -43,6 +43,9 @@ class MessageInfo(BaseModel):
     topic_id: str | None = None
     topic_name: str | None = None
     forward_origin: str | None = None
+    inline_bot: bool = False
+    custom_emoji: bool = False
+    game: bool = False
 
 
 class CallbackInfo(BaseModel):

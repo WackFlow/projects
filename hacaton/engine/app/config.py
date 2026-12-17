@@ -152,6 +152,8 @@ class Settings(BaseSettings):
     blast_chat_threshold: int = 3
     blast_window_seconds: int = 300
     max_bot_token: str = ""
+    malwarebazaar_auth_key: str = ""
+    virustotal_api_key: str = ""
     max_api_base_url: str = "https://botapi.max.ru"
     max_webhook_secret: str = ""
     max_profile: str = "moderator"

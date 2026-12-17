@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import require_approved, require_internal
+from app.api.routes_protection import router as protection_router
 from app.cache.base import get_cache
 from app.config import get_settings
 from app.db import get_db
@@ -67,6 +68,7 @@ from app.services.telegram_auth import (
 )
 
 router = APIRouter(prefix="/internal", dependencies=[Depends(require_internal)])
+router.include_router(protection_router)
 
 
 class TgUserRequest(BaseModel):

@@ -22,6 +22,7 @@ from app.models.entities import (
     ChatSettings,
     Incident,
     JoinRequest,
+    Organization,
     new_idempotency_key,
 )
 from app.services.face_control import RiskAssessment
@@ -176,6 +177,11 @@ async def create_join_request(
         medium_threshold = 40
     join_cfg = dict(settings.join_requests or {})
     mode = str(join_cfg.get("mode", "auto") or "auto")
+    auto_check = (
+        chat.platform == "telegram" and (settings.advanced or {}).get("join_check_enabled") is True
+    )
+    if auto_check:
+        mode = "auto"
     try:
         delay_minutes = int(join_cfg.get("delay_minutes", 5) or 0)
     except (TypeError, ValueError):
@@ -191,17 +197,20 @@ async def create_join_request(
         and bool(event.via_chat_folder_invite_link)
         and bool(fc.get("block_folder_invites", False))
     )
-    if folder_blocked:
+    if folder_blocked or (auto_check and (risk.band == "high" or risk.external_flagged)):
         status = "rejected"
         decided_at = moment
         actions.append(
             Action(
                 type="decline_join_request",
                 user_id=str(user.id),
-                params={"invite_link": event.invite_link, "via_folder": True},
+                params={
+                    "invite_link": event.invite_link,
+                    "via_folder": bool(event.via_chat_folder_invite_link),
+                },
             )
         )
-    elif mode == "manual":
+    elif mode == "manual" or (auto_check and risk.band != "low"):
         status = "pending"
     elif mode == "delayed" and delay_minutes > 0:
         status = "delayed"
@@ -363,7 +372,19 @@ async def expire_captcha_challenges(
         challenge.status = "expired"
         challenge.resolved_at = moment
         chat = await session.get(Chat, challenge.chat_id)
-        if chat is not None:
+        org = await session.get(Organization, challenge.org_id)
+        if (
+            chat
+            and chat.org_id == challenge.org_id
+            and chat.status == "active"
+            and not chat.shadow_mode
+            and chat.mode != "off"
+            and org
+            and not org.is_demo
+            and not org.shadow_mode
+            and org.status == "approved"
+            and not org.deleted_at
+        ):
             await enqueue_action(
                 session,
                 org_id=challenge.org_id,
