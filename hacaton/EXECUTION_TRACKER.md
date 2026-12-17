@@ -2,6 +2,10 @@
 
 ## CURRENT_STATE
 
+### Configurator organization card
+
+`verify.ps1` passed 8/8 after normalizing line endings in the bot client. Engine: 652 passed, 1 skipped; bots: 240 passed; acceptance reruns: 34 and 26. Zero basedpyright errors, holdout FP 0/100, recall 94.33%. Both web builds and desktop/mobile Playwright passed. Non-blocking warnings: pytest-asyncio loop scope, Biome schema, npm devdir and Vite chunks. Tests cover owner-only preview, rename, stale selection, foreign account, pending approval, bot identity and reply binding. No schema change. Live menu rollout is separate from historical chat recovery.
+
 ### Owner profile and Telegram group migration
 
 Local `verify.ps1` passed 8/8: engine 651 passed, 1 skipped; bots 239 passed; acceptance reruns 34 and 26; basedpyright 0 errors. Holdout FP 0/100, recall 94.33%. The PostgreSQL tests cover owner registration via the Configurator, linking, magic login, agreement between bot and panel, organization switching, and migration into a supergroup. Playwright covered profile refresh on focus and navigation with API doubles and desktop/mobile flows with the local stack. No new database revisions or environment variables. Live Telegram and VPS checks are separate.

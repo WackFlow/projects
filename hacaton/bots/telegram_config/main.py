@@ -18,6 +18,7 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     CallbackQuery,
+    ForceReply,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -55,6 +56,8 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
 AUTH_CONFIRM_PREFIX = "authconfirm:"
 AUTH_DEEPLINK_PREFIX = "auth_"
 ORG_SELECT_PREFIX = "org:select:"
+ORG_RENAME_PREFIX = "org:rename:"
+RENAME_PROMPT = "Новое название организации #{org_id} (1–100 символов). Ответьте на это сообщение."
 SELECT_ORG = "Выберите организацию: /myorgs."
 ORG_DECISION_PREFIX = "orgdecision:"
 DEFAULT_MODERATOR_USERNAME = "EasyConturMod_bot"
@@ -337,6 +340,8 @@ async def _edit_or_answer(
             await edit_text(text, **kwargs)
             return
         except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                return
             logger.info("Не удалось отредактировать сообщение: %s", _sanitize_error(exc))
     answer_kwargs: dict[str, Any] = {}
     if reply_markup is not _KEEP_MARKUP:
@@ -837,6 +842,38 @@ async def _handle_auth_confirm(
         await _edit_or_answer(message, text, reply_markup=None)
 
 
+def _org_card(data: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
+    org = data["org"]
+    lines = [f"{_org_label(org)} — активная", f"Статус: {_status_label(org.get('status'))}"]
+    if org.get("role"):
+        role = {"owner": "владелец", "admin": "администратор", "viewer": "наблюдатель"}
+        lines.append(f"Ваша роль: {role.get(org['role'], org['role'])}")
+    buttons = []
+    if "chats_count" in data:
+        lines.extend(["", f"Подключено чатов: {data['chats_count']}"])
+        recent = data["recent_chats"]
+        for chat in recent:
+            title = " ".join((chat.get("title") or f"Чат #{chat['id']}").split())
+            lines.append(f"• {title} ({chat['platform']})")
+        if data["chats_count"] > len(recent):
+            lines.append("Все чаты: /chats")
+        if data.get("can_rename"):
+            buttons.append(
+                [
+                    InlineKeyboardButton(
+                        text="Переименовать", callback_data=f"{ORG_RENAME_PREFIX}{org['id']}"
+                    )
+                ]
+            )
+    elif _is_approved_org(org):
+        lines.append("Чаты активной организации: /chats")
+    if _is_approved_org(org) and not org.get("is_demo"):
+        lines.append("Подключить чат: /link")
+        buttons.append([InlineKeyboardButton(text=BTN_OPEN_PANEL, callback_data="cfg:panel")])
+    buttons.append([InlineKeyboardButton(text="К списку организаций", callback_data="org:list")])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
 async def _handle_org_select(
     callback: Any,
     client: EngineClient,
@@ -860,19 +897,35 @@ async def _handle_org_select(
         return
     if message is None:
         return
-    try:
-        updated = await client.config_organizations(tg_id)
-    except EngineError:
-        org = result["org"] if isinstance(result.get("org"), dict) else {}
-        selected_name = _org_label({"id": org_id, "name": org.get("name") or result.get("name")})
-        await _edit_or_answer(
-            message,
-            f"Организация «{selected_name}» выбрана.",
-            reply_markup=None,
-        )
-        return
-    text, keyboard = _format_organizations(updated, tg_id)
+    text, keyboard = _org_card(result)
     await _edit_or_answer(message, text, reply_markup=keyboard)
+
+
+async def _rename_reply(message: Any, client: EngineClient, settings: BotSettings) -> bool:
+    reply = getattr(message, "reply_to_message", None)
+    sender = getattr(message, "from_user", None)
+    if not reply or not sender or getattr(sender, "is_bot", False):
+        return False
+    if not reply.from_user or reply.from_user.id != message.bot.id or message.chat.id != sender.id:
+        return False
+    prompt = reply.text or ""
+    match = re.search(r"#([1-9][0-9]{0,9})", prompt)
+    if not match or prompt != RENAME_PROMPT.format(org_id=match[1]):
+        return False
+    name = message.text.strip()
+    if not 1 <= len(name) <= 100 or not name.isprintable() or name.startswith("/"):
+        await message.answer("Ответьте на запрос названием в одну строку (1–100 символов).")
+        return True
+    try:
+        result = await client.config_rename_organization(sender.id, int(match[1]), name)
+    except EngineError as exc:
+        await message.answer(
+            f"Не удалось переименовать организацию: {_sanitize_error(exc, settings)}"
+        )
+        return True
+    text, keyboard = _org_card(result)
+    await message.answer(f"Название сохранено.\n{text}", reply_markup=keyboard)
+    return True
 
 
 def _callback_message_text(message: Any) -> str:
@@ -1029,14 +1082,32 @@ async def handle_callback(
         await _handle_org_decision(callback, client, settings, int(parts[0]), parts[1])
         return
 
-    if data.startswith(ORG_SELECT_PREFIX):
-        raw_id = data[len(ORG_SELECT_PREFIX) :].strip()
-        try:
-            org_id = int(raw_id)
-        except ValueError:
+    if data == "org:list" or data.startswith((ORG_SELECT_PREFIX, ORG_RENAME_PREFIX)):
+        if message is None or message.chat.id != user.id:
+            await _answer_callback(callback)
+            return
+        if data == "org:list":
+            await _answer_callback(callback)
+            try:
+                result = await client.config_organizations(user.id)
+            except EngineError:
+                await message.answer("Не удалось загрузить организации. Повторите /myorgs.")
+                return
+            text, keyboard = _format_organizations(result, user.id)
+            await _edit_or_answer(message, text, reply_markup=keyboard)
+            return
+        raw_id = data.split(":", 2)[2]
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", raw_id) or int(raw_id) > 2147483647:
             await _answer_callback(callback, "Некорректная организация")
             return
-        await _handle_org_select(callback, client, org_id, settings)
+        if data.startswith(ORG_RENAME_PREFIX):
+            await _answer_callback(callback)
+            await message.answer(
+                RENAME_PROMPT.format(org_id=raw_id),
+                reply_markup=ForceReply(input_field_placeholder="Новое название"),
+            )
+            return
+        await _handle_org_select(callback, client, int(raw_id), settings)
         return
 
     if data == "cfg:code":
@@ -1087,6 +1158,8 @@ async def handle_fallback(message: Any, client: EngineClient, settings: BotSetti
         return
     user = getattr(message, "from_user", None)
     if user is None:
+        return
+    if await _rename_reply(message, client, settings):
         return
     await message.answer(
         "Команды: /neworg <название>, /start, /code, /panel, /org, /myorgs, /status, /chats"

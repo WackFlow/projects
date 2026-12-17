@@ -822,9 +822,10 @@ async def test_org_select_callback_updates_message_and_handles_error() -> None:
     await config_main.handle_callback(callback, client, _settings())  # type: ignore[arg-type]
     assert callback.answers
     assert client.select_org_calls == [{"telegram_id": 1001, "org_id": 2}]
-    assert len(client.org_calls) == 1
+    assert not client.org_calls
     assert "ИП Лютик #2 — активная" in callback_message.last_edit_text
     assert callback_message.edits[-1]["reply_markup"] is not None
+    assert _callback_datas(callback_message.edits[-1]["reply_markup"]) == ["org:list"]
 
     client.errors["config_select_organization"] = EngineError(
         "Организация недоступна для этого пользователя", 403
@@ -839,6 +840,49 @@ async def test_org_select_callback_updates_message_and_handles_error() -> None:
     await config_main.handle_callback(invalid, client, _settings())  # type: ignore[arg-type]
     assert invalid.answers == ["Некорректная организация"]
     assert len(client.select_org_calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_owner_card_and_rename_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    client = FakeEngineClient()
+    card = {
+        "org": client.organizations[0],
+        "can_rename": True,
+        "chats_count": 2,
+        "recent_chats": [
+            {"id": 7, "title": "Группа", "platform": "telegram"},
+            {"id": 1, "title": None, "platform": "telegram"},
+        ],
+    }
+    select = AsyncMock(return_value=card)
+    rename = AsyncMock(return_value={**card, "org": {**card["org"], "name": "Новое имя"}})
+    monkeypatch.setattr(client, "config_select_organization", select)
+    monkeypatch.setattr(client, "config_rename_organization", rename, raising=False)
+    message = FakeMessage()
+    message.from_user.id = 9000
+    for action in ("org:select:1", "org:rename:1"):
+        callback = FakeCallback(action, message=message)
+        await config_main.handle_callback(callback, client, _settings())  # type: ignore[arg-type]
+    select.assert_awaited_once_with(1001, 1)
+    assert "Подключено чатов: 2" in message.last_edit_text
+    assert "Группа (telegram)" in message.last_edit_text and "Чат #1" in message.last_edit_text
+    assert "org:rename:1" in _callback_datas(message.edits[-1]["reply_markup"])
+    assert message.answers[-1]["reply_markup"].force_reply
+    reply: Any = FakeMessage(" Новое имя ")
+    reply.bot = SimpleNamespace(id=9000)
+    reply.reply_to_message = FakeMessage(message.last_answer_text, user_id=9001)
+    await config_main.handle_fallback(reply, client, _settings())  # type: ignore[arg-type]
+    rename.assert_not_awaited()
+    reply.reply_to_message.from_user.id = 9000
+    await config_main.handle_fallback(reply, client, _settings())  # type: ignore[arg-type]
+    rename.assert_awaited_once_with(1001, 1, "Новое имя")
+    assert "Новое имя #1" in reply.last_answer_text
+    back = FakeCallback("org:list", message=message)
+    await config_main.handle_callback(back, client, _settings())  # type: ignore[arg-type]
+    assert "ИП Лютик" in message.last_edit_text
+    assert len(message.answers) == 1
 
 
 @pytest.mark.asyncio

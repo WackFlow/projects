@@ -91,6 +91,8 @@ class ChatSettingsUpdate(BaseModel):
 
 
 async def _find_tg_user(session: AsyncSession, telegram_id: int) -> User:
+    if telegram_id <= 0 or is_platform_bot(telegram_id):
+        raise HTTPException(403, "Недопустимый аккаунт Telegram")
     user = (
         await session.execute(select(User).where(User.telegram_id == telegram_id))
     ).scalar_one_or_none()
@@ -172,8 +174,6 @@ async def config_me(
 async def config_magic_link(
     payload: TgUserRequest, session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
-    if payload.telegram_id <= 0 or is_platform_bot(payload.telegram_id):
-        raise HTTPException(403, "Недопустимый аккаунт Telegram")
     user = await _find_tg_user(session, payload.telegram_id)
     org, _ = await user_primary_org(session, user)
     token = await issue_token(
@@ -251,6 +251,10 @@ class OrgSelectRequest(BaseModel):
     org_id: int
 
 
+class OrgRenameRequest(OrgSelectRequest):
+    name: str
+
+
 @router.post("/config/organizations")
 async def config_organizations(
     payload: OrgTelegramRequest, session: AsyncSession = Depends(get_db)
@@ -283,37 +287,97 @@ async def config_organizations_create(
     return {**result, "org": org_public_payload(org)}
 
 
+async def _org_card(session: AsyncSession, user: User, org: Organization) -> dict[str, Any]:
+    result = await user_organizations(session, user)
+    selected = next((item for item in result["organizations"] if item["id"] == org.id), None)
+    if not selected:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    result["org"] = {**org_public_payload(org), "role": selected["role"]}
+    if org.status == "approved" and not org.is_demo and selected["full_access"]:
+        rows = (
+            await session.execute(
+                select(Chat.id, Chat.title, Chat.platform, func.count().over().label("total"))
+                .where(Chat.org_id == org.id)
+                .order_by(Chat.id.desc())
+                .limit(5)
+            )
+        ).all()
+        result["chats_count"] = rows[0].total if rows else 0
+        result["recent_chats"] = [
+            {"id": row.id, "title": row.title, "platform": row.platform} for row in rows
+        ]
+        result["can_rename"] = True
+    return result
+
+
 @router.post("/config/organizations/select")
 async def config_organizations_select(
     payload: OrgSelectRequest, session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
     user = await _find_tg_user(session, payload.telegram_id)
-    membership = (
-        await session.execute(
-            select(Membership).where(
-                Membership.user_id == user.id,
-                Membership.org_id == payload.org_id,
-            )
+    org = await session.scalar(
+        select(Organization)
+        .join(Membership, Membership.org_id == Organization.id)
+        .where(
+            Membership.user_id == user.id,
+            Organization.id == payload.org_id,
+            Organization.deleted_at.is_(None),
         )
-    ).scalar_one_or_none()
-    if membership is None:
-        raise HTTPException(status_code=404, detail="Организация не найдена")
-    org = await session.get(Organization, payload.org_id)
-    if org is None or org.deleted_at is not None:
-        raise HTTPException(status_code=404, detail="Организация не найдена")
-    user.active_org_id = org.id
-    await session.flush()
-    await audit(
-        session,
-        org_id=org.id,
-        actor_user_id=user.id,
-        actor_type="telegram_config_bot",
-        action="config.org_select",
-        details={"org_id": org.id},
     )
-    result = await user_organizations(session, user)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Организация не найдена")
+    if user.active_org_id != org.id:
+        user.active_org_id = org.id
+        await audit(
+            session,
+            org_id=org.id,
+            actor_user_id=user.id,
+            actor_type="telegram_config_bot",
+            action="config.org_select",
+            details={"org_id": org.id},
+        )
+    result = await _org_card(session, user, org)
     await session.commit()
-    return {**result, "org": org_public_payload(org)}
+    return result
+
+
+@router.post("/config/organizations/rename")
+async def config_organizations_rename(
+    payload: OrgRenameRequest, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    name = payload.name.strip()
+    if not 1 <= len(name) <= 100 or not name.isprintable():
+        raise HTTPException(400, "Название: от 1 до 100 символов в одну строку")
+    user = await _find_tg_user(session, payload.telegram_id)
+    org = await session.scalar(
+        select(Organization)
+        .join(Membership, Membership.org_id == Organization.id)
+        .join(User, User.id == Membership.user_id)
+        .where(
+            User.id == user.id,
+            Organization.id == payload.org_id,
+            User.active_org_id == Organization.id,
+            Membership.role == "owner",
+            Organization.owner_user_id == user.id,
+        )
+        .with_for_update()
+    )
+    if org is None:
+        raise HTTPException(403, "Выберите свою организацию заново: /myorgs")
+    require_approved(org)
+    if org.name != name:
+        org.name = name
+        await audit(
+            session,
+            org_id=org.id,
+            actor_user_id=user.id,
+            actor_type="telegram_config_bot",
+            action="config.org_rename",
+            details={"org_id": org.id},
+        )
+    result = await _org_card(session, user, org)
+    await session.commit()
+    return result
 
 
 class OrgDecisionRequest(BaseModel):
@@ -385,11 +449,7 @@ class ChatLinkCodeRequest(BaseModel):
 async def config_chat_link_code(
     payload: ChatLinkCodeRequest, session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
-    user = (
-        await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
-    ).scalar_one_or_none()
-    if user is None:
-        raise HTTPException(status_code=404, detail="Пользователь не зарегистрирован")
+    user = await _find_tg_user(session, payload.telegram_id)
     org, _ = await user_primary_org(session, user)
     if org is None:
         raise HTTPException(status_code=404, detail="Нет организации")
@@ -414,36 +474,25 @@ async def config_chat_link_code(
 async def config_chats(
     payload: TgUserRequest, session: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
-    user = (
-        await session.execute(select(User).where(User.telegram_id == payload.telegram_id))
-    ).scalar_one_or_none()
-    if user is None:
-        raise HTTPException(status_code=404, detail="Пользователь не зарегистрирован")
+    user = await _find_tg_user(session, payload.telegram_id)
     org, _ = await user_primary_org(session, user)
     if org is None:
         raise HTTPException(status_code=404, detail="Нет организации")
-    chats = list(
-        (
-            await session.execute(
-                select(Chat)
-                .options(selectinload(Chat.settings))
-                .where(Chat.org_id == org.id)
-                .order_by(Chat.id)
-            )
+    chats = await session.execute(
+        select(Chat, ChatDailyStat)
+        .outerjoin(
+            ChatDailyStat,
+            (ChatDailyStat.chat_id == Chat.id)
+            & (ChatDailyStat.org_id == org.id)
+            & (ChatDailyStat.day == today_str()),
         )
-        .scalars()
-        .all()
+        .options(selectinload(Chat.settings))
+        .where(Chat.org_id == org.id)
+        .order_by(Chat.id)
     )
     result = []
-    for chat in chats:
+    for chat, stat in chats:
         st = ensure_settings(chat)
-        stat = (
-            await session.execute(
-                select(ChatDailyStat).where(
-                    ChatDailyStat.chat_id == chat.id, ChatDailyStat.day == today_str()
-                )
-            )
-        ).scalar_one_or_none()
         result.append(
             {
                 "id": chat.id,

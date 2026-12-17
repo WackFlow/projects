@@ -124,6 +124,9 @@ async def test_config_bot_cannot_use_legacy_session_links_or_codes(
     for path in (
         "/internal/config/start",
         "/internal/config/magic-link",
+        "/internal/config/organizations",
+        "/internal/config/chat-link-code",
+        "/internal/config/chats",
         "/internal/auth/code/issue",
     ):
         assert (await _internal(client, path, tg)).status_code == 403
@@ -629,6 +632,43 @@ async def test_organizations_create_select_chats_and_foreign(
         client, "/internal/config/organizations", {"telegram_id": 999998}
     )
     assert unknown_user.status_code == 404
+
+
+async def test_owner_card_rename_and_stale_selection(client: AsyncClient) -> None:
+    tg = {"telegram_id": 910047}
+    base = "/internal/config/organizations"
+    await _internal(client, "/internal/config/start", tg)
+    created = await _internal(client, base + "/create", {**tg, "name": "Первая"})
+    org_id = created.json()["org"]["id"]
+    choice = {**tg, "org_id": org_id}
+    edit = {**choice, "name": " Новая "}
+    pending = await _internal(client, base + "/select", choice)
+    assert "recent_chats" not in pending.json()
+    assert (await _internal(client, base + "/rename", edit)).status_code == 403
+    async with get_session_factory()() as session:
+        org = await session.get(Organization, org_id)
+        assert org is not None
+        org.status = "approved"
+        for i in range(6):
+            session.add(Chat(org_id=org_id, external_id=f"-card-{i}", title=f"Группа {i}"))
+        await session.commit()
+    card = (await _internal(client, base + "/select", choice)).json()
+    assert card["can_rename"] and card["chats_count"] == 6
+    assert [c["title"] for c in card["recent_chats"]] == [f"Группа {i}" for i in range(5, 0, -1)]
+    for name in ("   ", "x" * 101, "а\nб"):
+        bad = await _internal(client, base + "/rename", {**edit, "name": name})
+        assert bad.status_code == 400
+    renamed = (await _internal(client, base + "/rename", edit)).json()
+    assert renamed["org"]["name"] == "Новая"
+    assert renamed["recent_chats"] == card["recent_chats"]
+    other = {"telegram_id": 910048}
+    await _internal(client, "/internal/config/start", other)
+    assert (await _internal(client, base + "/rename", {**edit, **other})).status_code == 403
+    await _internal(client, base + "/create", {**tg, "name": "Вторая"})
+    stale = await _internal(client, base + "/rename", {**edit, "name": "Старый ответ"})
+    assert stale.status_code == 403
+    result = (await _internal(client, base, tg)).json()
+    assert [item["name"] for item in result["organizations"]] == ["Новая", "Вторая"]
 
 
 async def test_superadmin_from_env(client: AsyncClient, monkeypatch: Any) -> None:

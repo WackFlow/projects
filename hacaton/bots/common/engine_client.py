@@ -242,6 +242,14 @@ class EngineClient:
             {"telegram_id": telegram_id, "org_id": org_id},
         )
 
+    async def config_rename_organization(
+        self, telegram_id: int, org_id: int, name: str
+    ) -> dict[str, Any]:
+        return await self._post(
+            "/internal/config/organizations/rename",
+            {"telegram_id": telegram_id, "org_id": org_id, "name": name},
+        )
+
     async def config_organization_decision(
         self, org_id: int, telegram_id: int, decision: str
     ) -> dict[str, Any]:
