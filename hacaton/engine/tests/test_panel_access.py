@@ -6,6 +6,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select, update
 
+from app.config import get_settings
 from app.db import get_session_factory
 from app.models import (
     AuditLog,
@@ -64,6 +65,61 @@ async def grant(client: AsyncClient, owner: Headers, chat: Chat, rank: str) -> s
     path += "/panel-access"
     assert (await client.put(path, headers=owner, json={"enabled": True})).status_code == 200
     return path
+
+
+async def test_panel_integration_status_and_clear(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner, mod, chat, *_ = await setup_panel()
+    settings = get_settings()
+    monkeypatch.setattr(settings, "public_base_url", "https://panel.example/")
+    monkeypatch.setattr(settings, "max_webhook_secret", "mock-webhook-value")
+    monkeypatch.setattr(settings, "max_api_base_url", "https://api.example/?key=mock-query")
+    monkeypatch.setattr(settings, "max_profile", "readonly")
+    async with get_session_factory().begin() as db:
+        other = Organization(name="Other", slug="other", status="approved")
+        db.add(other)
+        await db.flush()
+        db.add_all(
+            [
+                Chat(org_id=chat.org_id, platform="vk", external_id="2000000041"),
+                Chat(org_id=other.id, platform="vk", external_id="2000000042"),
+            ]
+        )
+    path = f"{P}/integrations"
+    values = {
+        "max_bot_token": "mock-max-value",
+        "vk_group_token": "mock-group-value",
+        "vk_callback_secret": "mock-callback-value",
+        "vk_confirmation_code": "mock-code-value",
+    }
+    saved = await client.put(path, headers=owner, json={**values, "vk_group_id": "41"})
+    for response in (saved, await client.get(path, headers=owner)):
+        assert response.status_code == 200
+        assert "mock-" not in response.text
+        assert response.json()["max"] == {
+            "token_configured": True,
+            "webhook_secret_configured": True,
+            "api_base_url": "https://api.example",
+            "profile": "readonly",
+            "webhook_url": f"https://panel.example/api/v1/max/webhook?org_id={chat.org_id}",
+        }
+        assert response.json()["vk"]["linked_peer_ids"] == ["2000000041"]
+    clear = {
+        "clear_max_token": True,
+        "clear_vk_callback_secret": True,
+        "clear_vk_confirmation_code": True,
+    }
+    assert (await client.put(path, headers=mod, json=clear)).status_code == 403
+    assert (await client.get(path, headers=owner)).json()["max"]["token_configured"]
+    cleared = await client.put(path, headers=owner, json=clear)
+    for response in (cleared, await client.get(path, headers=owner)):
+        assert response.status_code == 200
+        data = response.json()
+        assert not data["max"]["token_configured"]
+        assert data["vk"]["token_configured"]
+        assert not data["vk"]["callback_secret_configured"]
+        assert not data["vk"]["confirmation_code_configured"]
 
 
 @pytest.mark.parametrize("rank,level", [("helper", 1), ("moderator", 2)])

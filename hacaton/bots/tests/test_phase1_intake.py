@@ -671,14 +671,16 @@ class FakeVkHttpClient:
         self.poll_params: list[dict[str, Any]] = []
         self.server_calls = 0
 
+    async def post(self, url: str, *, data: dict[str, Any], **kwargs: Any) -> FakeVkHttpResponse:
+        assert url.endswith("groups.getLongPollServer") and data["access_token"]
+        self.server_calls += 1
+        return FakeVkHttpResponse(
+            {"response": {"key": "k", "ts": 10, "server": "https://lp.vk.com/wh1"}}
+        )
+
     async def get(
         self, url: str, *, params: dict[str, Any] | None = None, **kwargs: Any
     ) -> FakeVkHttpResponse:
-        if url.endswith("groups.getLongPollServer"):
-            self.server_calls += 1
-            return FakeVkHttpResponse(
-                {"response": {"key": "k", "ts": 10, "server": "https://lp.vk.com/wh1"}}
-            )
         assert params is not None
         self.poll_params.append(dict(params))
         if len(self.poll_params) == 1:

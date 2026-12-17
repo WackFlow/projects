@@ -2,6 +2,8 @@
 
 ## CURRENT_STATE
 
+- VK/Max: проверять отдельно привязку беседы, разрешения профиля, журнал исполнения и отсутствие внешних действий в `dry_run`. Тесты с имитацией HTTP не подтверждают права на живой площадке.
+
 ### Split moderation and chat analyst
 
 Regression coverage: encrypted fragment expiry and isolation, joined/glued detection, one incident with per-target deletion, shadow mode, ordinary replies, analyst authorization, tenant scope, masked provider payloads, deadlines and fallback. No new durable state or migration. Rollback uses the previous application images; split keys expire in 15 seconds.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -16,8 +17,10 @@ from sqlalchemy import select
 from app.api import routes_public
 from app.config import get_settings
 from app.core.circuit_breaker import reset_circuit_breakers
+from app.core.events import Action, EventResponse
 from app.db import get_session_factory
 from app.models.entities import (
+    ActionExecution,
     BlacklistEntry,
     Webhook,
     WebhookDelivery,
@@ -149,7 +152,7 @@ async def test_max_panel_configuration_is_tenant_scoped(
     assert saved.status_code == 200
     assert saved.json()["max"]["token_configured"] is True
     assert tenant not in saved.text
-    service = MaxService(token="fixture", enabled=True, webhook_secret="fixture")
+    service = MaxService(token="", enabled=True, webhook_secret="fixture")
     monkeypatch.setattr(routes_public, "get_max_service", lambda: service)
     selected: list[bool] = []
     original = MaxService.for_organization
@@ -168,6 +171,82 @@ async def test_max_panel_configuration_is_tenant_scoped(
     assert response.status_code == 200
     assert selected == [True]
     assert service.token != tenant
+
+
+async def test_max_webhook_auth_before_parse(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = MaxService(token="fixture", enabled=True, webhook_secret="")
+    monkeypatch.setattr(routes_public, "get_max_service", lambda: service)
+    url = "/api/v1/max/webhook"
+    assert (await client.post(url, content=b"bad")).status_code == 503
+    service.webhook_secret = "fixture"
+    assert (await client.post(url, content=b"bad")).status_code == 403
+    assert (await client.post(url, content=b"x" * 256001)).status_code == 413
+    digest = hmac.digest(b"fixture", b"bad", "sha256")
+    encoded = base64.b64encode(digest).decode()
+    for signature in (encoded, "sha256=" + digest.hex()):
+        headers = {"X-Max-Signature": signature}
+        assert (await client.post(url, content=b"bad", headers=headers)).status_code == 400
+        assert (await client.post(url, content=b"bad!", headers=headers)).status_code == 403
+    assert not service.verify_webhook_secret(None, raw_body=b"bad", signature=encoded.swapcase())
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_max_webhook_execution(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    _, org_id = await _register(client, "max-exec@example.com", "Max execution")
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(429, headers={"Retry-After": "3"})
+
+    service = MaxService(
+        token="fixture",
+        enabled=True,
+        webhook_secret="fixture",
+        profile="moderator",
+        transport=httpx.MockTransport(handler),
+    )
+    monkeypatch.setattr(routes_public, "get_max_service", lambda: service)
+    original = routes_public.handle_event
+
+    async def moderate(*args: Any, **kwargs: Any) -> EventResponse:
+        response = await original(*args, **kwargs)
+        response.dry_run = dry_run
+        response.actions = [Action(type="delete_message", message_id="mid-1")]
+        return response
+
+    monkeypatch.setattr(routes_public, "handle_event", moderate)
+    url = f"/api/v1/max/webhook?org_id={org_id}"
+    headers = {"X-Max-Bot-Api-Secret": "fixture"}
+    message = {
+        "sender": {"user_id": 44},
+        "recipient": {"chat_id": 1234},
+        "body": {"mid": "mid-1", "text": "Hello"},
+    }
+    invalid = await client.post(
+        url, headers=headers, json={"message": {**message, "attachments": 123}}
+    )
+    assert invalid.status_code == 400
+    response = await client.post(url, headers=headers, json={"message": message})
+    assert response.status_code == 200, response.text
+    assert response.json()["dry_run"] is dry_run
+    async with get_session_factory()() as session:
+        rows = (
+            await session.scalars(select(ActionExecution).where(ActionExecution.org_id == org_id))
+        ).all()
+    if dry_run:
+        assert not requests and not rows and not response.json()["action_results"]
+    else:
+        assert len(requests) == len(rows) == 1
+        assert requests[0].method == "DELETE"
+        assert dict(requests[0].url.params) == {"message_id": "mid-1"}
+        assert requests[0].headers["Authorization"] == "fixture"
+        assert not rows[0].ok and rows[0].result["retry_after_seconds"] == 3
+        assert response.json()["action_results"][0]["error_code"] == 429
 
 
 async def test_max_webhook_route_secret_and_reply(
@@ -226,7 +305,7 @@ async def test_max_webhook_route_secret_and_reply(
     assert data["sent_replies"] >= 0
     send_result = await service.send_message(999, "Проверка ответа Max")
     assert send_result["ok"] is True
-    assert calls and calls[0]["url"].startswith("https://botapi.max.ru/messages")
+    assert calls and calls[0]["url"].startswith("https://platform-api2.max.ru/messages")
     caps = await client.get("/api/panel/integrations/capabilities", headers=_auth(token))
     assert caps.status_code == 200
     max_caps = next(item for item in caps.json()["platforms"] if item["platform"] == "max")

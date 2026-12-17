@@ -13,20 +13,55 @@ def extract_vk_urls(attachments: Any) -> list[str]:
     urls: list[str] = []
     if not isinstance(attachments, list):
         return urls
-    for item in attachments:
+    for item in attachments[:20]:
         if not isinstance(item, dict):
             continue
         for key in ("link", "url"):
-            nested = item.get(key)
-            if isinstance(nested, dict):
-                url = nested.get("url") or nested.get("href")
-                if url:
-                    urls.append(str(url))
-                break
-        direct = item.get("url")
-        if direct and direct not in urls:
-            urls.append(str(direct))
+            candidate = item.get(key)
+            if isinstance(candidate, dict):
+                candidate = candidate.get("url") or candidate.get("href")
+            if isinstance(candidate, str) and (url := candidate.strip()) and url not in urls:
+                urls.append(url)
     return urls
+
+
+def extract_vk_attachments(attachments: Any) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    if not isinstance(attachments, list):
+        return result
+    for item in attachments[:20]:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type") or "attachment")
+        payload = item.get(kind)
+        data: dict[str, Any] = payload if isinstance(payload, dict) else item
+        file_name = data.get("title") or data.get("filename") or data.get("name") or ""
+        mime_type = data.get("mime_type") or ""
+        size = data.get("size")
+        if not file_name and kind in {"doc", "audio", "video"}:
+            file_name = str(kind)
+        if kind == "photo":
+            file_name = file_name or "photo.jpg"
+            mime_type = mime_type or "image/jpeg"
+        result.append(
+            {
+                "file_name": str(file_name)[:200] if file_name else "",
+                "mime_type": str(mime_type)[:120] if isinstance(mime_type, str) else "",
+                "file_size": size if type(size) is int and size >= 0 else None,
+                "caption": str(data.get("text") or data.get("caption") or "")[:500],
+                "kind": kind[:40],
+            }
+        )
+    return result
+
+
+def _message_id(message: dict[str, Any]) -> str | None:
+    # VK deletes by peer-scoped cmids or global message_ids, never interchangeably.
+    for key, prefix in (("conversation_message_id", ""), ("id", "global:")):
+        value = str(message.get(key))
+        if len(value) <= 10 and value.isascii() and value.isdecimal() and 0 < int(value) < 2**31:
+            return f"{prefix}{int(value)}"
+    return None
 
 
 def _message_event(
@@ -36,28 +71,32 @@ def _message_event(
     from_id = message.get("from_id")
     if peer_id is None:
         return None
-    cid = message.get("conversation_message_id")
-    if cid is None:
-        cid = message.get("id")
     text = str(message.get("text") or "")
+    caption = str(message.get("caption") or "")
     urls = extract_vk_urls(message.get("attachments"))
+    reply = message.get("reply_message")
+    attachments = extract_vk_attachments(message.get("attachments"))
+    content = " ".join([text, caption, *(item["caption"] for item in attachments)]).lower()
     user: UserInfo | None = None
     if from_id is not None:
         try:
             if int(from_id) > 0:
                 user = UserInfo(id=str(from_id))
         except (TypeError, ValueError):
-            user = UserInfo(id=str(from_id))
+            user = None
     return Event(
         type=event_type,
         platform="vk",
         chat=ChatInfo(platform="vk", external_id=str(peer_id)),
         user=user,
         message=MessageInfo(
-            id=str(cid) if cid is not None else None,
+            id=_message_id(message),
             text=text,
+            caption=caption,
             urls=urls,
-            has_link=bool(urls),
+            has_link=bool(urls) or any(t in content for t in ("http://", "https://", "www.")),
+            reply_to_id=_message_id(reply) if isinstance(reply, dict) else None,
+            attachments=attachments,
             is_forwarded=bool(message.get("fwd_messages") or message.get("is_forwarded")),
             forwarded_from=(
                 f"vk:forward:{str(message.get('fwd_messages'))[:80]}"

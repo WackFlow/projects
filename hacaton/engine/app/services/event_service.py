@@ -76,6 +76,21 @@ CONNECT_HINT = (
 )
 
 
+def _merge_captions(event: Event) -> Event:
+    message = event.message
+    if not message or event.platform not in {"vk", "max"}:
+        return event
+    parts = [message.text.strip()]
+    for caption in (message.caption, *(item.get("caption") for item in message.attachments)):
+        if isinstance(caption, str) and (value := caption.strip()) and value not in parts:
+            parts.append(value)
+    if len(parts) == 1:
+        return event
+    text = "\n".join(filter(None, parts))
+    merged = message.model_copy(update={"text": text})
+    return event.model_copy(update={"message": merged})
+
+
 class ChatOwnershipError(Exception):
     """Чат принадлежит другой организации или организация недоступна."""
 
@@ -865,6 +880,7 @@ async def _process_event(
             actions=[Action(type="reply", text="Команды обрабатываются через /internal/commands.")],
             layer="L0",
         )
+    event = _merge_captions(event)
     if event.type not in {"message", "edit"} or event.message is None or event.user is None:
         return EventResponse(layer="L0")
 
@@ -885,7 +901,8 @@ async def _process_event(
             )
         )
         return EventResponse(
-            actions=banned_actions,
+            actions=[] if shadow_mode else banned_actions,
+            dry_run=shadow_mode,
             verdict="block",
             action="block",
             layer="L0",
@@ -893,6 +910,27 @@ async def _process_event(
             explanation="Глобальный бан",
             trace={"L0": {"global_ban": True, "scope": ban_scope}},
             latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+    if (
+        event.type == "message"
+        and event.platform in {"vk", "max"}
+        and not (message.attachments or message.urls or message.has_link or message.is_forwarded)
+        and re.fullmatch(
+            r"[/!.](?:id|peerid|chatid|ид)(?:@[a-z0-9_]+)?", message.text.strip().lower()
+        )
+    ):
+        reply = Action(
+            type="reply",
+            text=(
+                f"platform: {event.platform}\n"
+                f"peer_id: {chat.external_id}\n"
+                f"chat_id: {chat.id}\n"
+                f"user_id: {user.id}\n"
+                "Чат привязан к организации."
+            ),
+        )
+        return EventResponse(
+            actions=[reply], dry_run=shadow_mode, layer="L0", trace={"L0": {"command": "id"}}
         )
     if _is_privileged(chat, settings, user.id, user.username, user.is_admin):
         return EventResponse(

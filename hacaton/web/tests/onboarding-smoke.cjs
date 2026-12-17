@@ -376,10 +376,26 @@ async function createMocks(page, initial) {
     if (pathname === "/api/panel/integrations" && ["GET", "PUT"].includes(method)) {
       if (body?.vk_group_id) state.vkId = body.vk_group_id;
       if (body?.max_bot_token) state.maxConfigured = true;
+      if (body?.clear_max_token) state.maxConfigured = false;
+      if (body?.clear_vk_callback_secret) state.secretCleared = true;
+      if (body?.clear_vk_confirmation_code) state.codeCleared = true;
       return fulfillJson(route, 200, {
         ok: true,
-        vk: { group_id: state.vkId, connected_chat_id: state.vkId ? 41 : null },
-        max: { token_configured: !!state.maxConfigured },
+        vk: {
+          group_id: state.vkId,
+          connected_chat_id: state.vkId ? 41 : null,
+          linked_peer_ids: state.vkId ? ["2000000041", "2000000042"] : [],
+          token_configured: true,
+          callback_secret_configured: !state.secretCleared,
+          confirmation_code_configured: !state.codeCleared,
+        },
+        max: {
+          token_configured: !!state.maxConfigured,
+          webhook_url: "https://panel.example/api/v1/max/webhook?org_id=17",
+          webhook_secret_configured: true,
+          api_base_url: "https://api.example",
+          profile: "readonly",
+        },
       });
     }
     if (/^\/api\/panel\/chats\/\d+\/analyst$/.test(pathname) && method === "GET") {
@@ -713,8 +729,30 @@ async function flowChatSettings(browser, baseUrl) {
     await page.locator("#vk-group-id").fill("41");
     await button("Сохранить VK").click();
     await page.getByText(/VK-сообщество подключено/).waitFor();
+    await page.getByText("/id", { exact: true }).waitFor();
+    assert.deepEqual(await page.locator("#vk-linked-peers li").allTextContents(), [
+      "2000000041",
+      "2000000042",
+    ]);
+    await page.locator("#vk-clear-callback-secret").check();
+    await page.locator("#vk-clear-confirmation-code").check();
+    await button("Сохранить VK").click();
+    await page.getByText("callback secret: не задан", { exact: true }).waitFor();
+    await page.getByText("код подтверждения: не задан", { exact: true }).waitFor();
+    const vkUpdate = state.calls.filter((c) => c.method === "PUT").at(-1).body;
+    assert.equal(vkUpdate.clear_vk_callback_secret, true);
+    assert.equal(vkUpdate.clear_vk_confirmation_code, true);
+    assert.equal(vkUpdate.clear_vk_token, false);
+    assert.equal(vkUpdate.vk_callback_secret, undefined);
+    assert.equal(vkUpdate.vk_confirmation_code, undefined);
     await tab(/Max/).click();
     assert.equal(await page.locator("#vk-group-id").count(), 0);
+    assert.equal(
+      await page.locator("#max-webhook-url").textContent(),
+      "https://panel.example/api/v1/max/webhook?org_id=17",
+    );
+    await page.getByText("Секрет вебхука: задан").waitFor();
+    await page.getByText(/Bot API: https:\/\/api.example · Профиль: readonly/).waitFor();
     await page.locator("#max-token").fill("mock-value");
     await button("Сохранить Max").click();
     await page.getByText("Настройки Max сохранены").waitFor();
@@ -722,6 +760,13 @@ async function flowChatSettings(browser, baseUrl) {
       max_bot_token: "mock-value",
     });
     assert.equal(await page.locator("#max-token").inputValue(), "");
+    await page.locator("#max-clear-token").check();
+    assert(await page.locator("#max-token").isDisabled());
+    await button("Сохранить Max").click();
+    await page.getByText("Токен: не задан", { exact: true }).waitFor();
+    assert.deepEqual(state.calls.filter((c) => c.method === "PUT").at(-1).body, {
+      clear_max_token: true,
+    });
     await tab(/Telegram/).click();
     await button("Далее: получить код").click();
     await button("Сгенерировать код").click();

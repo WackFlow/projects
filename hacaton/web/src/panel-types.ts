@@ -465,12 +465,19 @@ export interface VkIntegrationInfo {
   callback_url: string;
   connected_chat_id: number | null;
   webhook_connected: boolean;
+  linked_peer_ids: string[];
 }
 
 export interface IntegrationsResponse {
   virustotal?: { key_configured: boolean };
   vk: VkIntegrationInfo;
-  max: { token_configured: boolean };
+  max: {
+    token_configured: boolean;
+    webhook_url: string;
+    webhook_secret_configured: boolean;
+    api_base_url: string;
+    profile: string;
+  };
   notes?: Record<string, string>;
 }
 
@@ -485,6 +492,7 @@ export interface IntegrationsPayload {
   vk_confirmation_code?: string | null;
   clear_vk_confirmation_code?: boolean;
   max_bot_token?: string | null;
+  clear_max_token?: boolean;
 }
 
 export interface AnalyticsConfigResponse {

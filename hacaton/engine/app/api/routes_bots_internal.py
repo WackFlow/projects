@@ -737,9 +737,17 @@ async def adapter_configs(platform: str, session: AsyncSession = Depends(get_db)
         if org.is_demo or org.status != "approved":
             continue
         if platform == "vk":
+            group = (org.vk_group_id or "").strip()
+            if org.deleted_at is not None or not (
+                len(group) <= 10
+                and group.isascii()
+                and group.isdecimal()
+                and 0 < int(group) <= 2_147_483_647
+            ):
+                continue
             token = decrypt_secret(org.vk_group_token_enc or "")
-            if token and org.vk_group_id:
-                items.append({"org_id": org.id, "group_id": org.vk_group_id, "token": token})
+            if token:
+                items.append({"org_id": org.id, "group_id": str(int(group)), "token": token})
         elif platform == "max":
             token = decrypt_secret(org.max_bot_token_enc or "")
             if token:

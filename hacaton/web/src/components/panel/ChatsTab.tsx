@@ -17,6 +17,7 @@ type Platform = (typeof platforms)[number];
 function MaxPanel({ onConnected }: { onConnected: () => void }) {
   const [data, setData] = useState<IntegrationsResponse | null>(null);
   const [token, setToken] = useState("");
+  const [clearMaxToken, setClearMaxToken] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
@@ -25,16 +26,19 @@ function MaxPanel({ onConnected }: { onConnected: () => void }) {
   }, []);
 
   async function save() {
-    if (!token.trim() || saving) return;
+    if ((!clearMaxToken && !token.trim()) || saving) return;
     setSaving(true);
     setSaved(false);
     setError("");
     try {
-      const result = await saveIntegrations({ max_bot_token: token.trim() });
-      if (!result.ok || !result.max.token_configured) throw new Error();
+      const result = await saveIntegrations(
+        clearMaxToken ? { clear_max_token: true } : { max_bot_token: token.trim() },
+      );
+      if (!result.ok || result.max.token_configured !== !clearMaxToken) throw new Error();
       setData((current) => ({ ...current, ...result }));
       setSaved(true);
       setToken("");
+      setClearMaxToken(false);
       onConnected();
     } catch {
       setError("Не удалось сохранить настройки Max. Проверьте права и повторите попытку.");
@@ -56,11 +60,21 @@ function MaxPanel({ onConnected }: { onConnected: () => void }) {
       {data && (
         <>
           <span className="badge">Токен: {data.max.token_configured ? "задан" : "не задан"}</span>
-          <p>{data.notes?.max}</p>
-          <p className="inline-note">
-            Сохранение токена не регистрирует вебхук. Для приёма событий администратор сервиса
-            должен настроить /api/v1/max/webhook.
+          <span className="badge">
+            Секрет вебхука: {data.max.webhook_secret_configured ? "задан" : "не задан"}
+          </span>
+          <p style={{ overflowWrap: "anywhere" }}>
+            Bot API: <code>{data.max.api_base_url}</code> · Профиль: {data.max.profile}
           </p>
+          <ol style={{ overflowWrap: "anywhere" }}>
+            <li>Сохраните токен бота Max для этой организации.</li>
+            <li>
+              Попросите администратора настроить секрет и зарегистрировать вебхук для событий
+              message_created: <code id="max-webhook-url">{data.max.webhook_url}</code>. Сохранение
+              токена не регистрирует вебхук.
+            </li>
+            <li>Добавьте бота в чат, выдайте нужные права и отправьте тестовое сообщение.</li>
+          </ol>
           <label className="field-label" htmlFor="max-token">
             Токен бота Max (только для записи)
           </label>
@@ -69,18 +83,34 @@ function MaxPanel({ onConnected }: { onConnected: () => void }) {
             type="password"
             autoComplete="new-password"
             maxLength={1000}
-            disabled={saving}
+            disabled={saving || clearMaxToken}
             value={token}
             onChange={(event) => {
               setSaved(false);
               setToken(event.target.value);
             }}
           />
+          {data.max.token_configured && (
+            <label className="checkbox-row">
+              <input
+                id="max-clear-token"
+                type="checkbox"
+                disabled={saving}
+                checked={clearMaxToken}
+                onChange={(event) => {
+                  setSaved(false);
+                  setToken("");
+                  setClearMaxToken(event.target.checked);
+                }}
+              />
+              Очистить токен Max при сохранении
+            </label>
+          )}
           <div className="inline-actions">
             <button
               type="button"
               className="btn btn-primary btn-small"
-              disabled={saving || !token.trim()}
+              disabled={saving || (!clearMaxToken && !token.trim())}
               onClick={() => void save()}
             >
               Сохранить Max

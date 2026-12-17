@@ -211,11 +211,7 @@ export interface IncidentPatch {
   action?: string | null;
 }
 
-export interface IntegrationsPayload {
-  vk_group_id?: string | null;
-  vk_group_token?: string | null;
-  max_bot_token?: string | null;
-}
+export type { IntegrationsPayload } from "./panel-types";
 
 export interface LLMSettingsPayload {
   provider?: string | null;

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs
 
 import httpx
@@ -404,6 +405,103 @@ def test_vk_update_mapping_and_long_poll_allowlist() -> None:
     assert not is_allowed_vk_long_poll_url("https://user:pass@lp.vk.com/wh")
 
 
+def test_vk_merge_routes_engine_wins() -> None:
+    settings = _settings(
+        vk_groups="1:local,2:local,bad:ignored", vk_group_id="2", vk_group_token="fallback"
+    )
+    assert vk_main.merge_vk_configs(
+        settings,
+        [
+            {"group_id": "001", "org_id": 7, "token": "engine"},
+            {"group_id": 3, "org_id": "bad", "token": "ignored"},
+        ],
+    ) == [
+        {"group_id": "1", "org_id": 7, "token": "engine"},
+        {"group_id": "2", "org_id": None, "token": "local"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_vk_configured_dry_run_never_connects(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _settings(vk_groups="1:local", bots_dry_run=True)
+    monkeypatch.setattr(vk_main, "get_bot_settings", lambda: settings)
+    monkeypatch.setattr(vk_main, "configure_json_logging", lambda: None)
+    monkeypatch.setattr(vk_main, "EngineClient", lambda *_: pytest.fail("unexpected connection"))
+    await vk_main.main_async()
+
+
+@pytest.mark.parametrize("bad", [False, True, 0, -1, 1.2, "²", "--7", [], {}, "9" * 5000])
+@pytest.mark.asyncio
+async def test_vk_invalid_targets_never_sent(bad: Any) -> None:
+    for field in ("peer_id", "from_id", "conversation_message_id"):
+        message = {"peer_id": 2000000001, "from_id": 2, field: bad}
+        assert vk_update_to_event({"type": "message_new", "object": message}) is None
+    adapter = VkAdapter(
+        "", transport=httpx.MockTransport(lambda _: pytest.fail("unexpected VK call"))
+    )
+    assert not (await adapter.delete_message(2000000001, bad))["ok"]
+    assert not (await adapter.kick(2000000001, bad))["ok"]
+    assert not (await adapter.reply(bad, "text"))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_vk_global_delete_and_exact_conversation_confirmation() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        form = parse_qs(request.content.decode())
+        if "message_ids" in form:
+            assert form["message_ids"] == ["12"] and "cmids" not in form
+            return httpx.Response(200, json={"response": {"12": 1}})
+        assert form["cmids"] == ["42"]
+        return httpx.Response(
+            200,
+            json={
+                "response": [
+                    {"peer_id": 2000000001, "conversation_message_id": 42, "response": 1},
+                ]
+            },
+        )
+
+    adapter = VkAdapter("", transport=httpx.MockTransport(handler))
+    event = vk_main.vk_message_to_event({"peer_id": 2000000001, "from_id": 2, "id": 12})
+    assert event and event["message"]["id"] == "global:12"
+    assert (await adapter.delete_message(2000000001, event["message"]["id"]))["ok"]
+    assert (await adapter.delete_message(2000000001, 42))["ok"]
+    assert not (await adapter.delete_message(2000000002, 42))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_vk_warn_retry_random_ids_and_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    ids: list[int] = []
+    sleep = AsyncMock()
+    monkeypatch.setattr(vk_main.asyncio, "sleep", sleep)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        form = parse_qs(request.content.decode())
+        assert request.url.path.endswith("/messages.send")
+        ids.append(int(form["random_id"][0]))
+        if len(ids) == 1:
+            assert "[id42|" in form["message"][0] and "rules" in form["message"][0]
+            return httpx.Response(200, json={"error": {"error_code": 6}})
+        if len(ids) == 3:
+            return httpx.Response(429, headers={"Retry-After": "12"})
+        return httpx.Response(200, json={"response": 10})
+
+    adapter = VkAdapter("", transport=httpx.MockTransport(handler))
+    results = await execute_actions(
+        [
+            {"type": "warn", "user_id": 42, "text": "rules"},
+            {"type": "mute", "user_id": 42, "duration_minutes": 1},
+            {"type": "reply", "text": "reply"},
+        ],
+        adapter,
+        chat_id="2000000001",
+    )
+    assert results[0].ok and results[1].error_type == "unsupported"
+    assert results[2].error_code == 429 and results[2].retry_after_seconds == 12
+    assert len(ids) == 3 and ids[0] == ids[1] != ids[2] and all(ids)
+    sleep.assert_awaited_once_with(1)
+
+
 @pytest.mark.asyncio
 async def test_vk_delete_checks_requested_message_result() -> None:
     def handler(_: httpx.Request) -> httpx.Response:
@@ -437,7 +535,9 @@ async def test_vk_adapter_actions_honest_results_and_no_token_leak() -> None:
     deleted = await adapter.delete_message("2000000001", "42")
     assert deleted["ok"] is True
     assert captured[-1][0].endswith("/messages.delete")
-    assert captured[-1][1]["message_ids"] == ["42"]
+    assert captured[-1][1]["cmids"] == ["42"]
+    assert "message_ids" not in captured[-1][1]
+    assert captured[-1][1]["delete_for_everyone"] == ["1"]
     assert captured[-1][1]["peer_id"] == ["2000000001"]
     assert "vk-secret-token-value" not in json.dumps(deleted)
 
@@ -447,6 +547,8 @@ async def test_vk_adapter_actions_honest_results_and_no_token_leak() -> None:
     assert denied["error_code"] == 15
     assert "vk-secret-token-value" not in json.dumps(denied)
     assert captured[-1][1]["chat_id"] == ["1"]
+    assert captured[-1][1]["member_id"] == ["77"]
+    assert "user_id" not in captured[-1][1]
 
     not_chat = await adapter.kick("12345", "77")
     assert not_chat["ok"] is False
@@ -499,6 +601,37 @@ class FakeVkClient:
     async def report_action_results(self, items: list[dict[str, Any]]) -> dict[str, Any]:
         self.reported.append(items)
         return {"ok": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_vk_peer_link_and_engine_id_reply(dry_run: bool) -> None:
+    client = FakeVkClient(
+        {"actions": [{"type": "reply", "text": "peer_id: 2000000001"}], "dry_run": dry_run}
+    )
+    executor = FakeVkExecutor()
+    update = {
+        "type": "message_new",
+        "event_id": "e1",
+        "object": {
+            "peer_id": 2000000001,
+            "from_id": 2,
+            "conversation_message_id": 3,
+            "text": "/id",
+        },
+    }
+    await dispatch_update(update, group_id=123, org_id=7, client=client, executor=executor)
+    assert client.ensure_calls == [
+        {"org_id": 7, "platform": "vk", "external_chat_id": "2000000001"}
+    ]
+    event, org = client.event_calls[0]
+    assert org == 7 and event["message"]["text"] == "/id" and event["update_id"] == "e1"
+    if dry_run:
+        assert not executor.calls and not client.reported
+    else:
+        assert executor.calls[0][1]["chat_id"] == "2000000001"
+        assert executor.calls[0][1]["text"] == "peer_id: 2000000001"
+        assert client.reported[0][0]["result"]["ok"]
 
 
 @pytest.mark.asyncio

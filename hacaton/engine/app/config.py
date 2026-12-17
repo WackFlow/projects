@@ -154,7 +154,7 @@ class Settings(BaseSettings):
     max_bot_token: str = ""
     malwarebazaar_auth_key: str = ""
     virustotal_api_key: str = ""
-    max_api_base_url: str = "https://botapi.max.ru"
+    max_api_base_url: str = "https://platform-api2.max.ru"
     max_webhook_secret: str = ""
     max_profile: str = "moderator"
     max_enabled: bool = True

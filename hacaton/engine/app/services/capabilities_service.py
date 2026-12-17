@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.config import get_settings
+from app.services.max_service import get_max_service
 
 CAPABILITY_LABELS: dict[str, str] = {
     "message_moderation": "Модерация сообщений",
@@ -72,15 +72,15 @@ PLATFORM_FEATURES: dict[str, dict[str, bool | str]] = {
 
 
 def platform_capabilities() -> list[dict[str, Any]]:
-    settings = get_settings()
-    max_configured = bool(settings.max_bot_token and settings.max_enabled)
+    service = get_max_service()
+    max_configured = service.configured
     rows: list[dict[str, Any]] = []
     for platform in ("telegram", "vk", "max"):
         features = dict(PLATFORM_FEATURES[platform])
         configured = True if platform in {"telegram", "vk"} else max_configured
         if platform == "max":
-            for key in ("message_moderation", "reply"):
-                features[key] = max_configured
+            features["message_moderation"] = max_configured
+            features.update(service.describe()["features"])
         badges = {
             key: ("yes" if value is True else "no" if value is False else str(value))
             for key, value in features.items()
@@ -90,7 +90,7 @@ def platform_capabilities() -> list[dict[str, Any]]:
                 "platform": platform,
                 "title": {"telegram": "Telegram", "vk": "VK", "max": "Max"}[platform],
                 "configured": configured,
-                "profile": settings.max_profile if platform == "max" else "default",
+                "profile": service.profile.name if platform == "max" else "default",
                 "features": features,
                 "badges": badges,
             }

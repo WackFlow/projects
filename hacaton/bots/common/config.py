@@ -9,6 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_MAX_API_BASE = "https://platform-api2.max.ru"
 
 
 def _verification_mode() -> bool:
@@ -85,6 +86,9 @@ class BotSettings:
     vk_groups: str
     max_bot_token: str
     superadmin_ids: tuple[int, ...] = ()
+    max_api_base_url: str = DEFAULT_MAX_API_BASE
+    max_profile: str = "moderator"
+    max_enabled: bool = True
 
     @property
     def internal_headers(self) -> dict[str, str]:
@@ -112,5 +116,10 @@ def get_bot_settings() -> BotSettings:
         vk_group_id=_env("VK_GROUP_ID"),
         vk_groups=_env("VK_GROUPS"),
         max_bot_token=_env("MAX_BOT_TOKEN"),
+        max_api_base_url=(
+            _env("MAX_API_BASE_URL") or _env("MAX_API_BASE") or DEFAULT_MAX_API_BASE
+        ).rstrip("/"),
+        max_profile=_env("MAX_PROFILE", "moderator").lower(),
+        max_enabled=_env("MAX_ENABLED", "true").lower() in {"1", "true", "yes", "on"},
         superadmin_ids=parse_superadmin_ids(_env("SUPERADMIN_TELEGRAM_IDS")),
     )

@@ -23,6 +23,8 @@ export function VkConnectPanel({ me, open, onClose, onConnected }: VkConnectPane
   const [callbackSecret, setCallbackSecret] = useState("");
   const [confirmationCode, setConfirmationCode] = useState("");
   const [clearTokenFlag, setClearTokenFlag] = useState(false);
+  const [clearSecret, setClearSecret] = useState(false);
+  const [clearCode, setClearCode] = useState(false);
 
   const handleError = useCallback(
     (err: unknown, fallback: string) => {
@@ -31,7 +33,7 @@ export function VkConnectPanel({ me, open, onClose, onConnected }: VkConnectPane
         navigate("/login", { replace: true });
         return "";
       }
-      return err instanceof Error ? err.message : fallback;
+      return fallback;
     },
     [navigate],
   );
@@ -68,15 +70,19 @@ export function VkConnectPanel({ me, open, onClose, onConnected }: VkConnectPane
         vk_group_token: token.trim() || undefined,
         clear_vk_token: clearTokenFlag,
         vk_callback_secret: callbackSecret.trim() || undefined,
+        clear_vk_callback_secret: clearSecret,
         vk_confirmation_code: confirmationCode.trim() || undefined,
+        clear_vk_confirmation_code: clearCode,
       });
       setData(result);
       setToken("");
       setCallbackSecret("");
       setConfirmationCode("");
       setClearTokenFlag(false);
+      setClearSecret(false);
+      setClearCode(false);
       setSuccess(
-        result.vk.connected_chat_id
+        result.vk.connected_chat_id && result.vk.token_configured
           ? `VK-сообщество подключено (чат #${result.vk.connected_chat_id}).`
           : "Настройки VK сохранены. Добавьте токен сообщества, чтобы привязать чат.",
       );
@@ -132,6 +138,18 @@ export function VkConnectPanel({ me, open, onClose, onConnected }: VkConnectPane
             сообщества VK укажите событие Callback API с этим URL, вашим секретом и кодом
             подтверждения. Секреты только на запись и не возвращаются из движка.
           </p>
+          <p>
+            Добавьте сообщество в беседу, разрешите чтение сообщений и включите событие message_new.
+            Отправьте <code>/id</code> в беседе и сравните peer_id из ответа с этим списком. Не
+            вводите peer_id вместо ID сообщества.
+          </p>
+          <p>Привязанные peer_id:</p>
+          <ul id="vk-linked-peers">
+            {data.vk.linked_peer_ids.length === 0 && <li>Нет привязанных бесед</li>}
+            {data.vk.linked_peer_ids.map((peer) => (
+              <li key={peer}>{peer}</li>
+            ))}
+          </ul>
           <div className="form-grid">
             <div>
               <label className="field-label" htmlFor="vk-group-id">
@@ -167,6 +185,7 @@ export function VkConnectPanel({ me, open, onClose, onConnected }: VkConnectPane
                 type="password"
                 autoComplete="new-password"
                 value={token}
+                disabled={clearTokenFlag || saving}
                 onChange={(event) => setToken(event.target.value)}
                 placeholder={data.vk.token_configured ? "задан — пусто означает не менять" : ""}
               />
@@ -176,7 +195,11 @@ export function VkConnectPanel({ me, open, onClose, onConnected }: VkConnectPane
                     <input
                       type="checkbox"
                       checked={clearTokenFlag}
-                      onChange={(event) => setClearTokenFlag(event.target.checked)}
+                      disabled={saving}
+                      onChange={(event) => {
+                        setToken("");
+                        setClearTokenFlag(event.target.checked);
+                      }}
                     />
                     очистить токен
                   </label>
@@ -192,11 +215,27 @@ export function VkConnectPanel({ me, open, onClose, onConnected }: VkConnectPane
                 type="password"
                 autoComplete="new-password"
                 value={callbackSecret}
+                disabled={clearSecret || saving}
                 onChange={(event) => setCallbackSecret(event.target.value)}
                 placeholder={
                   data.vk.callback_secret_configured ? "задан — пусто означает не менять" : ""
                 }
               />
+              {data.vk.callback_secret_configured && (
+                <label className="checkbox-row">
+                  <input
+                    id="vk-clear-callback-secret"
+                    type="checkbox"
+                    disabled={saving}
+                    checked={clearSecret}
+                    onChange={(event) => {
+                      setCallbackSecret("");
+                      setClearSecret(event.target.checked);
+                    }}
+                  />
+                  Очистить Callback secret
+                </label>
+              )}
             </div>
             <div>
               <label className="field-label" htmlFor="vk-confirmation-code">
@@ -207,11 +246,27 @@ export function VkConnectPanel({ me, open, onClose, onConnected }: VkConnectPane
                 type="password"
                 autoComplete="new-password"
                 value={confirmationCode}
+                disabled={clearCode || saving}
                 onChange={(event) => setConfirmationCode(event.target.value)}
                 placeholder={
                   data.vk.confirmation_code_configured ? "задан — пусто означает не менять" : ""
                 }
               />
+              {data.vk.confirmation_code_configured && (
+                <label className="checkbox-row">
+                  <input
+                    id="vk-clear-confirmation-code"
+                    type="checkbox"
+                    disabled={saving}
+                    checked={clearCode}
+                    onChange={(event) => {
+                      setConfirmationCode("");
+                      setClearCode(event.target.checked);
+                    }}
+                  />
+                  Очистить код подтверждения
+                </label>
+              )}
             </div>
           </div>
           {data.notes?.vk && (

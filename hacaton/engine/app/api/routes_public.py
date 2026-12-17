@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -32,7 +33,7 @@ from app.core.events import (
 )
 from app.core.security import decrypt_secret, hash_token
 from app.db import get_db
-from app.models.entities import Organization
+from app.models.entities import ActionExecution, Organization
 from app.pipeline.base import as_dict
 from app.services.analysis_service import AnalysisOutcome, analyze_text, check_request
 from app.services.audience_service import enqueue_action
@@ -607,11 +608,13 @@ async def vk_callback(
     try:
         response = await handle_event(session, event, org_id_for_ingest=org.id)
     except DemoIngestError as exc:
+        await session.rollback()
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ChatOwnershipError as exc:
+        await session.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     chat = await load_chat(session, event.platform, event.chat.external_id)
-    if chat is not None and response.actions:
+    if chat is not None and response.actions and not response.dry_run:
         verdict = {
             "source": "vk_callback",
             "verdict": response.verdict,
@@ -660,60 +663,94 @@ async def max_webhook(
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     max_service = get_max_service()
-    if not max_service.configured:
-        raise HTTPException(status_code=503, detail="Max-сервис не настроен (MAX_BOT_TOKEN)")
-    raw_body = await request.body()
-    if len(raw_body) > 256_000:
-        raise HTTPException(status_code=413, detail="Слишком большой запрос")
+    if not max_service.enabled or not max_service.webhook_secret_configured:
+        raise HTTPException(status_code=503, detail="Вебхук Max не настроен")
+    raw_body = bytearray()
+    async for chunk in request.stream():
+        if len(raw_body) + len(chunk) > 256_000:
+            raise HTTPException(status_code=413, detail="Слишком большой запрос")
+        raw_body.extend(chunk)
+    if not max_service.verify_webhook_secret(
+        request.headers.get("X-Max-Bot-Api-Secret") or request.headers.get("X-Max-Secret"),
+        raw_body=bytes(raw_body),
+        signature=request.headers.get("X-Max-Signature"),
+    ):
+        raise HTTPException(status_code=403, detail="Неверный секрет Max webhook")
     try:
-        payload = await request.json()
-    except ValueError as exc:
+        payload = json.loads(raw_body)
+    except (ValueError, RecursionError) as exc:
         raise HTTPException(status_code=400, detail="Некорректный JSON") from exc
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Ожидается объект события")
-    provided_secret = request.headers.get("X-Max-Bot-Api-Secret") or request.headers.get(
-        "X-Max-Secret"
-    )
-    if not max_service.verify_webhook_secret(provided_secret):
-        raise HTTPException(status_code=403, detail="Неверный секрет Max webhook")
     target_org_id = org_id
     if target_org_id is None:
         raw_org = payload.get("org_id")
         if isinstance(raw_org, int) and not isinstance(raw_org, bool):
             target_org_id = raw_org
-    if target_org_id is None:
+    if target_org_id is None or not 0 < target_org_id <= 2_147_483_647:
         raise HTTPException(status_code=400, detail="Укажите org_id для Max webhook")
     org = await session.get(Organization, target_org_id)
     if org is None or org.status != "approved" or org.is_demo or org.deleted_at is not None:
         raise HTTPException(status_code=403, detail="Организация Max недоступна")
     if org.max_bot_token_enc:
-        if not max_service.webhook_secret:
-            raise HTTPException(status_code=503, detail="Настройте секрет вебхука Max")
         max_service = max_service.for_organization(decrypt_secret(org.max_bot_token_enc))
-        if not max_service.configured:
-            raise HTTPException(status_code=503, detail="Проверьте настройки Max организации")
-    event_data = max_update_to_event(payload)
-    if event_data is None:
-        return {"ok": True, "ignored": True}
-    event = Event.model_validate(event_data)
+    if not max_service.configured:
+        raise HTTPException(status_code=503, detail="Проверьте настройки Max организации")
+    try:
+        event_data = max_update_to_event(payload)
+        if event_data is None:
+            return {"ok": True, "ignored": True}
+        event = Event.model_validate(event_data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Некорректное событие Max") from exc
     try:
         response = await handle_event(session, event, org_id_for_ingest=org.id)
     except DemoIngestError as exc:
+        await session.rollback()
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ChatOwnershipError as exc:
+        await session.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    sent_replies = 0
-    for action in response.actions[:3]:
-        if action.type == "reply" and action.text:
-            result = await max_service.send_message(event.chat.external_id, action.text)
-            if result.get("ok"):
-                sent_replies += 1
+    results: list[dict[str, Any]] = []
+    if response.actions and not response.dry_run:
+        chat = await load_chat(session, "max", event.chat.external_id)
+        if chat is None or chat.org_id != org.id:
+            await session.rollback()
+            raise HTTPException(status_code=409, detail="Чат Max недоступен")
+        for action in response.actions:
+            result = await max_service.execute_action(action, chat.external_id)
+            results.append({"type": action.type, **result})
+            now = datetime.now(UTC)
+            session.add(
+                ActionExecution(
+                    org_id=org.id,
+                    chat_id=chat.id,
+                    platform="max",
+                    external_chat_id=chat.external_id,
+                    incident_id=response.incident_id,
+                    message_id=action.message_id,
+                    action_type=action.type,
+                    verdict={"verdict": response.verdict, "action": response.action},
+                    attempt={"payload": action.model_dump(mode="json")},
+                    result=result,
+                    ok=result.get("ok") is True,
+                    status="completed",
+                    attempts=1,
+                    max_attempts=1,
+                    next_attempt_at=now,
+                    completed_at=now,
+                    last_attempt_at=now,
+                    diagnostics={"recorded_inline": True},
+                )
+            )
     await session.commit()
     return {
         "ok": True,
         "verdict": response.verdict,
         "action": response.action,
         "incident_id": response.incident_id,
-        "sent_replies": sent_replies,
+        "dry_run": response.dry_run,
+        "action_results": results,
+        "sent_replies": sum(r["type"] == "reply" and r["ok"] for r in results),
         "max_profile": max_service.profile.name,
     }

@@ -9,6 +9,7 @@ import json
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -166,6 +167,7 @@ from app.services.invitation_service import (
 from app.services.llm_budget import get_budget_state, utc_day
 from app.services.llm_budget import get_spend as get_spend_row
 from app.services.llm_presets import llm_presets
+from app.services.max_service import MaxService
 from app.services.plan_service import (
     get_plans_config,
     normalize_plan,
@@ -5449,33 +5451,55 @@ async def privacy_purge_user(
 class IntegrationsPayload(BaseModel):
     vk_group_id: str | None = None
     vk_group_title: str | None = Field(default=None, max_length=200)
-    vk_group_token: str | None = Field(default=None, max_length=1000)
+    vk_group_token: str | None = Field(default=None, max_length=1000, repr=False)
     clear_vk_token: bool = False
-    vk_callback_secret: str | None = Field(default=None, max_length=200)
+    vk_callback_secret: str | None = Field(default=None, max_length=200, repr=False)
     clear_vk_callback_secret: bool = False
-    vk_confirmation_code: str | None = Field(default=None, max_length=200)
+    vk_confirmation_code: str | None = Field(default=None, max_length=200, repr=False)
     clear_vk_confirmation_code: bool = False
-    max_bot_token: str | None = Field(default=None, max_length=1000)
+    max_bot_token: str | None = Field(default=None, max_length=1000, repr=False)
+    clear_max_token: bool = False
     virustotal_api_key: str | None = Field(
         default=None, pattern=r"^([a-fA-F0-9]{64})?$", repr=False
     )
 
 
+def _integration_base(url: str) -> str:
+    parts = urlsplit(url.strip())
+    clean = parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1], query="", fragment="")
+    return clean.geturl().rstrip("/")
+
+
+def _max_integration_dict(org: Organization) -> dict[str, Any]:
+    service = MaxService(token="")
+    base = _integration_base(get_settings().public_link_base)
+    return {
+        "token_configured": bool(org.max_bot_token_enc),
+        "webhook_url": f"{base}/api/v1/max/webhook?org_id={org.id}",
+        "webhook_secret_configured": service.webhook_secret_configured,
+        "api_base_url": _integration_base(service.api_base_url),
+        "profile": service.profile.name,
+    }
+
+
 async def _vk_integration_dict(session: AsyncSession, org: Organization) -> dict[str, Any]:
-    connected_chat: Chat | None = None
-    if org.vk_group_id:
-        chat = await load_chat(session, "vk", str(org.vk_group_id))
-        if chat is not None and chat.org_id == org.id:
-            connected_chat = chat
-    base = get_settings().public_link_base.rstrip("/")
+    rows = await session.execute(
+        select(Chat.external_id, Chat.id)
+        .where(Chat.org_id == org.id, Chat.platform == "vk")
+        .order_by(Chat.external_id)
+    )
+    chats = {peer: chat_id for peer, chat_id in rows}
+    connected_chat_id = chats.pop(org.vk_group_id, None) if org.vk_group_id else None
+    base = _integration_base(get_settings().public_link_base)
     return {
         "group_id": org.vk_group_id,
         "token_configured": bool(org.vk_group_token_enc),
         "callback_secret_configured": bool(org.vk_callback_secret_enc),
         "confirmation_code_configured": bool(org.vk_confirmation_code_enc),
         "callback_url": f"{base}/api/v1/vk/callback",
-        "connected_chat_id": connected_chat.id if connected_chat else None,
-        "webhook_connected": bool(connected_chat and org.vk_group_token_enc),
+        "connected_chat_id": connected_chat_id,
+        "linked_peer_ids": list(chats),
+        "webhook_connected": bool(connected_chat_id and org.vk_group_token_enc),
     }
 
 
@@ -5488,7 +5512,7 @@ async def get_integrations(
     assert org is not None
     return {
         "vk": await _vk_integration_dict(session, org),
-        "max": {"token_configured": bool(org.max_bot_token_enc)},
+        "max": _max_integration_dict(org),
         "virustotal": {"key_configured": ctx.full_access and bool(org.virustotal_api_key_enc)},
         "notes": {
             "vk": "Бот сообщества видит беседы, только если его добавили. Доступны удаление сообщений, ответы и исключение участников; мута и ограничений в VK нет.",
@@ -5529,10 +5553,15 @@ async def put_integrations(
         org.vk_confirmation_code_enc = ""
     elif payload.vk_confirmation_code and payload.vk_confirmation_code.strip():
         org.vk_confirmation_code_enc = encrypt_secret(payload.vk_confirmation_code.strip())
-    if payload.max_bot_token and payload.max_bot_token.strip():
+    if payload.clear_max_token:
+        org.max_bot_token_enc = None
+    elif payload.max_bot_token and payload.max_bot_token.strip():
         org.max_bot_token_enc = encrypt_secret(payload.max_bot_token.strip())
     connected_chat_id: int | None = None
-    if org.vk_group_id and org.vk_group_token_enc:
+    update_group = any(
+        (payload.vk_group_id is not None, payload.vk_group_title, payload.vk_group_token)
+    )
+    if update_group and org.vk_group_id and org.vk_group_token_enc:
         existing = await load_chat(session, "vk", str(org.vk_group_id))
         if existing is not None and existing.org_id != org.id:
             raise HTTPException(
@@ -5572,7 +5601,7 @@ async def put_integrations(
     return {
         "ok": True,
         "vk": vk_data,
-        "max": {"token_configured": bool(org.max_bot_token_enc)},
+        "max": _max_integration_dict(org),
         "virustotal": {"key_configured": ctx.full_access and bool(org.virustotal_api_key_enc)},
     }
 
