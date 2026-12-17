@@ -734,7 +734,9 @@ async function exerciseRules(page, webUrl) {
   await page.getByText(`Выполнен откат к версии ${doc.policy_version}, новая версия ${doc.policy_version + 2}`).waitFor();
   await page.getByText(`policy_version: ${doc.policy_version + 2}`, { exact: true }).first().waitFor();
   assert.equal(await text.inputValue(), "QA saved rules");
+  const previousDraft = await json.elementHandle();
   await selector.selectOption({ index: 1 });
+  await page.waitForFunction((field) => !field.isConnected, previousDraft);
   assert.equal(await json.inputValue(), "", "policy draft carried over to another chat");
   const secondChat = await selector.inputValue();
   assert.notEqual(Number(secondChat), chat);
