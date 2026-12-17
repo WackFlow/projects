@@ -24,7 +24,7 @@ from app.models.entities import (
 )
 from app.services import chat_staff
 from app.services.analysis_service import analyze_text
-from app.services.event_service import ensure_settings, load_chat
+from app.services.event_service import CONNECT_HINT, ensure_settings, load_chat
 from app.services.policy_service import bump_policy_version
 from app.services.settings import get_brand_name
 from app.services.stats import audit, dispatch_webhooks
@@ -59,7 +59,8 @@ HELP_TEXT = """Команды модерации (префиксы / ! .; раб
 Служебные: ping, id, chat, help, check/проверка, mode, threshold, diag/диаг."""
 
 TELEGRAM_HELP = """
-Telegram: /staff, /rank [ID или @username] helper|moderator|senior|remove (или ответом), /dryrun on|off|status, /del ответом."""
+Telegram: /staff, /rank [ID или @username] helper|moderator|senior|remove (или ответом), /dryrun on|off|status, /del ответом.
+Админ Telegram: /botaddadmin ID или @username, либо ответом на сообщение."""
 
 STOP_WORDS_HELP = "Использование: filter_stop_word add <слово> | del <слово> | list"
 
@@ -226,6 +227,10 @@ async def handle_command(
     brand = await get_brand_name(session)
     chat = await load_chat(session, req.platform, req.chat.external_id)
     if chat is None:
+        if req.platform == "telegram":
+            if req.raw_text and not req.raw_text.lstrip().startswith(("/", "!", ".")):
+                return CommandResult(ok=False, silent=True)
+            return _error(CONNECT_HINT)
         return _error("Чат не подключён к платформе.")
     org = await session.get(Organization, chat.org_id)
     if (
@@ -283,12 +288,26 @@ async def handle_command(
 
     async def denied(text: str) -> CommandResult:
         result = _error(text)
+        result.dry_run = bool(chat.shadow_mode or org.shadow_mode)
         if telegram and not req.actor.is_admin:
             result.silent = await cache.incr(f"cmd-denied:{chat.id}:{req.actor.id}", 30) > 1
         return result
 
     if cmd == "rank" and (not req.actor.is_admin or req.actor.is_bot):
         return await denied("Недостаточно прав: ранги назначает администратор Telegram.")
+    if telegram and cmd == "botaddadmin":
+        if not req.actor.is_admin or req.actor.is_bot:
+            return await denied("Назначать админов бота может только администратор Telegram.")
+        # Telegram resolves handles against live membership; never grant by a reusable name.
+        if (
+            not re.fullmatch(r"[1-9][0-9]{0,15}", req.target.user_id or "")
+            or req.target.user_id == req.actor.id
+            or req.args
+            or (
+                req.target.username and not re.fullmatch(r"[A-Za-z0-9_]{1,32}", req.target.username)
+            )
+        ):
+            return _error("Укажите /botaddadmin ID или @username либо ответьте на сообщение.")
 
     delegated_rank = None
     settings_change = telegram and (
@@ -302,6 +321,7 @@ async def handle_command(
             return await denied("Недостаточно прав для этой команды.")
 
     result = await _execute_command(session, req, cache, chat, settings, org, cmd, brand)
+    result.dry_run = bool(chat.shadow_mode or org.shadow_mode)
     if result.text:
         result.text = _short(result.text)
     for action in result.actions:
@@ -509,6 +529,7 @@ async def _execute_command(
             text=text,
             review_threshold=settings.review_threshold,
             block_threshold=settings.block_threshold,
+            soft_preset=(settings.advanced or {}).get("moderation_preset") == "soft",
             custom_rules_text=settings.custom_rules_text,
             stop_words=list(settings.stop_words or []),
             enabled_categories=set(settings.enabled_categories or []) or None,
@@ -606,8 +627,14 @@ async def _execute_command(
         ]
         return CommandResult(text="Последние инциденты:\n" + "\n".join(lines))
     if cmd == "setlog":
-        if not req.args:
+        if len(req.args) != 1 or (
+            chat.platform == "telegram" and not re.fullmatch(r"-?[1-9][0-9]{0,15}", req.args[0])
+        ):
             return _error("Использование: setlog <chat_id>")
+        if req.args[0] == chat.external_id:
+            return _error(
+                "Укажите другой чат журнала. Карточки в этой группе включаются в Правилах."
+            )
         chat.log_chat_id = req.args[0]
         await session.flush()
         await _bump_policy(session, chat, settings)
@@ -1087,6 +1114,9 @@ async def _execute_command(
         settings.admins = admins
         await session.flush()
         await _bump_policy(session, chat, settings)
+        if cmd == "botaddadmin" and chat.platform == "telegram":
+            name = f"@{req.target.username} " if req.target.username else ""
+            return CommandResult(text=f"Администратор бота: {name}(ID: {value}).")
         return CommandResult(text=f"Список админов бота обновлён ({len(admins)}).")
     if cmd == "reload_admins":
         return CommandResult(

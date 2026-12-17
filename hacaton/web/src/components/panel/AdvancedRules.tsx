@@ -17,6 +17,8 @@ export const defaults: AdvancedSettings = {
   captcha_enabled: false,
   sandbox_minutes: 0,
   join_check_enabled: false,
+  moderation_preset: "custom",
+  incident_cards_in_group: false,
 };
 
 const limits = {

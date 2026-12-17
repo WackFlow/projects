@@ -30,6 +30,7 @@ export function Settings() {
   const [linkError, setLinkError] = useState("");
   const [linkSuccess, setLinkSuccess] = useState("");
   const [sessions, setSessions] = useState<AuthSessionItem[]>([]);
+  const [revoking, setRevoking] = useState(false);
   const [sessionsError, setSessionsError] = useState("");
   const [totpSecret, setTotpSecret] = useState("");
   const [totpUri, setTotpUri] = useState("");
@@ -51,21 +52,21 @@ export function Settings() {
     void reloadSessions();
   }, []);
 
-  async function onRevokeSession(sessionId: number) {
+  async function onRevokeSession(sessionId?: number) {
+    setRevoking(true);
     try {
-      await revokeAuthSession(sessionId);
+      if (sessionId === undefined) {
+        await revokeAllAuthSessions();
+        setSessions((items) => items.filter((item) => item.current));
+      } else {
+        await revokeAuthSession(sessionId);
+        setSessions((items) => items.filter((item) => item.id !== sessionId));
+      }
       await reloadSessions();
     } catch (err) {
       setSessionsError(err instanceof Error ? err.message : "Не удалось отозвать сессию");
-    }
-  }
-
-  async function onRevokeAll() {
-    try {
-      await revokeAllAuthSessions();
-      await reloadSessions();
-    } catch (err) {
-      setSessionsError(err instanceof Error ? err.message : "Не удалось отозвать сессии");
+    } finally {
+      setRevoking(false);
     }
   }
 
@@ -425,9 +426,9 @@ export function Settings() {
           )}
           {totpMessage && <div className="muted">{totpMessage}</div>}
 
-          <h3>Активные сессии</h3>
+          <h3 aria-live="polite">Активные сессии ({sessions.length})</h3>
           {sessionsError && <div className="error-text">{sessionsError}</div>}
-          <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+          <ul aria-label="Активные сессии" style={{ listStyle: "none", padding: 0, margin: 0 }}>
             {sessions.map((item) => (
               <li key={item.id} style={{ marginBottom: 10 }}>
                 <div className="mono" style={{ fontSize: 12 }}>
@@ -440,6 +441,7 @@ export function Settings() {
                   <button
                     type="button"
                     className="btn btn-quiet btn-small"
+                    disabled={revoking}
                     onClick={() => void onRevokeSession(item.id)}
                   >
                     Отозвать
@@ -451,7 +453,8 @@ export function Settings() {
           <button
             type="button"
             className="btn btn-ghost btn-small"
-            onClick={() => void onRevokeAll()}
+            disabled={revoking || !sessions.some((item) => !item.current)}
+            onClick={() => void onRevokeSession()}
           >
             Отозвать остальные сессии
           </button>

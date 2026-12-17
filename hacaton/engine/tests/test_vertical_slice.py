@@ -417,6 +417,48 @@ async def _bootstrap_chat(
     return token, data, api_key, chat
 
 
+@pytest.mark.parametrize("mode", ["review", "auto"])
+async def test_incident_destinations(client: AsyncClient, mode: str) -> None:
+    token, _, _, chat = await _bootstrap_chat(client)
+    for index, (log, opt_in, expected) in enumerate(
+        [
+            ("", False, []),
+            ("not-a-chat-id", False, []),
+            ("-5001", False, []),
+            ("-6001", False, ["-6001"]),
+            ("-6001", True, ["-6001", "-5001"]),
+            ("-5001", True, ["-5001"]),
+        ]
+    ):
+        patch = await client.patch(
+            f"/api/panel/chats/{chat['id']}",
+            headers=_auth(token),
+            json={
+                "mode": mode,
+                "log_chat_id": log,
+                "settings": {"advanced": {"incident_cards_in_group": opt_in}},
+            },
+        )
+        assert patch.status_code == 200, patch.text
+        result = await client.post(
+            "/internal/events",
+            headers=INTERNAL_HEADERS,
+            json=_event("доли нарк", mid=f"card-{index}", user_id=f"user-{index}"),
+        )
+        assert result.status_code == 200, result.text
+        data = result.json()
+        assert data["incident_id"] and any(a["type"] == "delete_message" for a in data["actions"])
+        cards = [a["params"] for a in data["actions"] if a["type"] == "notify"]
+        assert [p["log_chat_id"] for p in cards] == expected
+        assert all(
+            bool(p.get("review")) == (mode == "review" and p["log_chat_id"] == "-5001")
+            for p in cards
+        )
+        async with get_session_factory()() as db:
+            incident = await db.get(Incident, data["incident_id"])
+            assert incident is not None and incident.actions == data["actions"]
+
+
 async def _put_llm(client: AsyncClient, token: str, **overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "provider": "nanogpt",
@@ -940,7 +982,11 @@ async def test_stage3_llm_fail_safe_timeout_http_invalid_json(
     patch = await client.patch(
         f"/api/panel/chats/{chat_id}",
         headers=_auth(token),
-        json={"mode": "auto", "settings": {"custom_rules_text": "Не обсуждать футбол"}},
+        json={
+            "mode": "auto",
+            "log_chat_id": "-7202",
+            "settings": {"custom_rules_text": "Не обсуждать футбол"},
+        },
     )
     assert patch.status_code == 200, patch.text
     await _put_llm(client, token, daily_limit=100)
@@ -965,8 +1011,8 @@ async def test_stage3_llm_fail_safe_timeout_http_invalid_json(
         assert payload["llm_failed"] is True
         assert payload["trace"]["L2"]["status"] == mode
         action_types = [action["type"] for action in payload["actions"]]
-        assert action_types
-        assert set(action_types) <= {"notify"}
+        assert action_types == ["notify"]
+        assert payload["actions"][0]["params"]["log_chat_id"] == "-7202"
         async with get_session_factory()() as session:
             incident = await session.get(Incident, int(payload["incident_id"]))
             assert incident is not None
@@ -993,7 +1039,11 @@ async def test_stage3_llm_fail_safe_limits(
     patch = await client.patch(
         f"/api/panel/chats/{chat_id}",
         headers=_auth(token),
-        json={"mode": "auto", "settings": {"custom_rules_text": "Не обсуждать футбол"}},
+        json={
+            "mode": "auto",
+            "log_chat_id": "-7555",
+            "settings": {"custom_rules_text": "Не обсуждать футбол"},
+        },
     )
     assert patch.status_code == 200, patch.text
     await _put_llm(client, token, daily_limit=1, daily_token_limit=0)
@@ -1028,6 +1078,7 @@ async def test_stage3_llm_fail_safe_limits(
     assert limited_data["llm_failed"] is False
     assert limited_data["trace"]["L2"]["status"] == "limit_calls"
     assert [action["type"] for action in limited_data["actions"]] == ["notify"]
+    assert limited_data["actions"][0]["params"]["log_chat_id"] == "-7555"
     assert state.calls == 1
 
     await _put_llm(client, token, daily_limit=100, daily_token_limit=1)
@@ -1050,6 +1101,7 @@ async def test_stage3_llm_fail_safe_limits(
     assert token_data["llm_failed"] is False
     assert token_data["trace"]["L2"]["status"] == "limit_tokens"
     assert [action["type"] for action in token_data["actions"]] == ["notify"]
+    assert token_data["actions"][0]["params"]["log_chat_id"] == "-7555"
     assert state.calls == 1
     assert await _count_rows(Strike) == 0
     for incident_id in (limited_data["incident_id"], token_data["incident_id"]):
@@ -1373,7 +1425,7 @@ async def test_stage3_stats_separates_llm_fields(
     assert limited_data["llm_skipped"] is True
     assert limited_data["llm_failed"] is False
     assert limited_data["trace"]["L2"]["status"] == "limit_calls"
-    assert [action["type"] for action in limited_data["actions"]] == ["notify"]
+    assert limited_data["actions"] == []
     assert state.calls == 2
     assert await _count_rows(Strike) == 0
     async with get_session_factory()() as session:

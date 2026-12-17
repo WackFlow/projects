@@ -605,7 +605,10 @@ async def _handle_event(
         if raise_on_error or is_retryable_engine_error(exc):
             raise
         return
-    if response.get("dry_run"):
+    if response.get("dry_run") or (
+        event.get("type") != "command"
+        and (response.get("trace") or {}).get("L0", {}).get("unknown_chat")
+    ):
         return
     raw_actions = response.get("actions") or []
     if not raw_actions:
@@ -718,7 +721,13 @@ async def _execute_moderation(
         if unsynced:
             text += " Не удалось подтвердить запись результата в журнале. Проверьте состояние в Telegram."
         if report_group is None:
-            await private_reply(message, executor, text, delete=False)
+            await private_reply(
+                message,
+                executor,
+                text,
+                delete=False,
+                prompt=not (response.get("silent") or response.get("dry_run")),
+            )
     elif not response.get("silent"):
         replies = [a for a in actions if a["type"] in {"reply", "warn"}][:1]
         if replies:
@@ -735,6 +744,54 @@ async def _execute_moderation(
             )
     await _report_action_results(client, inline)
     return bool(operations) and not failed and not unsynced
+
+
+async def _prepare_admin_grant(
+    parsed: ParsedCommand, message: Message, bot: Bot, executor: TelegramExecutor
+) -> bool:
+    usage = "Укажите /botaddadmin ID или /botaddadmin @username либо ответьте на сообщение пользователя."
+    hint = "Не удалось подтвердить участника. Ответьте на его сообщение или укажите числовой ID."
+    chat_id = message.chat.id
+    reply = message.reply_to_message
+    # Do not let the generic parser silently prefer a reply over an explicit target.
+    tokens = parsed.raw_text.strip().lstrip("/!.").split()[1:]
+    handle = None
+    if reply is not None:
+        author = getattr(reply, "from_user", None)
+        if tokens or not author or author.is_bot or getattr(reply, "sender_chat", None):
+            await private_reply(message, executor, usage, delete=False)
+            return False
+        target = author.id
+    elif len(tokens) == 1 and re.fullmatch(r"[1-9][0-9]{0,15}", tokens[0]):
+        target = int(tokens[0])
+    elif len(tokens) == 1 and re.fullmatch(r"@[A-Za-z0-9_]{1,32}", tokens[0]):
+        handle = tokens[0][1:].lower()
+        target = executor.recent_sender(chat_id, handle)
+    else:
+        await private_reply(message, executor, usage, delete=False)
+        return False
+    if not target or not message.from_user or target == message.from_user.id:
+        await private_reply(message, executor, hint, delete=False)
+        return False
+    try:
+        peer = await bot.get_chat_member(chat_id=chat_id, user_id=target)
+    except Exception:
+        await private_reply(message, executor, hint, delete=False)
+        return False
+    user = getattr(peer, "user", None)
+    if (
+        _normalize_member_status(peer.status) not in {"member", "administrator"}
+        or not user
+        or user.id != target
+        or user.is_bot
+        or (handle and (user.username or "").lower() != handle)
+    ):
+        await private_reply(message, executor, hint, delete=False)
+        return False
+    parsed.target_user_id = str(target)
+    parsed.target_username = handle
+    parsed.args = []
+    return True
 
 
 async def _handle_command(
@@ -775,18 +832,25 @@ async def _handle_command(
         actor_is_admin=is_admin,
         parsed=parsed,
     )
-    if parsed.command == "rank":
+    if parsed.command in {"rank", "botaddadmin"}:
         if not is_admin or sender_chat is not None or not from_user or from_user.is_bot:
             return
-        request["meta"]["telegram_creator"] = creator
+        if parsed.command == "rank":
+            request["meta"]["telegram_creator"] = creator
     try:
         response = await client.send_command(request)
     except EngineError as exc:
         if parsed.command in PRIVATE_COMMANDS:
-            await private_reply(message, executor, f"Ошибка: {exc}", delete=False)
+            await private_reply(message, executor, f"Ошибка: {exc}", delete=False, prompt=False)
         else:
             await _send_reply(executor, chat_id, f"Ошибка: {exc}", message.message_id)
         return
+    prompt = not (
+        parsed.quiet
+        or parsed.command == "welcome"
+        or response.get("dry_run")
+        or response.get("silent")
+    )
     if response.get("ok") is not True or response.get("error"):
         if response.get("silent"):
             if parsed.command not in PRIVATE_COMMANDS:
@@ -802,7 +866,11 @@ async def _handle_command(
         if parsed.command in PRIVATE_COMMANDS:
             # Confirmation callbacks require group context. Never publish private content.
             await private_reply(
-                message, executor, "Не удалось подтвердить команду в ЛС.", delete=False
+                message,
+                executor,
+                "Не удалось подтвердить команду в ЛС.",
+                delete=False,
+                prompt=prompt,
             )
             return
         token = str(response.get("confirmation_token") or "")
@@ -825,7 +893,7 @@ async def _handle_command(
             actions = _attach_reply_target(
                 [_reply_action(diag_error, message.message_id)], message.message_id
             )
-            results = await private_actions(actions, message, executor)
+            results = await private_actions(actions, message, executor, prompt=prompt)
             verdict = _command_verdict(parsed.command, response)
             items = _journal_items(
                 chat_id=chat_id,
@@ -844,7 +912,7 @@ async def _handle_command(
         prepared_other = _attach_reply_target(other_actions, message.message_id)
         prepared_other.append(_reply_action(report_text, None))
         actions = [{"type": "bot_diag", "params": {}}, *prepared_other]
-        other_results = await private_actions(prepared_other, message, executor)
+        other_results = await private_actions(prepared_other, message, executor, prompt=prompt)
         results = [ActionResult("bot_diag", diag_ok, report_text), *other_results]
         verdict = _command_verdict(parsed.command, response)
         items = _journal_items(
@@ -881,7 +949,7 @@ async def _handle_command(
         await _execute_moderation(message, client, executor, parsed.command, response, actions)
         return
     if parsed.command in PRIVATE_COMMANDS:
-        results = await private_actions(actions, message, executor)
+        results = await private_actions(actions, message, executor, prompt=prompt)
     else:
         results = await execute_actions(actions, executor, chat_id=str(chat_id))
     incident_id = _coerce_incident_id(response.get("incident_id"))
@@ -897,6 +965,43 @@ async def _handle_command(
     await _report_action_results(client, items)
 
 
+async def _bot_added(
+    chat: Any,
+    client: EngineClient,
+    executor: TelegramExecutor,
+    bot_id: str | int | None,
+    update_id: str | int | None,
+) -> None:
+    if chat.type not in {"group", "supergroup"}:
+        return
+    event = {"type": "bot_added", "platform": "telegram", "chat": chat_to_dict(chat)}
+    if bot_id is not None:
+        event["bot_id"] = bot_id
+    if update_id is not None:
+        event["update_id"] = f"{update_id}:bot_added"
+    try:
+        response = await send_event_with_retry(
+            client.send_event, event, max_attempts=EVENT_DELIVERY_MAX_ATTEMPTS
+        )
+    except EngineError as exc:
+        logger.warning("Ошибка проверки привязки чата: статус %s", exc.status_code)
+        if is_retryable_engine_error(exc):
+            raise
+        return
+    if response.get("dry_run") or (response.get("trace") or {}).get("L0", {}).get("duplicate"):
+        return
+    hints = [a["text"] for a in response.get("actions", []) if a.get("type") == "reply"]
+    if hints:
+        await _send_reply(executor, chat.id, hints[0])
+        return
+    try:
+        report = await admin_rights_report(executor.bot, chat.id)
+    except Exception:
+        logger.warning("Не удалось проверить права бота в чате %s", chat.id)
+        return
+    await _send_reply(executor, chat.id, report)
+
+
 async def on_new_chat_members(
     message: Message,
     bot: Bot,
@@ -908,17 +1013,11 @@ async def on_new_chat_members(
     event_update: Any = None,
 ) -> None:
     chat = message.chat
-    chat_id = chat.id
     members = message.new_chat_members or []
+    bot_id, update_id = _delivery_ids(bot=bot, source=message, event_update=event_update)
     bot_added = any(getattr(member, "id", None) == bot.id for member in members)
     if bot_added:
-        try:
-            report = await admin_rights_report(bot, chat_id)
-        except Exception as exc:
-            logger.warning("Не удалось проверить права бота в чате %s: %s", chat_id, exc)
-            report = f"Не удалось проверить права бота: {exc}"
-        await _send_reply(executor, chat_id, report, message.message_id)
-    bot_id, update_id = _delivery_ids(bot=bot, source=message, event_update=event_update)
+        await _bot_added(chat, client, executor, bot_id, update_id)
     join_events = join_events_from_message(message, bot_id=bot_id, update_id=update_id)
     if len(join_events) > 1 and update_id is not None:
         # Один Telegram-апдейт с несколькими участниками — истинный fanout:
@@ -1071,14 +1170,14 @@ async def on_message(
                 if sender and not executor.allow_command(sender.id):
                     return
                 if parsed.command == "help":
-                    await private_reply(message, executor, HELP_TEXT)
+                    await private_reply(message, executor, HELP_TEXT, prompt=not parsed.quiet)
                     return
                 if parsed.command == "report":
                     await protection.send_report(message, client, executor)
                     return
                 if parsed.command in PRIVATE_COMMANDS:
                     await delete_command(message, executor)
-                if parsed.command == "rank":
+                if parsed.command in {"rank", "botaddadmin"}:
                     actor = message.from_user
                     if not actor or actor.is_bot or getattr(message, "sender_chat", None):
                         return
@@ -1088,6 +1187,10 @@ async def on_message(
                         return
                     status = _normalize_member_status(member.status)
                     if status not in {"administrator", "creator"}:
+                        return
+                    if parsed.command == "botaddadmin":
+                        if await _prepare_admin_grant(parsed, message, bot, executor):
+                            await _handle_command(parsed, message, client, executor, True)
                         return
                     handle = None
                     hint = "Не удалось найти участника в этом чате. Ответьте на его сообщение командой /rank helper или укажите числовой ID."
@@ -1242,12 +1345,22 @@ async def on_chat_member(
     await _handle_event(event, None, client, executor)
 
 
-async def on_bot_membership(update: Any, executor: TelegramExecutor) -> None:
+async def on_bot_membership(
+    update: Any, executor: TelegramExecutor, client: EngineClient, *, event_update: Any = None
+) -> None:
     if update.chat.type not in {"group", "supergroup"}:
         return
     old, new = update.old_chat_member, update.new_chat_member
     status = _normalize_member_status(new.status)
-    if _normalize_member_status(old.status) != "administrator" or status not in {
+    previous = _normalize_member_status(old.status)
+    if previous in {"left", "kicked"} or (previous == "restricted" and not old.is_member):
+        if status in {"member", "administrator"} or (status == "restricted" and new.is_member):
+            bot_id, update_id = _delivery_ids(
+                executor=executor, source=update, event_update=event_update
+            )
+            await _bot_added(update.chat, client, executor, bot_id, update_id)
+        return
+    if previous != "administrator" or status not in {
         "member",
         "restricted",
         "administrator",

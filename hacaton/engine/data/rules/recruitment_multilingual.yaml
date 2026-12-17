@@ -448,6 +448,10 @@ rules:
                     - "rabota s taynikami"
                     - "kopi zarabotok"
                     - "kupi zarabotok"
+                    - "оплата"
+                    - "зарплата"
+                    - "oplata"
+                    - "zarplata"
                 - weight: 1.0
                   any:
                     - "работа"
@@ -458,8 +462,6 @@ rules:
                     - "требуются"
                     - "предлагаем"
                     - "предложение"
-                    - "оплата"
-                    - "зарплата"
                     - "процент"
                     - "в день"
                     - "за смену"
@@ -470,14 +472,14 @@ rules:
                     - "смена"
                     - "заказ"
                     - "rabota"
-                    - "oplata"
-                    - "zarplata"
                     - "protsent"
                     - "v den"
                     - "ezhednevno"
-              - - weight: 2.0
+              # A curator and generic work alone also describe school assignments.
+              - - weight: 1.5
+                  any: ["куратор", "kurator"]
+                - weight: 2.0
                   any:
-                    - "куратор"
                     - "куратор напишет"
                     - "куратор свяжется"
                     - "куратор объяснит"
@@ -501,7 +503,6 @@ rules:
                     - "преступно"
                     - "запрещенные вещества"
                     - "наркотики"
-                    - "kurator"
                     - "instruktsiya"
                     - "konfidentsialno"
                     - "anonimno"
@@ -554,6 +555,14 @@ rules:
             - regex: *safe_ad
             - *safe_vacancy
             - *safe_study
+
+  - id: recruit_drug_trade
+    category: RECRUITMENT
+    title: "Предложение или запрос наркотиков"
+    score: 90
+    explain: "Указание на долю, дозу или сделку рядом с обозначением наркотиков."
+    match:
+      regex: '\b(?:дол[яию]|доз[аыу]|куплю|продам|продаю|ищу)\s+нарк(?:о|оты|оту|отик(?:и|ов)?)?\b'
 
   - id: recruit_easy_money_offer
     category: RECRUITMENT

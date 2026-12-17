@@ -352,6 +352,7 @@ def parse_command(
             "purge",
             "purge_user",
             "threshold",
+            "setlog",
             "kick_active",
             "autokick",
             "mode",

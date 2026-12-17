@@ -886,8 +886,9 @@ async def test_bot_added_sends_admin_rights_and_join_events() -> None:
     assert len(replies) == 1
     assert "Проверка прав бота" in replies[0]["text"]
     assert "Всё готово к модерации" in replies[0]["text"]
-    assert len(client.events) == 2
-    join, service = client.events
+    assert len(client.events) == 3
+    added, join, service = client.events
+    assert added["type"] == "bot_added"
     assert service["message"]["attachments"] == [{"kind": "join"}]
     assert join["type"] == "join"
     assert join["platform"] == "telegram"

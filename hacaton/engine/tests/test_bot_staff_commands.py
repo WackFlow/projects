@@ -4,7 +4,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.db import get_session_factory
-from app.models.entities import AuditLog, Chat, Organization
+from app.models.entities import AuditLog, Chat, ChatSettings, Organization
 from app.services.stats import reveal_audit_details
 from tests.conftest import INTERNAL_HEADERS
 from tests.test_stage6_engine import _setup_chat
@@ -27,6 +27,43 @@ async def _command(
     )
     assert response.status_code == 200, response.text
     return response.json()
+
+
+async def test_setlog_requires_separate_telegram_chat(client: AsyncClient) -> None:
+    chat = "-82005"
+    _, _, chat_id = await _setup_chat(client, chat)
+    assert (await _command(client, chat, "setlog", "-82006", admin=True))["ok"]
+    for args in [(), (chat,), ("0",), ("abc",), ("-82007", "extra")]:
+        assert not (await _command(client, chat, "setlog", *args, admin=True))["ok"]
+    async with get_session_factory()() as db:
+        row = await db.get(Chat, chat_id)
+        assert row is not None and row.log_chat_id == "-82006"
+
+
+async def test_admin_grant_requires_live_admin_and_resolved_id(client: AsyncClient) -> None:
+    chat = "-82004"
+    _, _, chat_id = await _setup_chat(client, chat)
+    for target in ({}, {"username": "name"}, {"user_id": "10"}, {"user_id": "-1"}):
+        response = await client.post(
+            "/internal/commands",
+            headers=INTERNAL_HEADERS,
+            json={
+                "chat": {"external_id": chat},
+                "actor": {"id": "10", "is_admin": True},
+                "command": "botaddadmin",
+                "target": target,
+            },
+        )
+        assert response.status_code == 200 and not response.json()["ok"]
+    assert not (await _command(client, chat, "botaddadmin"))["ok"]
+    async with get_session_factory()() as db:
+        settings = await db.get(ChatSettings, chat_id)
+        assert settings is not None and not settings.admins
+    granted = await _command(client, chat, "botaddadmin", admin=True)
+    assert granted["ok"] and "ID: 30" in granted["text"]
+    async with get_session_factory()() as db:
+        settings = await db.get(ChatSettings, chat_id)
+        assert settings is not None and settings.admins == ["30"]
 
 
 async def test_bot_ranks_are_local_and_revocable(client: AsyncClient) -> None:
@@ -86,6 +123,7 @@ async def test_bot_dryrun_respects_org_shadow_and_approval(client: AsyncClient) 
     assert (await _command(client, chat, "rank", "20", "senior", admin=True))["ok"]
     assert not (await _command(client, chat, "dryrun", "bad"))["ok"]
     assert (await _command(client, chat, "dryrun", "on"))["ok"]
+    assert (await _command(client, chat, "welcome", admin=True))["dry_run"] is True
     assert "Dry-run: on" in (await _command(client, chat, "dryrun", "status"))["text"]
     async with get_session_factory()() as db:
         row = await db.get(Chat, chat_id)

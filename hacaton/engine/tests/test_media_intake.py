@@ -88,11 +88,11 @@ async def test_media_plan(client: AsyncClient, media_chat: int) -> None:
 async def test_malware(
     client: AsyncClient, media_chat: int, monkeypatch: pytest.MonkeyPatch, shadow: bool
 ) -> None:
-    if shadow:
-        async with get_session_factory().begin() as db:
-            chat = await db.get(Chat, media_chat)
-            assert chat is not None
-            chat.shadow_mode = True
+    async with get_session_factory().begin() as db:
+        chat = await db.get(Chat, media_chat)
+        assert chat is not None
+        chat.shadow_mode = shadow
+        chat.log_chat_id = "-200222"
 
     scan = AsyncMock(return_value="malwarebazaar")
     monkeypatch.setattr(antivirus, "scan_hash", scan)
@@ -112,6 +112,9 @@ async def test_malware(
     else:
         actions = result["actions"]
         assert sorted(a["type"] for a in actions) == ["delete_message", "notify"]
+        assert (
+            next(a for a in actions if a["type"] == "notify")["params"]["log_chat_id"] == "-200222"
+        )
         assert next(a for a in actions if a["type"] == "delete_message")["message_id"] == "11"
 
 

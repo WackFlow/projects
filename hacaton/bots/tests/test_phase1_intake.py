@@ -218,7 +218,7 @@ async def test_telegram_multi_member_join_fanout_has_stable_subevent_ids(
     sleep_spy: list[float],
 ) -> None:
     bot = FakeBot()
-    client = FakeEngine()
+    client = FakeEngine(response={"actions": [], "dry_run": True})
     message = _message(
         from_user=_user(50),
         text=None,
@@ -238,10 +238,11 @@ async def test_telegram_multi_member_join_fanout_has_stable_subevent_ids(
         CachedAdminChecker(bot),  # type: ignore[arg-type]
         event_update=SimpleNamespace(update_id=6001),
     )
-    assert len(client.events) == 3
+    assert len(client.events) == 4
+    assert client.events[0]["type"] == "bot_added"
     ids = [event["update_id"] for event in client.events]
-    assert len(set(ids)) == 3
-    assert ids == ["6001:join:11", "6001:join:12", "6001:service:join"]
+    assert len(set(ids)) == 4
+    assert ids == ["6001:bot_added", "6001:join:11", "6001:join:12", "6001:service:join"]
     assert all(event["bot_id"] == BOT_ID for event in client.events)
 
     await moderator.on_message(
@@ -253,7 +254,7 @@ async def test_telegram_multi_member_join_fanout_has_stable_subevent_ids(
         CachedAdminChecker(bot),  # type: ignore[arg-type]
         event_update=SimpleNamespace(update_id=6001),
     )
-    assert [event["update_id"] for event in client.events[3:]] == ids
+    assert [event["update_id"] for event in client.events[4:]] == ids
 
 
 @pytest.mark.asyncio

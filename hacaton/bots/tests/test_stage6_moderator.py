@@ -1066,6 +1066,65 @@ def test_command_window_and_sender_expiry(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("arg", ["42", "@Example", ""])
+async def test_botaddadmin_verified_target(arg: str) -> None:
+    bot = FakeBot()
+    bot.admin_ids.add(10)
+    bot.member_overrides[42] = SimpleNamespace(status="member", user=_user(42, username="example"))
+    executor = TelegramExecutor(bot)
+    message = _message(
+        text=f"/botaddadmin@mybot {arg}",
+        reply_to_message=None if arg else _reply_message(50, 42),
+    )
+    executor.remember_sender(message.chat.id, "example", 42)
+    client = FakeEngine(command_handler=lambda _: {"ok": True, "text": "Администратор бота: ID 42"})
+    await _dispatch_message(message, bot=bot, client=client, executor=executor)
+    request = client.commands[0]
+    assert request["actor"]["is_admin"] is True
+    assert request["target"]["user_id"] == "42"
+    assert request["args"] == []
+    assert bot.calls[-1][1]["chat_id"] == 10 and "42" in bot.calls[-1][1]["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arg", ["", "0", "-42", "@bad!", "42 43", "42\n43", "42;", "@unknown"])
+async def test_botaddadmin_invalid_target(arg: str) -> None:
+    bot = FakeBot()
+    bot.admin_ids.add(10)
+    client = FakeEngine()
+    await _dispatch_message(_message(text=f"/botaddadmin {arg}"), bot=bot, client=client)
+    assert not client.commands
+    assert bot.calls[-1][1]["chat_id"] == 10
+    assert "ID" in bot.calls[-1][1]["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["member", "anonymous", "bot", "error", "renamed", "owner", "mixed"]
+)
+async def test_botaddadmin_denials(case: str) -> None:
+    bot = FakeBot()
+    client = FakeEngine()
+    executor = TelegramExecutor(bot)
+    message = _message(text="/botaddadmin @Example", from_user=_user(10, is_bot=case == "bot"))
+    executor.remember_sender(message.chat.id, "example", 42)
+    if case != "member":
+        bot.admin_ids.add(10)
+    if case == "anonymous":
+        message.sender_chat = message.chat
+    if case == "error":
+        bot.errors["get_chat_member"] = RuntimeError("offline")
+    if case == "mixed":
+        message.reply_to_message = _reply_message(50, 43)
+    bot.member_overrides[42] = SimpleNamespace(
+        status="creator" if case == "owner" else "member",
+        user=_user(42, username="other" if case == "renamed" else "example"),
+    )
+    await _dispatch_message(message, bot=bot, client=client, executor=executor)
+    assert not client.commands
+
+
+@pytest.mark.asyncio
 async def test_rank_reply_and_verified_recent_sender() -> None:
     bot = FakeBot()
     bot.admin_ids.add(10)

@@ -209,6 +209,23 @@ async def test_no_implicit_telegram_group_binding(client: AsyncClient) -> None:
     }
     unbound = await client.post("/internal/events", headers=INTERNAL_HEADERS, json=event)
     assert unbound.json()["trace"]["L0"]["unknown_chat"]
+    assert unbound.json()["actions"] == []
+    for index, kind in enumerate(
+        ("message", "edit", "join", "bot_added", "bot_added", "message", "command")
+    ):
+        payload = {"type": kind, "chat": event["chat"]}
+        if kind != "bot_added":
+            payload.update(
+                user=event["user"], message={"text": "/status" if kind == "command" else "hello"}
+            )
+        response = await client.post("/internal/events", headers=INTERNAL_HEADERS, json=payload)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        if index == 3 or kind == "command":
+            assert len(data["actions"]) == 1
+            assert "/link" in data["actions"][0]["text"]
+        else:
+            assert data["actions"] == []
     for path, auth, payload in (
         ("/api/v1/ingest", {"X-API-Key": key.json()["api_key"]}, event),
         (f"/internal/events-for-org?org_id={org_id}", INTERNAL_HEADERS, event),

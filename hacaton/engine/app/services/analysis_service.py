@@ -88,6 +88,29 @@ class AnalysisOutcome:
         return [c.value for c in self.verdict.categories]
 
 
+SOFT_BLOCK_THRESHOLD = 85
+
+
+def _soft_risk(finding: Finding) -> bool:
+    # Broad categories also contain ordinary insults and job offers.
+    parts = set(finding.rule_id.split("_"))
+    if finding.category == Category.TOXICITY:
+        return bool(parts & {"threat", "threats", "selfharm", "harm", "hate", "slur"})
+    if finding.category == Category.RECRUITMENT:
+        return bool(parts & {"drug", "drugs", "stash"})
+    return finding.category == Category.SCAM
+
+
+def _soft_verdict(verdict: Verdict, *, quiet: bool) -> Verdict:
+    if quiet:
+        return replace(verdict, action=VerdictAction.ALLOW, forced=False)
+    if verdict.score >= SOFT_BLOCK_THRESHOLD and any(map(_soft_risk, verdict.findings)):
+        return replace(verdict, action=VerdictAction.BLOCK)
+    if verdict.action == VerdictAction.BLOCK:
+        return replace(verdict, action=VerdictAction.REVIEW, forced=False)
+    return verdict
+
+
 def _estimate_skipped_saved(text: str) -> int:
     return max(50, len(text) // 4 + 300)
 
@@ -113,6 +136,7 @@ async def analyze_text(
     urls: tuple[str, ...] = (),
     review_threshold: int = 40,
     block_threshold: int = 70,
+    soft_preset: bool = False,
     custom_rules_text: str = "",
     rules_text: str = "",
     stop_words: list[str] | None = None,
@@ -133,6 +157,8 @@ async def analyze_text(
     deadline_at: float | None = None,
 ) -> AnalysisOutcome:
     started = time.perf_counter()
+    if soft_preset:
+        block_threshold = SOFT_BLOCK_THRESHOLD
     text = text[:MAX_TEXT_CHARS]
     custom_rules_text = custom_rules_text[:MAX_TEXT_CHARS]
     rules_text = rules_text[:MAX_TEXT_CHARS]
@@ -191,6 +217,13 @@ async def analyze_text(
     else:
         l1_verdict = l1.verdict
     base_verdict = l1_verdict
+    quiet = (
+        soft_preset
+        and bool(l1_findings)
+        and all(f.rule_id == "tox_lexicon_solo" for f in l1_findings)
+    )
+    if soft_preset:
+        base_verdict = _soft_verdict(base_verdict, quiet=quiet)
     try:
         tfidf_probability = round(float(tfidf_score_text(text)), 4)
     except Exception:
@@ -237,6 +270,8 @@ async def analyze_text(
     borderline_low = max(15, int(review_threshold * 0.5))
     needs_llm = bool(
         use_llm
+        and not quiet
+        and not (soft_preset and base_verdict.action == VerdictAction.BLOCK)
         and (
             combined_rules.strip() != "" or (borderline_low <= base_verdict.score < block_threshold)
         )
@@ -471,7 +506,9 @@ async def analyze_text(
                             cat = Category(decision.category)
                         except ValueError:
                             cat = base_verdict.top.category if base_verdict.top else Category.RULES
-                        if decision.verdict == "block":
+                        if soft_preset:
+                            score = decision.risk_score
+                        elif decision.verdict == "block":
                             score = max(decision.risk_score, block_threshold)
                         else:
                             score = max(decision.risk_score, review_threshold)
@@ -612,6 +649,13 @@ async def analyze_text(
     trace["decision"]["reason_code"] = reason_code
 
     latency_ms = int((time.perf_counter() - started) * 1000)
+    if soft_preset:
+        final_verdict = _soft_verdict(final_verdict, quiet=quiet)
+        trace["moderation_preset"] = "soft"
+        if quiet:
+            trace["quiet_log"] = True
+        # Auto mode otherwise treats every review as a sanction.
+        requires_manual_review = final_verdict.action == VerdictAction.REVIEW
     record_layer(layer, final_verdict.action.value)
     return AnalysisOutcome(
         findings=findings,
@@ -651,6 +695,7 @@ async def check_request(
     user_id: str | None = None,
     review_threshold: int | None = None,
     block_threshold: int | None = None,
+    soft_preset: bool = False,
     custom_rules_text: str | None = None,
     rules_text: str | None = None,
     stop_words: list[str] | None = None,
@@ -673,6 +718,7 @@ async def check_request(
         urls=tuple(req.urls),
         review_threshold=review_threshold if review_threshold is not None else req.review_threshold,
         block_threshold=block_threshold if block_threshold is not None else req.block_threshold,
+        soft_preset=soft_preset,
         custom_rules_text=custom_rules_text if custom_rules_text is not None else req.rules_text,
         rules_text=rules_text or "",
         stop_words=stop_words if stop_words is not None else req.stop_words,

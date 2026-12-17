@@ -1529,19 +1529,45 @@ def default_rules() -> tuple[Rule, ...]:
     )
 
 
+# Mask only the ambiguous trigger, never the entire message: a second threat or
+# insult in the same sentence must still match. Keep positions for proximity rules.
+_ANIMAL_SUBJECT = re.compile(r"(?<=кусают )(?:шакалы|крысы|змеи|свиньи|козлы)\b")
+_DELETE_COMMAND = re.compile(r"\bудали(?:те)?\b")
+_AMBIGUOUS_TRIGGERS = {
+    "tox_ml_harassment_call": re.compile(r"\bspam(?= detection\b)"),
+    "tox_general_threat": _DELETE_COMMAND,
+    "tox_threat_property": _DELETE_COMMAND,
+    "tox_harassment_actions": re.compile(r"(?<=\bне )давай(?:те)?\b"),
+    "tox_negative_labels": _ANIMAL_SUBJECT,
+    "tox_ml_insult_directed": _ANIMAL_SUBJECT,
+    "tox_ml_slang_labels": _ANIMAL_SUBJECT,
+    "tox_lexicon_directed": re.compile(r"\bбля(?:ть)?(?=[,! ]+(?:он|она|они|оно)\b)"),
+}
+
+
+def _profanity_forms(value: str) -> str:
+    # Restricted to lexicon rules; don't change URLs, custom rules or quoted evidence.
+    value = re.sub(r"\b(?:че|что|ну|да)?б[ль]ять\b", "блять", value)
+    value = re.sub(r"\bпмдор(ас)?\b", r"пидор\1", value)
+    value = re.sub(r"\bсукп([аиу])\b", r"сук\1", value)
+    return re.sub(r"\bя(тебя|вас|его|ее|их)(ебал[аи]?|ебу)\b", r"я \1 \2", value)
+
+
 def detect_rules(text: str, rules: tuple[Rule, ...] | None = None) -> list[Finding]:
     ctx = MatchContext(text)
+    forms = _profanity_forms(ctx.normalized)
+    lexicon_ctx = ctx if forms == ctx.normalized else MatchContext(forms)
     context = analyze_context(text)
     findings: list[Finding] = []
     for rule in rules if rules is not None else default_rules():
         if not rule.enabled:
             continue
-        if not ctx.match(rule.match):
+        candidate = lexicon_ctx if rule.id in {"tox_lexicon_directed", "tox_lexicon_solo"} else ctx
+        if not candidate.match(rule.match):
             continue
-        if rule.id == "tox_ml_harassment_call":
-            # In this noun phrase, "spam" is not an imperative. Keep other triggers.
-            revised = re.sub(r"\bspam(?= detection\b)", "topic", ctx.normalized)
-            if revised != ctx.normalized and not MatchContext(revised).match(rule.match):
+        if pattern := _AMBIGUOUS_TRIGGERS.get(rule.id):
+            revised = pattern.sub("topic", candidate.normalized)
+            if revised != candidate.normalized and not MatchContext(revised).match(rule.match):
                 continue
         factor = context_multiplier(
             context,

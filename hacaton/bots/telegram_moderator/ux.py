@@ -17,6 +17,7 @@ HELP_TEXT = (
     "Проверка: /check текст · /ping · /id\n"
     "Состояние: /status · /diag · /stats · /lastlog\n"
     "Команда чата: /staff · /rank helper (ответом) · /warns\n"
+    "Назначить админа бота: /botaddadmin ID или @username, либо ответом (админ Telegram)\n"
     "Модерация: /warn · /mute 15m (ответом, 1s–365d) · /ban · /unmute · /unban · /del\n"
     "Настройки: /mode · /threshold · /dryrun · /raid\n"
     "Привязка: /link КОД (админ) · /unlink (владелец, удалит историю и настройки)\n\n"
@@ -100,7 +101,12 @@ async def _invite_to_dm(message: Message, bot: Any) -> None:
 
 
 async def private_reply(
-    message: Message, executor: TelegramExecutor, text: str, *, delete: bool = True
+    message: Message,
+    executor: TelegramExecutor,
+    text: str,
+    *,
+    delete: bool = True,
+    prompt: bool = True,
 ) -> bool:
     if delete:
         await delete_command(message, executor)
@@ -112,13 +118,17 @@ async def private_reply(
             )
             if result is True or (isinstance(result, dict) and result.get("ok") is True):
                 return True
-    if message.chat.type in {"group", "supergroup"}:
+    if prompt and message.chat.type in {"group", "supergroup"}:
         await _invite_to_dm(message, executor.bot)
     return False
 
 
 async def private_actions(
-    actions: list[dict[str, Any]], message: Message, executor: TelegramExecutor
+    actions: list[dict[str, Any]],
+    message: Message,
+    executor: TelegramExecutor,
+    *,
+    prompt: bool = True,
 ) -> list[ActionResult]:
     """Keep action/report order; never inherit group targets or reply IDs in a DM."""
     results: list[ActionResult] = []
@@ -128,6 +138,8 @@ async def private_actions(
             results.extend(await execute_actions([action], executor, chat_id=str(message.chat.id)))
             continue
         if not failed:
-            failed = not await private_reply(message, executor, action["text"], delete=False)
+            failed = not await private_reply(
+                message, executor, action["text"], delete=False, prompt=prompt
+            )
         results.append(ActionResult("reply", not failed, "ЛС недоступны" if failed else ""))
     return results

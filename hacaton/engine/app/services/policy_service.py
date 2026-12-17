@@ -55,6 +55,8 @@ class AdvancedPolicy(BaseModel):
     captcha_enabled: bool = False
     sandbox_minutes: int = Field(default=0, ge=0, le=10080)
     join_check_enabled: bool = False
+    moderation_preset: Literal["custom", "soft"] = "custom"
+    incident_cards_in_group: bool = False
 
 
 def validate_advanced(value: Any, current: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -198,6 +200,7 @@ def portable_policy(chat: Chat, settings: ChatSettings) -> dict[str, Any]:
     # Opt in fields explicitly: access lists, credentials, temporary restrictions,
     # delivery configuration and shadow mode must remain local to each chat.
     snapshot = policy_snapshot(chat, settings)
+    snapshot["advanced"].pop("incident_cards_in_group")
     return {
         key: snapshot[key]
         for key in (
@@ -300,6 +303,8 @@ def apply_policy_config(chat: Chat, settings: ChatSettings, values: dict[str, An
             settings.block_threshold = int(value)
         elif field == "lockdown":
             settings.lockdown = bool(value)
+        elif field == "advanced":
+            settings.advanced = validate_advanced(value, settings.advanced)
         elif field in POLICY_MUTABLE_FIELDS:
             setattr(settings, field, deepcopy(value))
 

@@ -487,6 +487,45 @@ export function Rules() {
                     </div>
                   </div>
                   <label>
+                    Профиль модерации
+                    <select
+                      id="rules-preset"
+                      value={advanced.moderation_preset}
+                      onChange={(e) => {
+                        const soft = e.target.value === "soft";
+                        setAdvanced({ ...advanced, moderation_preset: soft ? "soft" : "custom" });
+                        if (soft) {
+                          setMode("auto");
+                          setReview("40");
+                          setBlock("85");
+                          setCategories(ALL_CATEGORIES);
+                        }
+                      }}
+                    >
+                      <option value="custom">Свои настройки</option>
+                      <option value="soft">Мягкий</option>
+                    </select>
+                  </label>
+                  <div className="checkbox-row">
+                    <label>
+                      <input
+                        id="rules-incident-cards"
+                        type="checkbox"
+                        checked={advanced.incident_cards_in_group}
+                        onChange={(e) =>
+                          setAdvanced({ ...advanced, incident_cards_in_group: e.target.checked })
+                        }
+                      />
+                      Показывать карточки инцидентов в группе
+                    </label>
+                  </div>
+                  {advanced.moderation_preset === "soft" && (
+                    <p className="full inline-note">
+                      Блокировка от 85 баллов: угрозы, призывы к самоповреждению, наркотики,
+                      мошенничество и разжигание ненависти. Бытовой мат — только в журнале панели.
+                    </p>
+                  )}
+                  <label>
                     Режим модерации
                     <select id="rules-mode" value={mode} onChange={(e) => setMode(e.target.value)}>
                       <option value="off">Выключено</option>
@@ -521,6 +560,7 @@ export function Rules() {
                       min={0}
                       max={100}
                       value={block}
+                      disabled={advanced.moderation_preset === "soft"}
                       onChange={(e) => setBlock(e.target.value)}
                     />
                   </label>

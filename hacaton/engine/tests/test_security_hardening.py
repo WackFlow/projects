@@ -210,6 +210,7 @@ async def test_cookie_session_csrf_origin_hashed_metadata_and_revocation(
     # Session listing/revocation with cookie + CSRF.
     second_login = await client.post(
         "/api/panel/auth/login",
+        headers={"User-Agent": "SecondDevice/1.0"},
         json={"email": "cookie@example.com", "password": PASSWORD},
     )
     assert second_login.status_code == 200
@@ -217,9 +218,10 @@ async def test_cookie_session_csrf_origin_hashed_metadata_and_revocation(
     sessions_resp = await client.get("/api/panel/auth/sessions", headers=cookie_header)
     assert sessions_resp.status_code == 200
     items = sessions_resp.json()["items"]
-    assert any(item["current"] for item in items)
+    assert sum(item["current"] for item in items) == 1
     current_row = next(item for item in items if item["current"])
-    other_row = next(item for item in items if not item["current"] and not item["revoked"])
+    other_row = next(item for item in items if item["user_agent"] == "SecondDevice/1.0")
+    assert not other_row["current"] and not other_row["revoked"]
     delete_headers = {
         **cookie_header,
         "X-CSRF-Token": csrf_cookie,
@@ -230,6 +232,14 @@ async def test_cookie_session_csrf_origin_hashed_metadata_and_revocation(
     )
     assert revoke.status_code == 200, revoke.text
     assert (await client.get("/api/panel/me", headers=_auth(second_token))).status_code == 401
+    refreshed = await client.get("/api/panel/auth/sessions", headers=cookie_header)
+    assert refreshed.status_code == 200
+    remaining = refreshed.json()["items"]
+    assert {item["id"] for item in remaining} == {item["id"] for item in items} - {other_row["id"]}
+    assert [item["id"] for item in remaining if item["current"]] == [current_row["id"]]
+    async with get_session_factory()() as session:
+        revoked = await session.get(AuthSession, other_row["id"])
+        assert revoked is not None and revoked.revoked_at is not None
 
     # Sliding expiry extends session.
     async with get_session_factory()() as session:
@@ -248,6 +258,38 @@ async def test_cookie_session_csrf_origin_hashed_metadata_and_revocation(
     logout = await client.post("/api/panel/auth/logout", headers=delete_headers)
     assert logout.status_code == 200, logout.text
     assert (await client.get("/api/panel/me", headers=cookie_header)).status_code == 401
+
+
+async def test_session_ownership_expiry_and_revoke_all(client: AsyncClient) -> None:
+    path = "/api/panel/auth/sessions"
+    owner, data = await _register(client, "sessions@example.com", "Sessions")
+    foreign, _ = await _register(client, "foreign@example.com", "Foreign")
+    async with get_session_factory()() as session:
+        user_id = int(data["user"]["id"])
+        other = await create_session(session, user_id)
+        await create_session(session, user_id, days=-1)
+        await session.commit()
+
+    foreign_items = (await client.get(path, headers=_auth(foreign))).json()["items"]
+    assert len(foreign_items) == 1 and foreign_items[0]["current"]
+    foreign_id = foreign_items[0]["id"]
+    assert (await client.delete(f"{path}/{foreign_id}", headers=_auth(owner))).status_code == 404
+    items = (await client.get(path, headers=_auth(owner))).json()["items"]
+    assert len(items) == 2 and all(item["id"] != foreign_id for item in items)
+    current_id = next(item["id"] for item in items if item["current"])
+
+    for expected in (1, 0):
+        response = await client.post(f"{path}/revoke-all", headers=_auth(owner))
+        assert response.status_code == 200
+        assert response.json()["revoked"] == expected
+    assert (await client.get(path, headers=_auth(other))).status_code == 401
+    assert (await client.get(path, headers=_auth(foreign))).status_code == 200
+    remaining = (await client.get(path, headers=_auth(owner))).json()["items"]
+    assert [(item["id"], item["current"]) for item in remaining] == [(current_id, True)]
+
+    # Explicit self-revocation, unlike revoke-all, ends the calling session.
+    assert (await client.delete(f"{path}/{current_id}", headers=_auth(owner))).status_code == 200
+    assert (await client.get(path, headers=_auth(owner))).status_code == 401
 
 
 async def test_password_blocklist_totp_and_legacy_widget_disabled(client: AsyncClient) -> None:

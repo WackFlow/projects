@@ -654,7 +654,11 @@ async def list_auth_sessions(
         (
             await session.execute(
                 select(AuthSession)
-                .where(AuthSession.user_id == ctx.user.id)
+                .where(
+                    AuthSession.user_id == ctx.user.id,
+                    AuthSession.revoked_at.is_(None),
+                    AuthSession.expires_at > datetime.now(UTC),
+                )
                 .order_by(AuthSession.id.desc())
             )
         )
@@ -4218,6 +4222,7 @@ async def playground_simulate(
     stop_words = list(payload.stop_words)
     chat: Chat | None = None
     policy_version_id = payload.policy_version_id
+    soft_preset = False
     if payload.chat_id is not None:
         chat = await _find_org_chat(session, ctx.org.id, payload.chat_id, payload.platform)
         if chat is None:
@@ -4232,6 +4237,7 @@ async def playground_simulate(
             payload.block_threshold if payload.block_threshold is not None else st.block_threshold
         )
         custom_rules_text = st.custom_rules_text or ""
+        soft_preset = (st.advanced or {}).get("moderation_preset") == "soft"
         rules_text = rules_text or (st.rules_text or "")
         stop_words = stop_words or list(st.stop_words or [])
     if policy_version_id is not None:
@@ -4241,6 +4247,7 @@ async def playground_simulate(
         if payload.chat_id is not None and chat is not None and version.chat_id != chat.id:
             raise HTTPException(status_code=400, detail="Версия политики относится к другому чату")
         cfg = dict(version.config or {})
+        soft_preset = (cfg.get("advanced") or {}).get("moderation_preset") == "soft"
         review_threshold = int(cfg.get("review_threshold", review_threshold))
         block_threshold = int(cfg.get("block_threshold", block_threshold))
         if "custom_rules_text" in cfg:
@@ -4260,6 +4267,7 @@ async def playground_simulate(
             text=text,
             review_threshold=review_threshold,
             block_threshold=block_threshold,
+            soft_preset=soft_preset,
             custom_rules_text=custom_rules_text,
             rules_text=rules_text,
             stop_words=stop_words,

@@ -2,6 +2,12 @@
 
 ## CURRENT_STATE
 
+### Telegram live-test fixes and active sessions
+
+`verify.ps1` passed 8/8 after preserving delivery IDs for `bot_added` and testing LLM failure notifications with an explicit log chat. Engine: 700 passed, 1 skipped; bots: 261 passed; acceptance reruns: 36 and 26. Zero basedpyright errors. Holdout: 0/100 safe false positives, 283/300 threats detected (94.33%). Both builds, migration cycle, encrypted backup restore, desktop/mobile Playwright and secret scan passed. Non-blocking warnings: pytest-asyncio loop scope, Biome schema, npm devdir and Vite chunks.
+
+Regression coverage: unlinked groups, explicit admin grants, private reply failures, multilingual detection, soft moderation, per-chat incident destinations and session revocation. No new database revision or environment variable. Live Telegram delivery is separate from local verification.
+
 ### Configurator organization card
 
 `verify.ps1` passed 8/8 after normalizing line endings in the bot client. Engine: 652 passed, 1 skipped; bots: 240 passed; acceptance reruns: 34 and 26. Zero basedpyright errors, holdout FP 0/100, recall 94.33%. Both web builds and desktop/mobile Playwright passed. Non-blocking warnings: pytest-asyncio loop scope, Biome schema, npm devdir and Vite chunks. Tests cover owner-only preview, rename, stale selection, foreign account, pending approval, bot identity and reply binding. No schema change. Live menu rollout is separate from historical chat recovery.

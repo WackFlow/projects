@@ -282,12 +282,19 @@ async function scenario(browser, rank, owner = false) {
         await absent('#rules-chat-select option[value="43"],#rules-lols-key');
         await go("rules?chat=42");
         await loc("#rules-text").fill("New rules");
+        assert.equal(await loc("#rules-incident-cards").isChecked(), false);
+        await loc("#rules-incident-cards").check();
+        await loc("#rules-preset").selectOption({ label: "Мягкий" });
         await loc("#advanced-vision_enabled").check();
         await absent("#copy-to-org,#vt-key");
         await button("Сохранить настройки").click();
         await loc(".success-text").waitFor();
         const patch = last("/chats/42").fields;
         assert.equal(patch.settings.rules_text, "New rules");
+        assert.equal(patch.mode, "auto");
+        assert.equal(patch.settings.block_threshold, 85);
+        assert.equal(patch.settings.advanced.moderation_preset, "soft");
+        assert.equal(patch.settings.advanced.incident_cards_in_group, true);
         assert.equal(patch.settings.advanced.vision_enabled, true);
         assert.ok(!("lols_api_key" in patch.settings || "admins" in patch.settings));
       }
@@ -333,7 +340,11 @@ async function scenario(browser, rank, owner = false) {
         }
         await button("Сохранить настройки").click();
         await loc(".success-text").waitFor();
-        assert.deepEqual(last("/chats/42").fields.settings.advanced, advanced);
+        assert.deepEqual(last("/chats/42").fields.settings.advanced, {
+          ...advanced,
+          moderation_preset: "custom",
+          incident_cards_in_group: false,
+        });
         await loc("#rules-chat-select").selectOption("45");
         await loc("#delete-photo:not(:checked)").waitFor();
         assert.equal(await field("trust_threshold").inputValue(), "0");

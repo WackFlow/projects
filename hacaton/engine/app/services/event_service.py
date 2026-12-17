@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 import secrets
 import time
 from datetime import UTC, datetime, timedelta
@@ -214,6 +215,36 @@ async def _update_activity(
         activity.last_seen = now
     await session.flush()
     return activity
+
+
+def _incident_cards(
+    chat: Chat,
+    settings: ChatSettings,
+    text: str,
+    *,
+    incident_id: int | None = None,
+    review: bool = False,
+) -> list[Action]:
+    # An empty target falls back to the source group in the adapters. Never emit one.
+    targets = []
+    log = (chat.log_chat_id or "").strip()
+    if (
+        log
+        and log != chat.external_id
+        and (chat.platform != "telegram" or re.fullmatch(r"-?[1-9][0-9]{0,15}", log))
+    ):
+        targets.append(log)
+    if (settings.advanced or {}).get("incident_cards_in_group") is True:
+        targets.append(chat.external_id)
+    cards = []
+    for target in targets:
+        params: dict[str, Any] = {"log_chat_id": target}
+        if incident_id is not None:
+            params["incident_id"] = incident_id
+        if review and target == chat.external_id:
+            params["review"] = True
+        cards.append(Action(type="notify", text=text, params=params))
+    return cards
 
 
 def _review_notice(incident: Incident, outcome: AnalysisOutcome, brand: str) -> str:
@@ -452,11 +483,9 @@ async def _l0_message_filter(
         if short_text:
             actions.append(Action(type="reply", text=short_text))
         if filter_name == "malware":
-            actions.append(
-                Action(
-                    type="notify",
-                    text="Обнаружен вредоносный файл. Проверьте журнал инцидентов.",
-                    params={"log_chat_id": chat.log_chat_id},
+            actions.extend(
+                _incident_cards(
+                    chat, settings, "Обнаружен вредоносный файл. Проверьте журнал инцидентов."
                 )
             )
         if shadow_mode:
@@ -665,6 +694,20 @@ async def handle_event(
     chat = await load_chat(session, event.platform, event.chat.external_id)
     if chat is not None and org_id_for_ingest is not None and chat.org_id != org_id_for_ingest:
         raise ChatOwnershipError("Чат уже подключён к другой организации")
+    if event.type == "bot_added":
+        # Telegram sends both a service message and my_chat_member for the same join.
+        if org_id_for_ingest is not None or not telegram_group(
+            event.platform, event.chat.external_id
+        ):
+            return EventResponse(layer="L0")
+        if await cache.incr(f"tg:bot-added:{event.chat.external_id}", 86400) != 1:
+            return EventResponse(layer="L0", trace={"L0": {"duplicate": True}})
+        if chat is None:
+            return EventResponse(layer="L0", actions=[Action(type="reply", text=CONNECT_HINT)])
+        owner = await session.get(Organization, chat.org_id)
+        return EventResponse(
+            layer="L0", dry_run=bool(chat.shadow_mode or (owner and owner.shadow_mode))
+        )
     if chat is None:
         if org_id_for_ingest is not None:
             if telegram_group(event.platform, event.chat.external_id):
@@ -677,7 +720,9 @@ async def handle_event(
                 org_id_for_ingest,
             )
         else:
-            if event.type in {"message", "command"}:
+            if event.type == "command" or (
+                event.type == "message" and event.platform != "telegram"
+            ):
                 return EventResponse(
                     actions=[Action(type="reply", text=CONNECT_HINT)],
                     verdict="allow",
@@ -934,9 +979,8 @@ async def _process_event(
                     duration_minutes=10,
                     text="Флуд: отправка сообщений временно ограничена.",
                 ),
-                Action(
-                    type="notify",
-                    text=f"🚨 Флуд от {user.username or user.id}: ограничение 10 минут.",
+                *_incident_cards(
+                    chat, settings, f"Флуд от {user.username or user.id}: ограничение 10 минут."
                 ),
             ]
             if shadow_mode:
@@ -1007,9 +1051,10 @@ async def _process_event(
                     params={"raid": True, "lockdown": True},
                     text="Обнаружен рейд: новые сообщения временно ограничены.",
                 ),
-                Action(
-                    type="notify",
-                    text=f"🚨 Рейд в чате {chat.title or chat.external_id}: одинаковые сообщения.",
+                *_incident_cards(
+                    chat,
+                    settings,
+                    f"Рейд в чате {chat.title or chat.external_id}: одинаковые сообщения.",
                 ),
             ]
             if shadow_mode:
@@ -1151,6 +1196,7 @@ async def _process_event(
         urls=tuple(message.urls),
         review_threshold=settings.review_threshold,
         block_threshold=settings.block_threshold,
+        soft_preset=(settings.advanced or {}).get("moderation_preset") == "soft",
         custom_rules_text=settings.custom_rules_text,
         rules_text=settings.rules_text or "",
         stop_words=list(settings.stop_words or []),
@@ -1186,6 +1232,62 @@ async def _process_event(
         l0_trace["behavior"] = behavior_summary
     trace["L0"] = l0_trace
     cluster_new = 1 if simhash_result is not None and not simhash_result.matched else 0
+
+    if trace.get("quiet_log") is True:
+        # Panel journal only, even when group notifications are enabled.
+        if shadow_mode:
+            trace["dry_run"] = True
+        incident, duplicate = await _create_incident_once(
+            session,
+            message_revision=revision,
+            org_id=chat.org_id,
+            chat_id=chat.id,
+            platform=chat.platform,
+            external_chat_id=chat.external_id,
+            message_id=message_id,
+            platform_user_id=user.id,
+            username=user.username,
+            text=message.text,
+            verdict="allow",
+            action_taken="quiet_log",
+            category=outcome.category,
+            categories=outcome.categories,
+            score=outcome.score,
+            findings=[as_dict(f) for f in outcome.findings],
+            trace=trace,
+            actions=[],
+            source=event.type,
+            status="auto",
+            dry_run=shadow_mode,
+            simhash=simhash_result.simhash if simhash_result else None,
+            cluster_id=simhash_result.cluster_id if simhash_result else None,
+            **_llm_incident_kwargs(outcome),
+        )
+        if duplicate:
+            return _duplicate_from_incident(incident, started)
+        await bump_daily_stat(
+            session,
+            chat=chat,
+            messages=int(event.type == "message"),
+            incidents=1,
+            category=outcome.category,
+            clusters=cluster_new,
+            **_stat_kwargs(outcome),
+        )
+        return EventResponse(
+            verdict="allow",
+            action="allow",
+            incident_id=incident.id,
+            dry_run=shadow_mode,
+            score=outcome.score,
+            category=outcome.category,
+            categories=outcome.categories,
+            layer=outcome.layer,
+            explanation=outcome.explanation,
+            trace=trace,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            **_llm_response_kwargs(outcome),
+        )
 
     if shadow_mode:
         trace["dry_run"] = True
@@ -1311,16 +1413,8 @@ async def _process_event(
         if duplicate:
             return _duplicate_from_incident(incident, started)
         notice = _review_notice(incident, outcome, brand)
-        actions.append(
-            Action(
-                type="notify",
-                text=notice,
-                params={
-                    "incident_id": incident.id,
-                    "review": True,
-                    "log_chat_id": chat.log_chat_id,
-                },
-            )
+        actions.extend(
+            _incident_cards(chat, settings, notice, incident_id=incident.id, review=True)
         )
         incident.actions = [a.model_dump() for a in actions]
         await session.flush()
@@ -1399,11 +1493,15 @@ async def _process_event(
 
     forced_block = outcome.verdict is not None and outcome.verdict.forced
     high_risk = outcome.score >= settings.block_threshold or forced_block
+    soft_sensitive = False
+    if trace.get("moderation_preset") == "soft":
+        high_risk = outcome.action == "block"
+        soft_sensitive = any(f.sensitive for f in outcome.findings)
     actions = []
     action_taken = ""
     verdict_label = "review"
 
-    if chat.mode == "review":
+    if chat.mode == "review" or soft_sensitive:
         verdict_label = "quarantine" if high_risk else "review"
         if high_risk and message.id:
             actions.append(Action(type="delete_message", message_id=message.id))
@@ -1436,16 +1534,9 @@ async def _process_event(
         if duplicate:
             return _duplicate_from_incident(incident, started)
         notice = _review_notice(incident, outcome, brand)
-        notify_action = Action(
-            type="notify",
-            text=notice,
-            params={
-                "incident_id": incident.id,
-                "review": True,
-                "log_chat_id": chat.log_chat_id,
-            },
+        actions.extend(
+            _incident_cards(chat, settings, notice, incident_id=incident.id, review=True)
         )
-        actions.append(notify_action)
         incident.actions = [a.model_dump() for a in actions]
         action_taken = "queued_review"
     else:
@@ -1565,13 +1656,13 @@ async def _process_event(
                 activity.strikes_count += 1
                 if stage_action == "warn":
                     activity.warnings_count += 1
-        log_target = chat.log_chat_id
-        actions.append(
-            Action(
-                type="notify",
-                text=f"✅ Автомодерация: {outcome.explanation or 'нарушение'} "
+        actions.extend(
+            _incident_cards(
+                chat,
+                settings,
+                text=f"Автомодерация: {outcome.explanation or 'нарушение'} "
                 f"(категория {outcome.category}, оценка {outcome.score}, действие: {stage_action})",
-                params={"incident_id": incident.id, "log_chat_id": log_target},
+                incident_id=incident.id,
             )
         )
         incident.actions = [a.model_dump() for a in actions]
@@ -1826,9 +1917,10 @@ async def _handle_join(
                     params={"raid": True, "lockdown": True},
                     text=f"🚨 Обнаружен рейд ({joins} входов/мин). Новые участники временно не могут писать.",
                 ),
-                Action(
-                    type="notify",
-                    text=f"🚨 Рейд в чате {chat.title or chat.external_id}: {joins} входов за минуту.",
+                *_incident_cards(
+                    chat,
+                    settings,
+                    f"Рейд в чате {chat.title or chat.external_id}: {joins} входов за минуту.",
                 ),
             ]
             trace: dict[str, Any] = {

@@ -63,6 +63,7 @@ class Event(BaseModel):
         "join",
         "leave",
         "chat_member",
+        "bot_added",
         "chat_join_request",
         "callback",
         "command",
@@ -195,6 +196,7 @@ class CommandResult(BaseModel):
     text: str | None = None
     actions: list[Action] = Field(default_factory=list)
     silent: bool = False
+    dry_run: bool = False
     error: str | None = None
     ok: bool = True
     requires_confirmation: bool = False

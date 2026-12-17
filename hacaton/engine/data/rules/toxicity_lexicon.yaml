@@ -1,6 +1,23 @@
 version: 2
 category: TOXICITY
 rules:
+  - id: tox_self_harm_intent
+    category: TOXICITY
+    title: "Риск самоповреждения — нужна помощь"
+    score: 92
+    sensitive: true
+    explain: "Намерение прыгнуть с высоты от первого лица. Нужна проверка без наказания."
+    match:
+      regex: '(?<!не )\b(?:с?прыгну|брошусь|скинусь|хочу\s+с?прыгнуть)\s+(?:вниз\s+)?(?:с\s+(?:крыши|моста|балкона|высотки)|из\s+окна)\b'
+
+  - id: tox_profanity_imperative
+    category: TOXICITY
+    title: "Адресная нецензурная брань"
+    score: 76
+    explain: "Грубое обращение с пропусками букв или пробелов."
+    match:
+      regex: '\b(?:п[оа]?ше?л[аи]?|иди(?:те)?)\s*(?:ты\s*)?[нг]а\s*хуй\b'
+
   - id: tox_lexicon_directed
     category: TOXICITY
     title: "Адресное оскорбление или мат (внешний лексикон)"

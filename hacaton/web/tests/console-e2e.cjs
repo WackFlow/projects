@@ -812,6 +812,53 @@ async function exerciseByok(page, webUrl) {
   await page.getByText("Ключ не подключён", { exact: true }).waitFor();
 }
 
+async function exerciseSessions(browser, page, webUrl) {
+  const other = await localContext(browser, webUrl);
+  try {
+    const login = await other.request.post(`${webUrl}/api/panel/auth/login`, {
+      data: { email: E2E_EMAIL, password: E2E_PASSWORD },
+      headers: { "User-Agent": "E2E-Second-Device" },
+    });
+    assert.equal(login.status(), 200);
+    const { token } = await login.json();
+    const probe = () => other.request.get(`${webUrl}/api/panel/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal((await probe()).status(), 200);
+
+    await page.getByRole("link", { name: "Настройки", exact: true }).first().click();
+    await page.waitForURL("**/app/settings");
+    const list = page.getByRole("list", { name: "Активные сессии" });
+    const rows = list.getByRole("listitem");
+    const target = rows.filter({ hasText: "E2E-Second-Device" });
+    const current = rows.filter({ hasText: "· текущая" });
+    const count = (n) => page.getByRole("heading", { name: `Активные сессии (${n})`, exact: true });
+    await target.waitFor();
+    await current.waitFor();
+    assert.equal(await current.getByRole("button").count(), 0);
+    const before = await rows.count();
+    await count(before).waitFor();
+    const refreshed = page.waitForResponse((response) =>
+      response.url() === `${webUrl}/api/panel/auth/sessions` && response.request().method() === "GET");
+    await target.getByRole("button", { name: "Отозвать", exact: true }).click();
+    const response = await refreshed;
+    assert.equal(response.status(), 200);
+    assert.equal((await response.json()).items.length, before - 1);
+    await count(before - 1).waitFor();
+    await target.waitFor({ state: "detached" });
+    assert.equal(await rows.count(), before - 1);
+    assert.equal((await probe()).status(), 401);
+    await page.reload();
+    await count(before - 1).waitFor();
+    await current.waitFor();
+    assert.equal(await target.count(), 0);
+    console.log("PASS sessions: revoke, active count, 401 and current cookie after reload");
+  } finally {
+    await other.close();
+    other.checkErrors();
+  }
+}
+
 async function flowConsole(browser, webUrl) {
   const context = await localContext(browser, webUrl);
   const page = await context.newPage();
@@ -865,8 +912,7 @@ async function flowConsole(browser, webUrl) {
     assert.match(verdictText, /block|review|quarantine/, `unexpected verdict: ${verdictText}`);
     await page.getByText(/слой L1/).first().waitFor();
 
-    await page.getByRole("link", { name: "Настройки", exact: true }).first().click();
-    await page.waitForURL("**/app/settings");
+    await exerciseSessions(browser, page, webUrl);
     await page.getByRole("heading", { name: "Настройки", exact: true }).waitFor();
     await page.getByRole("heading", { name: "Доступ и API-ключи" }).waitFor();
     await page.getByText("Аккаунт", { exact: true }).first().waitFor();

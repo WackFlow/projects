@@ -167,19 +167,20 @@ async def revoke_session_row(session: AsyncSession, row: AuthSession) -> None:
 async def revoke_all_user_sessions(
     session: AsyncSession, user_id: int, *, exclude_session_id: int | None = None
 ) -> int:
+    now = datetime.now(UTC)
     rows = list(
         (
             await session.execute(
                 select(AuthSession).where(
                     AuthSession.user_id == user_id,
                     AuthSession.revoked_at.is_(None),
+                    AuthSession.expires_at > now,
                 )
             )
         )
         .scalars()
         .all()
     )
-    now = datetime.now(UTC)
     count = 0
     for row in rows:
         if exclude_session_id is not None and row.id == exclude_session_id:

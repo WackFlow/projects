@@ -90,6 +90,8 @@ export interface AdvancedSettings {
   captcha_enabled: boolean;
   sandbox_minutes: number;
   join_check_enabled: boolean;
+  moderation_preset: "custom" | "soft";
+  incident_cards_in_group: boolean;
 }
 
 export interface PanelChatSettings {

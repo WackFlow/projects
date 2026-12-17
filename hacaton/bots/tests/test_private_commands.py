@@ -40,6 +40,7 @@ async def test_group_help_is_local_compact_and_private(command: str) -> None:
     bot.delete_message.assert_awaited_once_with(chat_id=-1001, message_id=77)
     bot.send_message.assert_awaited_once_with(chat_id=42, text=ux.HELP_TEXT)
     assert len(ux.HELP_TEXT) < 700
+    assert "/botaddadmin ID или @username, либо ответом" in ux.HELP_TEXT
     assert all(x in ux.HELP_TEXT for x in ("Участникам:", "Модерация:", "/link", "/staff"))
     assert not client.mock_calls
 
@@ -103,6 +104,26 @@ async def test_blocked_dm_shows_only_deep_link_then_expires(
     bot.delete_message.assert_awaited_with(chat_id=-1001, message_id=98)
 
 
+@pytest.mark.parametrize(
+    ("command", "flags"),
+    [("/welcome", {}), ("/staff", {"dry_run": True}), ("/staff", {"silent": True})],
+)
+async def test_quiet_commands_never_prompt_group(command: str, flags: dict[str, bool]) -> None:
+    bot, client = AsyncMock(), AsyncMock()
+    bot.get_chat_member.return_value = SimpleNamespace(status="administrator")
+    bot.send_message.side_effect = TelegramForbiddenError(
+        method=SendMessage(chat_id=42, text="private"), message="blocked"
+    )
+    client.send_command.return_value = {
+        "ok": True,
+        "actions": [{"type": "reply", "text": "private"}],
+        **flags,
+    }
+    await dispatch(command, bot, client)
+    bot.send_message.assert_awaited_once_with(chat_id=42, text="private")
+    bot.me.assert_not_awaited()
+
+
 async def test_support_ignores_group_messages_and_callbacks() -> None:
     router = build_router()
     message = Message.model_validate(
@@ -154,9 +175,9 @@ async def test_admin_demotion_warns_only_on_transition() -> None:
         old_chat_member=SimpleNamespace(status="administrator"),
         new_chat_member=SimpleNamespace(status="member"),
     )
-    await main.on_bot_membership(update, executor)
+    await main.on_bot_membership(update, executor, AsyncMock())
     update.old_chat_member = update.new_chat_member
-    await main.on_bot_membership(update, executor)
+    await main.on_bot_membership(update, executor, AsyncMock())
     executor.reply.assert_awaited_once()
     assert "/diag" in executor.reply.await_args.kwargs["text"]
 
